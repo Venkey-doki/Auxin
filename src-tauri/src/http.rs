@@ -327,7 +327,10 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         drop(l);
         let state = Arc::new(HttpState::default());
-        let err = rt().block_on(state.send(req(format!("http://127.0.0.1:{port}/x"), "GET", HttpBody::None), std::env::temp_dir())).unwrap_err();
+        let mut r = req(format!("http://127.0.0.1:{port}/x"), "GET", HttpBody::None);
+        // Windows retries a refused connection for about 2 s before reporting it.
+        r.timeout_ms = 10_000;
+        let err = rt().block_on(state.send(r, std::env::temp_dir())).unwrap_err();
         assert!(err.contains("Couldn't connect to 127.0.0.1"), "{err}");
     }
 
