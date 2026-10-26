@@ -29,7 +29,7 @@ The git hooks run these for you:
 - **commit-msg:** checks the message format (below).
 - **pre-push:** format check, ESLint, Clippy, typecheck and both test suites, in parallel. It runs when there are commits to push.
 
-CI runs the same checks on every pull request, so skipping a hook (`--no-verify`) only moves the failure there.
+CI runs the same checks on every pull request, so skipping a hook (`--no-verify`) only moves the failure there. CI builds the Rust side on macOS; to also build and test on Linux and Windows (slower), open **Actions → CI → Run workflow** and pick the branch.
 
 ## Coverage
 
