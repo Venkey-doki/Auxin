@@ -9,11 +9,9 @@ import {
   ClipboardPaste,
   GripVertical,
   History,
-  Inbox,
   Play,
   Plus,
   Rows3,
-  Send,
   Settings2,
   Split,
   Square,
@@ -35,7 +33,6 @@ import {
   addToLane,
   allSteps,
   blankBlock,
-  blankQueueStep,
   blankStep,
   DEFAULT_NETWORK,
   isStep,
@@ -291,7 +288,7 @@ function RunSummary({ doc }: { doc: FlowDoc }) {
   if (!run) return null;
   const steps = allSteps(doc.steps);
   const outs = steps.map((s) => responses[rk(doc.path, s.id)]);
-  // Wall-clock time of the run: it includes waits (polls, messages) that no response time shows.
+  // Wall-clock time of the run: it includes waits (polls, retries) that no response time shows.
   const total = run.finishedAt ? run.finishedAt - run.startedAt : outs.reduce((a, o) => a + (o?.res?.totalMs ?? 0), 0);
   const done = outs.filter((o) => o?.state === "passed").length;
   // Requests in a lane that wasn't taken never run; they don't count toward "all passed".
@@ -323,7 +320,7 @@ function IssueStrip({ doc, issues, number, onOpen }: { doc: FlowDoc; issues: Iss
   const shown = all ? issues : issues.slice(0, 4);
   const label = (id: string) => {
     const n = number(id);
-    if (n) return `${allSteps(doc.steps).find((s) => s.id === id)?.queue ? "Step" : "Request"} ${n}`;
+    if (n) return `Request ${n}`;
     return doc.steps.find((i) => i.id === id)?.type === "if" ? "If block" : "Parallel block";
   };
   return (
@@ -439,11 +436,9 @@ function StepRow({
         <button onClick={onToggle} aria-expanded={open} className="flex h-full min-w-0 flex-1 items-center gap-3 text-left">
           <ChevronRight className={cx("size-3.5 flex-none text-fg-3 transition-transform", open && "rotate-90")} />
           <span className="w-5 flex-none font-mono text-xs text-fg-3 tabular-nums">{n}</span>
-          <MethodBadge method={step.queue ? (step.type === "queue.publish" ? "PUB" : "SUB") : step.method} />
+          <MethodBadge method={step.method} />
           <span className="flex-none text-base font-medium">{step.name}</span>
-          <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg-3">
-            {step.queue ? [step.queue.broker, step.queue.destination || "default exchange", step.queue.routingKey].filter(Boolean).join(" · ") : step.url}
-          </span>
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg-3">{step.url}</span>
           {issue && (
             <span title={issue.message} className="flex-none">
               <TriangleAlert className={cx("size-3.5", issue.level === "error" ? "text-bad-soft" : "text-warm")} aria-label={issue.message} />
@@ -455,7 +450,7 @@ function StepRow({
             </span>
           )}
           {step.poll && <span className="flex-none rounded bg-surface-3 px-1.5 text-xs text-fg-2">poll</span>}
-          {step.retry && !step.queue && (
+          {step.retry && (
             <span
               className="flex-none rounded bg-surface-3 px-1.5 text-xs text-fg-2"
               title={`Re-sent up to ${step.retry.max} more times ${step.retry.on === "any" ? "if it fails" : "on errors and 5xx"}`}
@@ -647,12 +642,11 @@ function AddRequest({ doc, onAdded }: { doc: FlowDoc; onAdded: (id: string) => v
     setMode("closed");
   };
   const addBlock = (type: FlowBlock["type"]) => updateFlow(doc.path, (f) => ({ ...f, steps: [...f.steps, blankBlock(type)] }));
-  const addQueue = (type: "queue.publish" | "queue.consume") => add(blankQueueStep(type, Object.keys(envs[envName]?.brokers ?? {})[0] ?? ""));
 
   const addFromCurl = async () => {
     if (!plan) return;
     if (Object.keys(plan.newSecrets).length) {
-      const env = envs[envName] ?? { name: envName, vars: {}, baseUrls: {}, insecureTls: false, network: DEFAULT_NETWORK, brokers: {}, secrets: {} };
+      const env = envs[envName] ?? { name: envName, vars: {}, baseUrls: {}, insecureTls: false, network: DEFAULT_NETWORK, secrets: {} };
       await saveEnv({ ...env, secrets: { ...env.secrets, ...plan.newSecrets } });
     }
     let kind: BodyKind = "none";
@@ -705,13 +699,6 @@ function AddRequest({ doc, onAdded }: { doc: FlowDoc; onAdded: (id: string) => v
         </Button>
         <Button variant="ghost" onClick={() => addBlock("parallel")} title="Send several requests at the same time">
           <Rows3 /> Parallel block
-        </Button>
-        <span className="mx-1 w-px self-stretch bg-line" aria-hidden />
-        <Button variant="ghost" onClick={() => addQueue("queue.publish")} title="Send a message to a RabbitMQ exchange or Kafka topic">
-          <Send /> Publish
-        </Button>
-        <Button variant="ghost" onClick={() => addQueue("queue.consume")} title="Wait for a message on a RabbitMQ exchange or Kafka topic">
-          <Inbox /> Wait for message
         </Button>
       </div>
     );
@@ -767,17 +754,9 @@ function AddRequest({ doc, onAdded }: { doc: FlowDoc; onAdded: (id: string) => v
             <Plus /> Add request
           </Button>
           {empty ? (
-            <>
-              <Button variant="ghost" onClick={() => add(blankStep(1, ""))}>
-                Blank request
-              </Button>
-              <Button variant="ghost" onClick={() => addQueue("queue.publish")}>
-                <Send /> Publish
-              </Button>
-              <Button variant="ghost" onClick={() => addQueue("queue.consume")}>
-                <Inbox /> Wait for message
-              </Button>
-            </>
+            <Button variant="ghost" onClick={() => add(blankStep(1, ""))}>
+              Blank request
+            </Button>
           ) : (
             <Button variant="ghost" onClick={() => setMode("closed")}>
               Cancel

@@ -69,6 +69,35 @@ typography:
     fontWeight: 600
     lineHeight: "18px"
     letterSpacing: "0.08em"
+  web-display:
+    fontFamily: "-apple-system, BlinkMacSystemFont, SF Pro Display, Segoe UI, Roboto, Helvetica Neue, sans-serif"
+    fontSize: "clamp(3.6rem, 6.8vw, 6rem)"
+    fontWeight: 800
+    lineHeight: 0.9
+    letterSpacing: "-0.04em"
+  web-page-title:
+    fontFamily: "-apple-system, BlinkMacSystemFont, SF Pro Display, Segoe UI, Roboto, Helvetica Neue, sans-serif"
+    fontSize: "clamp(2.6rem, 5.4vw, 4.4rem)"
+    fontWeight: 800
+    lineHeight: 1
+    letterSpacing: "-0.04em"
+  web-headline:
+    fontFamily: "-apple-system, BlinkMacSystemFont, SF Pro Text, Segoe UI, Roboto, Helvetica Neue, sans-serif"
+    fontSize: "clamp(1.75rem, 3.1vw, 2.6rem)"
+    fontWeight: 700
+    lineHeight: 1.12
+    letterSpacing: "-0.03em"
+  web-body:
+    fontFamily: "-apple-system, BlinkMacSystemFont, SF Pro Text, Segoe UI, Roboto, Helvetica Neue, sans-serif"
+    fontSize: "15px"
+    fontWeight: 400
+    lineHeight: 1.55
+  web-wordmark:
+    fontFamily: "-apple-system, BlinkMacSystemFont, SF Pro Text, Segoe UI, Roboto, Helvetica Neue, sans-serif"
+    fontSize: "13px"
+    fontWeight: 600
+    lineHeight: 1
+    letterSpacing: "0.32em"
 rounded:
   stamp: "3px"
   sm: "4px"
@@ -175,6 +204,58 @@ components:
     textColor: "{colors.fg}"
     rounded: "{rounded.sm}"
     height: "22px"
+  web-ticket-button-go:
+    backgroundColor: "{colors.ink}"
+    textColor: "{colors.paper}"
+    rounded: "{rounded.sm}"
+    padding: "0 12px"
+    height: "36px"
+  web-ticket-button-line:
+    backgroundColor: "transparent"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.sm}"
+    padding: "0 12px"
+    height: "36px"
+  web-ticket-button-line-hover:
+    backgroundColor: "{colors.paper-2}"
+  web-ticket-button-plain:
+    backgroundColor: "transparent"
+    textColor: "{colors.ink-2}"
+    rounded: "{rounded.sm}"
+    padding: "0 12px"
+    height: "36px"
+  web-ticket-button-plain-hover:
+    backgroundColor: "{colors.paper-2}"
+    textColor: "{colors.ink}"
+  web-steel-button:
+    backgroundColor: "{colors.surface-2}"
+    textColor: "{colors.fg}"
+    rounded: "{rounded.md}"
+    padding: "0 12px"
+    height: "32px"
+  web-steel-button-primary:
+    backgroundColor: "{colors.paper}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.md}"
+    padding: "0 12px"
+    height: "32px"
+  web-command:
+    backgroundColor: "{colors.rail}"
+    textColor: "{colors.fg}"
+    rounded: "{rounded.md}"
+    padding: "14px 112px 14px 16px"
+  web-os-tab:
+    textColor: "{colors.fg-3}"
+    rounded: "{rounded.sm}"
+    padding: "0 14px"
+    height: "32px"
+  web-os-tab-active:
+    backgroundColor: "{colors.surface-3}"
+    textColor: "{colors.fg}"
+  web-demo-strip:
+    backgroundColor: "{colors.paper-2}"
+    textColor: "{colors.ink-2}"
+    padding: "12px clamp(20px, 2.6vw, 36px)"
 ---
 
 # Design System: Auxin
@@ -197,6 +278,9 @@ Two materials carry meaning. Steel is the room; paper is the thing being worked 
 - A stable identity colour per service, always shown as a 3px rounded bar.
 - A stable two-digit index per service, set in mono.
 - Shadows only on floating layers.
+
+### Website extension
+The project website (website/) is the same world, not a second one: it imports the app's token file (src/theme.css) and reuses the stamp, status mark, identity bar and paper-on-steel materials. It adds four things the app does not have, scoped to the website only: the logo ("The clip"), a display type scale, a visible rail with clips where tickets hang, and a short set of print-and-stamp motions. Auxin's own offer is a ticket on the pass: index 00, the name at display scale, ticket buttons, and its install log printing beneath it.
 
 ## Colors
 
@@ -229,7 +313,7 @@ A cool, nearly neutral steel ramp for the shell, a warm paper-and-ink pair for t
 
 **The Amber Is Attention Rule.** Heat-lamp amber means "in progress" or "look at this": starting and waiting states, a pending-restart banner, a missing command. It is never a focus colour, a selection colour, or a decorative accent.
 
-**The Paper Is the Accent Rule.** The only non-state accent is paper. Primary actions are paper buttons with ink text; there is no blue.
+**The Paper Is the Accent Rule.** The only non-state accent is paper. Primary actions are paper buttons with ink text; there is no blue. The blue in the logo (#7aa2f7) is Auxin's own identity colour, the first of the ten identity colours, shown only as an identity bar; it is never an action or link colour.
 
 ## Typography
 
@@ -250,13 +334,27 @@ A cool, nearly neutral steel ramp for the shell, a warm paper-and-ink pair for t
 ### Named Rules
 **The Machine Speaks Mono Rule.** Mono is for what the machine printed or uses as an identifier. Never set UI prose or headings in mono.
 
-**The Small Scale Rule.** The ramp runs from 11px to 22px. Nothing in the app is display-sized; hierarchy comes from weight and material, not size.
+**The Small Scale Rule.** The ramp runs from 11px to 22px. Nothing in the app is display-sized; hierarchy comes from weight and material, not size. This rule governs the app; the website's display scale below is its only exception.
+
+### Website type scale (website only)
+The website keeps the same families (system sans, its SF Pro Display cut for display, and JetBrains Mono) and adds size for reading at a distance.
+- **Web Display** (800, up to 6rem, 0.9 line, -0.04em): the ticket name "Auxin" on the hero ticket, and nothing else.
+- **Web Page Title** (800, up to 4.4rem, tight): the one title of an inner page (Download, Guide). The closing "Get Auxin" ticket uses the same face and weight at up to 2.2rem.
+- **Web Headline** (700, up to 2.6rem, 1.12, -0.03em): section headings on the home page. Guide section heads step down to about 1.65rem bold.
+- **Web Body** (400, 15px, 1.55 to 1.6): reading text, held to 52 to 70ch. Lane and step bodies run 14.5 to 15px.
+- **Wordmark** (600, 13px, 0.32em tracking, uppercase): "AUXIN" beside the mark in the nav (12px in the footer).
+- **Mono on the web** stays at 11.5 to 13px: install logs, commands, metadata rows, step details.
+
+**The One Display Rule.** Display size belongs to a ticket's name or a page's single title. Section headings top out at headline size, and display size is never used for marketing copy or numbers.
 
 ## Layout
 
 A two-column desktop grid: a fixed 272px sidebar on rail black, then the main view. Every main view starts with a 52px top bar that doubles as the window drag region, divided from the content by one hairline. Pane headers below it are 44px.
 
 The board is the core layout. Lanes are at least 320px wide and sit in a horizontal row, scrolling sideways when they overflow. Each lane stacks the 2px rail bar, the paper ticket, then the log filling the rest of the height. Lanes are separated by a 1px gap that shows the hairline colour behind them. The grid layout uses two columns with rows of at least 320px. When lanes overflow the window, an index strip of every ticket's state appears above the rail, so a crash in an off-screen lane is still visible.
+
+### Website layout (website only)
+A 56px sticky nav on 95% rail black with a bottom hairline, then full-width sections divided by single hairlines, padded `clamp(16px, 3vw, 32px)` at the sides and `clamp(64px, 9vw, 128px)` vertically. The first viewport is one rail across the full width with two lanes under it: Auxin's own ticket (at least 360px, 36%) over its install log on rail black, and the live demo filling the rest. On phones the column dissolves so the demo follows the ticket's Start control. "Uses" packs four lanes edge to edge on one rail (4, 2 or 1 across) separated by a 1px hairline gap, as on the app's board. Two-column text-and-proof sections split 5:7 or 6:6.
 
 Spacing is on a 4px base. 4, 6, 8 and 12px do most of the work inside rows and controls; 16, 20 and 24px pad panes and large tickets. Settings content is capped at 720px and empty states at 460 to 560px.
 
@@ -279,9 +377,14 @@ Flat by default. Depth on the shell comes from tonal steps of steel (rail, groun
 
 Small, tight corners: 3px on stamps and checkboxes, 4px on icon buttons, menu items and ticket buttons, 6px on buttons, inputs, rows and step cards, 8px on popovers and toasts, 12px on the command palette. Fully round shapes are reserved for status marks, the switch, the flow step number, the identity bar, and the log jump pill. Ticket headers are square-edged; they hang flush from the rail bar.
 
+**The rail with clips (website only).** Where the website shows the pass itself (the hero and the "Uses" board), the rail is a 4px bar of rail-bar with a 1px radius on its own rail-black strip (16px above it, or flush), and a 28x6px clip of the same colour, rounded 2px at the bottom only, hangs beneath it wherever a ticket hangs. Secondary tickets (the Download panel, the closing ticket) keep the app's flat 2px rail bar without clips. The clip is a flat solid rectangle in rail-bar, the same device as the logo.
+
 The stamp is the signature form: a 1.5px outline in the stamp's own colour (currentColor) around an uppercase mono label, upright, with a status mark leading.
 
 ## Components
+
+### Logo: "The clip" (website and app icon)
+A paper ticket hanging from the steel rail, drawn flat in five rectangles on a 64 grid: a 52x5 rail bar (1.5 radius) in rail-bar, a square 34x34 paper ticket hung from it, a 5x20 fully rounded identity bar in Auxin blue (#7aa2f7), and two ink rules standing for the name (ink) and the metadata row (ink-2). The favicon sets it on a steel-ground tile with a 14 radius. The mark is always paired with the uppercase wordmark in the nav and footer, and is never tilted, outlined, shadowed or recoloured.
 
 ### Buttons
 Compact and quiet; the paper button is the only loud one.
@@ -299,6 +402,21 @@ Compact and quiet; the paper button is the only loud one.
 
 ### Ticket Buttons
 - **Style:** printed on paper. Inactive buttons are faded ink and get a paper-crease wash on hover. The Start button is an ink fill with paper text, 24px tall with a 4px radius, and goes black on hover.
+
+### Website buttons (website only)
+Sized up from the app's for pointer targets on the web; the material logic is the same.
+- **Ticket buttons** are printed on paper: 36px tall, 4px radius, 12px padding, 14px semibold, 15px icons with an 8px gap. **Go** is ink with paper text and goes black on hover; it is the one primary action of a ticket (Download). **Line** is transparent with a 55% faded-ink border and ink text, its border darkening to ink with a paper-shade wash on hover (Star on GitHub, Start the stack). **Plain** is borderless faded ink with a paper-shade wash on hover (Read the guide).
+- **Steel buttons** sit on steel: 32px tall, 6px radius, 12px padding, 13px medium. Default is raised steel with a strong hairline; primary is paper with ink; ghost is transparent dim chalk. Nav links are ghost steel buttons and the current page sits on lit steel.
+- Both press down 1px and drop to 45% opacity when disabled.
+
+### Command block (website only)
+A command to paste into a terminal: a rail-black block with a hairline border and 6px radius, 13px mono on a 22px line, each line led by a green `$`. A small default steel button at the top right copies every line and reads "Copied" with a green check for 1.8s. Inside a pane header the copy control is a bare dim-chalk text button instead.
+
+### OS tabs (website only)
+The app's segmented control at web size: a rail-black track with a hairline border, 6px radius and 2px padding; 32px segments with a 4px radius and 13.5px medium text. The active segment is lit steel with an inset 1px strong-hairline ring, inactive segments are fg-3. The visitor's own OS carries a small mono "yours". Arrow keys move between tabs.
+
+### Hero ticket and demo strip (website only)
+Auxin's own ticket on the pass: identity bar, the mono index 00 and path, the stamp at the right; the name at Web Display; a bold one-line offer; a 15px ink-2 description; a mono metadata row; then ticket buttons. Its foot is the demo-control strip, a full-bleed paper-shade band under a paper-crease hairline holding one line ticket button (Start or Stop the stack) and a live mono count. That one control drives every lane of the embedded demo. The install log prints beneath the ticket on rail black under an uppercase pane label.
 
 ### Inputs / Fields
 - **Style:** rail-black fill, strong hairline border, 6px radius, 32px tall, 13px text, fg-3 placeholder.
@@ -333,16 +451,26 @@ Each service has a stable colour from a fixed set of ten. It is always shown as 
 ### Flow Step
 A numbered list joined by a 1px strong-hairline order line. Each step has a 24px round number in its state colour, and a step card with a 6px radius, a hairline border, and a small paper header (identity bar, bold name, move and remove controls), with the wait condition and step state below on steel.
 
+### Website motion (website only)
+Every motion is a material event from the pass, uses the ease-out curve, and collapses to an instant change under reduced motion.
+- **Ticket prints:** the hero ticket reveals from the rail downward (a clip-path inset from 100% to 0, with a 10px drop) over 0.75s, after the rail bar draws left to right in 0.5s. Its install lines then print in, 70ms apart.
+- **Lanes hang:** the "Uses" lanes drop 14px into place once as they enter view, 90ms apart.
+- **Stamp presses:** stamps keep the app's press-in, only when their state changes (Checking to Ready on the hero), never on mount.
+- **Order line draws:** the how-to order line fills green from top to bottom as the steps scroll through view.
+- **Hops light in order:** trace hops step every 260ms from idle steel to live (paper with an amber ring) to done (paper with its time), and each edge between them inks green if measured or dashed fg-3 if approximate.
+
 ## Do's and Don'ts
 
 ### Do:
 - **Do** put a service's state on paper as an outlined uppercase mono stamp in the state's ink twin (ok-ink, warm-ink, bad-ink, idle-ink).
 - **Do** pair every status hue with its StatusMark shape so state reads without colour.
 - **Do** show service identity as the 3px fully rounded identity bar, and the index as a two-digit mono number.
-- **Do** hang every ticket from a flat 2px rail-bar (#3a3f44) and divide lanes with a 1px hairline gap.
+- **Do** hang every ticket from a flat 2px rail-bar (#3a3f44) and divide lanes with a 1px hairline gap. On the website, where the pass itself is shown, use the 4px rail with a 28x6px clip at each ticket.
 - **Do** wrap paper surfaces in `.on-paper` so focus rings turn ink; on steel the focus ring is a 2px paper outline.
 - **Do** keep amber for in-progress states and things that need attention.
 - **Do** animate a stamp only when its state changes, and keep the reduced-motion guard.
+- **Do** keep display size on the website to a ticket's name or a page's single title; the app stays inside the Small Scale Rule.
+- **Do** make every website motion a pass event (print, hang, stamp, draw, light) and give each a reduced-motion fallback that shows the final state at once.
 
 ### Don't:
 - **Don't** use amber for focus, selection, toggled controls or decoration.
@@ -350,5 +478,6 @@ A numbered list joined by a 1px strong-hairline order line. Each step has a 24px
 - **Don't** stack bordered cards inside bordered panes; one hairline divides one region.
 - **Don't** set UI prose, names or headings in mono; mono is for machine output and identifiers.
 - **Don't** print bright state hues on paper or ink twins on steel.
-- **Don't** tilt the stamp or add gradient clips or perforation edges to tickets; the finish review removed all three, and the ticket is now a flat paper header on a flat rail.
+- **Don't** tilt the stamp or add gradient clips or perforation edges to tickets; the finish review removed all three, and the ticket is now a flat paper header on a flat rail. The website's clip is allowed because it is a flat solid rectangle in rail-bar, not a gradient.
+- **Don't** use the logo blue (#7aa2f7) for links, buttons or focus; it is an identity colour.
 - **Don't** introduce text darker than fg-3 (#868c92) on steel.

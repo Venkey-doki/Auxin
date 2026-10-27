@@ -1,0 +1,292 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { Link } from "react-router";
+import { cx } from "../components/ui";
+
+/* The how-to, in the order a new user meets Auxin. Labels and shortcuts are the app's own. */
+
+const K = ({ children }: { children: ReactNode }) => (
+  <kbd className="rounded border border-line-strong bg-surface-2 px-1.5 py-px font-mono text-[0.82em] text-fg">{children}</kbd>
+);
+const C = ({ children }: { children: ReactNode }) => <code className="rounded bg-surface-2 px-1.5 py-px text-[0.86em] text-fg">{children}</code>;
+const B = ({ children }: { children: ReactNode }) => <b className="font-semibold text-fg">{children}</b>;
+
+const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
+  {
+    id: "install",
+    title: "Install it",
+    body: (
+      <>
+        <p>
+          Download Auxin for macOS, Windows or Linux from the <Link to="/download">download page</Link>, which also walks through the first launch. Auxin isn't
+          signed by Apple or Microsoft yet, so macOS and Windows each ask once whether to open it.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "workspace",
+    title: "Open your workspace",
+    body: (
+      <>
+        <p>
+          A workspace is one folder whose subfolders are your service repos, for example <C>~/code</C> holding <C>api-gateway</C>, <C>orders-service</C> and{" "}
+          <C>pricing-model</C>. Choose <B>Open folder…</B> and pick it.
+        </p>
+        <p>
+          Auxin reads every repo and lists the services it found in the sidebar, each with a status mark, its colour and a two-digit number. It reads
+          package.json scripts, Procfiles, Makefile targets, Python entry points and virtualenvs, go.mod and Cargo.toml. A service it missed can be added with{" "}
+          <B>Add service folder</B> (the <B>+</B> beside Services), and <B>Rescan folder</B> picks up new repos.
+        </p>
+        <p>You can open several workspaces and switch between them from the top of the sidebar.</p>
+      </>
+    ),
+  },
+  {
+    id: "run",
+    title: "Start services and read their logs",
+    body: (
+      <>
+        <p>
+          Press the start button on a service's row or its ticket. Its log prints beneath it as the service runs, and its stamp shows the state: <B>Starting</B>
+          , <B>Running</B>, <B>Crashed</B>, <B>Exited</B> or <B>Stopped</B>. Errors in the log are highlighted, and you can search a log or follow its newest
+          line.
+        </p>
+        <p>
+          <B>Running now</B> (<K>⌘0</K>) shows every running service side by side. <B>Stop all</B> at the bottom of the sidebar stops everything, and quitting
+          Auxin stops every process it started.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "commands",
+    title: "Fix a command",
+    body: (
+      <>
+        <p>
+          Open a service and its <B>Command &amp; settings</B> tab. There you can replace the detected command (Auxin keeps the commands you've used, to pick
+          again), change the working folder, add environment variables for this service only, and turn the virtualenv off for a Python service.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "groups",
+    title: "Group services you run together",
+    body: (
+      <>
+        <p>
+          Create a group with the <B>+</B> beside Groups and add the services you usually run at once. A group shows its services' tickets and logs together,
+          and <B>Start all</B> starts every one of them.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "keys",
+    title: "Move around with the keyboard",
+    body: (
+      <ul>
+        <li>
+          <K>⌘K</K> jumps to any service, group or flow.
+        </li>
+        <li>
+          <K>⌘1</K>–<K>⌘9</K> open a service by its number.
+        </li>
+        <li>
+          <K>⌘0</K> opens Running now, and <K>⌘B</K> shows or hides the sidebar.
+        </li>
+        <li>
+          In a flow, <K>⌘↵</K> sends the open request and <K>⌘⇧↵</K> runs the whole flow.
+        </li>
+      </ul>
+    ),
+  },
+  {
+    id: "flows",
+    title: "Test a request across services with a flow",
+    body: (
+      <>
+        <p>
+          A flow is a list of HTTP requests that run in order. Create one with the <B>+</B> beside Flows. Each request has a method, URL, headers and a body
+          (JSON, text, form or a file from your workspace).
+        </p>
+        <ul>
+          <li>
+            <B>Variables.</B> <C>{"{{api-gateway}}"}</C> is that service's address. <C>{"{{token}}"}</C> comes from the environment, or from an earlier request
+            that extracted it.
+          </li>
+          <li>
+            <B>Extract</B> a value from a response (<C>orderId → body.id</C>) for later requests to use.
+          </li>
+          <li>
+            <B>Checks</B> assert on the status, the body or a header. <B>Wait</B> re-sends a request until a check passes, for jobs that finish later.
+          </li>
+          <li>
+            <B>Retry</B> re-sends after errors; <B>On failure</B> chooses whether the flow stops or carries on.
+          </li>
+          <li>
+            <B>If</B> blocks run one of two lanes depending on the previous response; <B>at the same time</B> blocks send their requests in parallel.
+          </li>
+        </ul>
+        <p>
+          <B>Send</B> runs one request; <B>Run flow</B> runs them all and checks first that every variable will have a value. Each run is kept in the history
+          (the last 30), with trends of how long each request takes, and any run can be replayed.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "trace",
+    title: "See where a request went",
+    body: (
+      <>
+        <p>
+          Every request a flow sends carries <C>X-Request-ID</C> and <C>traceparent</C> headers. After it runs, Auxin finds those ids in your services' logs and
+          shows the path the request took, service by service, on the flow's map.
+        </p>
+        <p>
+          For exact timings, let your services send OpenTelemetry traces. Auxin runs a receiver on <C>127.0.0.1:4318</C>; switch on{" "}
+          <B>Send OpenTelemetry traces to Auxin</B> in a service's settings and it starts the service pointed at it. Spans then show as a waterfall under the
+          request, and measured hops replace the approximate ones.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "map",
+    title: "Map who calls whom",
+    body: (
+      <>
+        <p>
+          The <B>Map</B> draws your workspace's services and the links between them, found in compose files, <C>.env</C> files, Kubernetes and config files, and
+          in the traffic and spans Auxin has seen. Keep the links that are right, remove the ones that aren't, and drag services to arrange them. Reading your
+          code for links too is off until you switch on <B>Code scan</B>.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "envs",
+    title: "Environments and secrets",
+    body: (
+      <>
+        <p>
+          Pick the environment in a flow's top bar (<C>local</C> to start with). Each one has variables, service addresses and network rules. Secret values go
+          in a separate file that Auxin keeps out of git.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "files",
+    title: "Where your work is saved",
+    body: (
+      <>
+        <p>Inside the workspace, in a folder you can commit and share with your team:</p>
+        <ul>
+          <li>
+            <C>.auxin/flows/</C>: flows, one file each
+          </li>
+          <li>
+            <C>.auxin/env/</C>: environments; <C>*.secret.json</C> holds secrets and is added to <C>.gitignore</C>
+          </li>
+          <li>
+            <C>.auxin/topology.json</C>: the map
+          </li>
+          <li>
+            <C>.auxin/runs/</C>: run history, also kept out of git
+          </li>
+        </ul>
+        <p>Nothing is uploaded anywhere: Auxin has no account and makes no network calls of its own.</p>
+      </>
+    ),
+  },
+  {
+    id: "help",
+    title: "When something's wrong",
+    body: (
+      <ul>
+        <li>
+          <B>macOS won't open Auxin.</B> Follow the first-launch steps on the <Link to="/download">download page</Link>.
+        </li>
+        <li>
+          <B>A service isn't listed.</B> Use <B>Add service folder</B>, or <B>Rescan folder</B> after adding a repo.
+        </li>
+        <li>
+          <B>A flow says a service's port isn't known.</B> Start the service once so Auxin sees its port, or set its address in the environment.
+        </li>
+        <li>
+          <B>Anything else:</B> <a href="https://github.com/Venkey-doki/Auxin/issues">open an issue on GitHub</a>.
+        </li>
+      </ul>
+    ),
+  },
+];
+
+export function Guide() {
+  const [active, setActive] = useState(SECTIONS[0].id);
+  useEffect(() => {
+    document.title = "Guide · Auxin";
+    // The contents list follows the section being read: the last one whose top has passed under the nav.
+    const update = () => {
+      let current = SECTIONS[0].id;
+      for (const s of SECTIONS) {
+        const el = document.getElementById(s.id);
+        if (el && el.getBoundingClientRect().top <= 140) current = s.id;
+      }
+      // The last sections are too short to reach the top; at the bottom of the page, the last one is being read.
+      if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) current = SECTIONS[SECTIONS.length - 1].id;
+      setActive(current);
+    };
+    update();
+    window.addEventListener("scroll", update, { passive: true });
+    return () => window.removeEventListener("scroll", update);
+  }, []);
+
+  return (
+    <div className="grid gap-x-[clamp(24px,4vw,64px)] px-[clamp(16px,3vw,32px)] pt-[clamp(48px,7vw,96px)] pb-[clamp(56px,8vw,112px)] lg:grid-cols-[220px_minmax(0,1fr)]">
+      <header className="lg:col-start-2">
+        <h1 className="font-display text-[clamp(2.6rem,5.4vw,4.4rem)] leading-none font-extrabold tracking-[-0.04em]">How to use Auxin</h1>
+        <p className="mt-3.5 max-w-[62ch] text-base leading-[1.6] text-fg-2">
+          From opening your folder of repos to tracing a request through every service. Ten minutes to read; the app teaches the rest.
+        </p>
+      </header>
+
+      <nav aria-label="Guide contents" className="row-start-2 mt-10 hidden lg:block">
+        <ol className="sticky top-24 grid gap-0.5 border-l border-line">
+          {SECTIONS.map((s) => (
+            <li key={s.id}>
+              <a
+                href={`#${s.id}`}
+                aria-current={active === s.id ? "location" : undefined}
+                className={cx(
+                  "-ml-px block border-l-2 py-1.5 pl-3.5 text-[13.5px] leading-snug transition-colors",
+                  active === s.id ? "border-paper font-semibold text-fg" : "border-transparent text-fg-3 hover:text-fg-2",
+                )}
+              >
+                {s.title}
+              </a>
+            </li>
+          ))}
+        </ol>
+      </nav>
+
+      <div className="row-start-2 mt-10 max-w-[70ch] lg:col-start-2">
+        {SECTIONS.map((s) => (
+          <section
+            key={s.id}
+            id={s.id}
+            aria-labelledby={`${s.id}-h`}
+            className="border-t border-line py-9 text-[15.5px] leading-[1.7] text-fg-2 first:border-t-0 first:pt-0 [&_a]:text-fg [&_a]:underline [&_li]:mt-2 [&_p+p]:mt-3.5 [&_p+ul]:mt-3.5 [&_ul]:list-disc [&_ul]:pl-5 [&_ul+p]:mt-3.5 [&_li::marker]:text-fg-3"
+          >
+            <h2 id={`${s.id}-h`} className="mb-3.5 text-[clamp(1.35rem,2.2vw,1.65rem)] leading-tight font-bold tracking-[-0.02em] text-fg">
+              {s.title}
+            </h2>
+            {s.body}
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+}

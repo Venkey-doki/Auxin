@@ -1,0 +1,94 @@
+@import "tailwindcss";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/600.css";
+/* The Pass, shared with the app: one set of tokens for both. */
+@import "../../src/theme.css";
+
+@theme {
+  --color-rail-bar: #3a3f44;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+  html {
+    background: var(--color-bg);
+    scroll-padding-top: 72px;
+  }
+  body {
+    @apply bg-bg font-sans text-fg antialiased;
+    font-size: 15px;
+    line-height: 1.55;
+  }
+  ::selection {
+    background: rgb(239 236 228 / 0.22);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-paper);
+    outline-offset: 2px;
+  }
+  /* Paper surfaces take an ink focus ring; paper-on-paper would vanish. */
+  .on-paper :focus-visible {
+    outline-color: var(--color-ink);
+  }
+  input,
+  textarea {
+    caret-color: var(--color-fg);
+  }
+  code,
+  kbd,
+  pre {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  a {
+    text-underline-offset: 3px;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-surface-3);
+    border: 3px solid transparent;
+    background-clip: padding-box;
+    border-radius: 12px;
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* The flat steel bar every ticket hangs from. */
+@utility rail-bar {
+  height: 2px;
+  background: var(--color-rail-bar);
+}
+
+/* Stamped state: an inked outline around an uppercase mono label. */
+@utility stamp {
+  border: 1.5px solid currentColor;
+}
+
+/* The app's uppercase region label. */
+@utility label {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--color-fg-3);
+}

@@ -43,22 +43,6 @@ export interface HttpRequest {
   policy?: NetPolicy;
 }
 
-export type QueueBroker = { type: "rabbitmq" | "kafka"; url: string };
-
-/** A message received by a queue.consume step. */
-export interface QueueMessage {
-  source: string;
-  routingKey?: string | null;
-  key?: string | null;
-  partition?: number | null;
-  offset?: number | null;
-  headers: [string, string][];
-  bodyText: string | null;
-  bodyBase64: string | null;
-  size: number;
-  receivedAt: number;
-}
-
 /** A span received from a service's OpenTelemetry SDK. Times are ms since the epoch. */
 export interface Span {
   traceId: string;
@@ -85,26 +69,9 @@ export interface OtelStatus {
 }
 
 /** What `step_exec` takes: one variant per step kind. */
-export type StepRequest =
-  | ({ kind: "http" } & HttpRequest)
-  | {
-      kind: "queue.publish";
-      id: string;
-      broker: QueueBroker;
-      destination: string;
-      routingKey: string | null;
-      key: string | null;
-      headers: [string, string][];
-      body: string;
-      timeoutMs?: number;
-      policy?: NetPolicy;
-    }
-  | { kind: "queue.consume"; id: string; broker: QueueBroker; source: string; binding: string | null; traceIds: string[]; waitMs: number; policy?: NetPolicy };
+export type StepRequest = { kind: "http" } & HttpRequest;
 
-export type StepResult =
-  | ({ kind: "http" } & HttpResponse)
-  | { kind: "queue.publish"; ms: number; destination: string; partition: number | null; offset: number | null }
-  | { kind: "queue.consume"; messages: QueueMessage[]; skipped: number };
+export type StepResult = { kind: "http" } & HttpResponse;
 
 /** An environment's network rules (enforced in Rust): private addresses, and which public hosts. */
 export interface NetPolicy {

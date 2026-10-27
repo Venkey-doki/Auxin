@@ -51,3 +51,6 @@ coverage/
 # Auxin's own workspace data, if this repo is opened in Auxin
 .auxin/env/*.secret.json
 .auxin/runs/
+
+# Website: the embedded demo is built from the app at deploy time
+website/public/demo/

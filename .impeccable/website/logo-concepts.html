@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Auxin logo concepts</title>
+<style>
+  :root { --bg:#121416; --rail:#0d0f11; --surface:#171a1d; --line:#24282c; --line-strong:#32373c; --railbar:#3a3f44; --fg:#e9e7e1; --fg2:#a7abaf; --fg3:#868c92; --paper:#efece4; --paper2:#e4e0d6; --ink:#1c1d1f; --ink2:#5c5b56; --ok:#3fb950; --okink:#1d7a33; --ident:#7aa2f7;
+    --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,"Helvetica Neue",sans-serif; --mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,monospace; color-scheme:dark; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 var(--sans); -webkit-font-smoothing:antialiased; }
+  header { padding:28px 32px 8px; }
+  h1 { margin:0 0 4px; font-size:22px; letter-spacing:-0.02em; }
+  header p { margin:0; color:var(--fg2); max-width:70ch; }
+  .grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1px; background:var(--line); margin:24px 32px 40px; border:1px solid var(--line); }
+  .c { background:var(--rail); display:flex; flex-direction:column; }
+  .c-head { display:flex; align-items:center; gap:10px; padding:12px 16px; background:var(--paper); color:var(--ink); }
+  .c-head b { font-size:17px; letter-spacing:-0.02em; }
+  .c-head .k { font:600 12px/1 var(--mono); color:var(--ink2); }
+  .hero { display:grid; place-items:center; padding:36px 0 28px; }
+  .icon { width:184px; height:184px; border-radius:42px; background:linear-gradient(180deg,#1b1f22,#121416); box-shadow:inset 0 0 0 1px #2a2f33, 0 18px 40px rgb(0 0 0 / .45); display:grid; place-items:center; }
+  .icon svg { width:132px; height:132px; }
+  .row { display:flex; align-items:center; gap:18px; padding:14px 16px; border-top:1px solid var(--line); }
+  .lbl { font:600 11px/1.4 var(--sans); letter-spacing:.05em; text-transform:uppercase; color:var(--fg3); width:92px; flex:none; }
+  .fav { display:flex; align-items:center; gap:14px; }
+  .fav span { display:grid; place-items:center; background:var(--bg); border:1px solid var(--line); border-radius:6px; }
+  .lock { display:flex; align-items:center; gap:10px; }
+  .word { font:600 14px/1 var(--sans); letter-spacing:.32em; text-transform:uppercase; }
+  .onpaper { background:var(--paper); color:var(--ink); padding:10px 14px; border-radius:4px; }
+  .onsteel { background:var(--bg); padding:10px 14px; border-radius:4px; border:1px solid var(--line); }
+  .why { padding:14px 16px 18px; border-top:1px solid var(--line); color:var(--fg2); font-size:14px; }
+  .why b { color:var(--fg); }
+  @media (max-width:1100px){ .grid{ grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <!-- A · The clip: one paper ticket hanging from the steel rail -->
+  <symbol id="clip" viewBox="0 0 64 64">
+    <rect x="6" y="12" width="52" height="5" rx="1.5" fill="#3a3f44"/>
+    <rect x="15" y="17" width="34" height="34" fill="#efece4"/>
+    <rect x="21" y="24" width="5" height="20" rx="2.5" fill="#7aa2f7"/>
+    <rect x="30" y="26" width="13" height="5" rx="1" fill="#1c1d1f"/>
+    <rect x="30" y="35" width="8" height="4" rx="1" fill="#5c5b56"/>
+  </symbol>
+  <!-- B · The stamp: the running mark pressed inside an inked outline -->
+  <symbol id="stamp" viewBox="0 0 64 64">
+    <rect x="8" y="17" width="48" height="30" rx="4" fill="none" stroke="#efece4" stroke-width="5"/>
+    <circle cx="22" cy="32" r="5.5" fill="#3fb950"/>
+    <rect x="32" y="28.5" width="16" height="7" rx="1.5" fill="#efece4"/>
+  </symbol>
+  <!-- C · The pass: three tickets of a stack on one rail, one lit -->
+  <symbol id="pass" viewBox="0 0 64 64">
+    <rect x="6" y="11" width="52" height="5" rx="1.5" fill="#3a3f44"/>
+    <rect x="11" y="16" width="12" height="22" fill="#3a3f44"/>
+    <rect x="26" y="16" width="12" height="36" fill="#efece4"/>
+    <rect x="41" y="16" width="12" height="28" fill="#3a3f44"/>
+    <rect x="29" y="21" width="3.5" height="11" rx="1.75" fill="#3fb950"/>
+  </symbol>
+</svg>
+
+<header>
+  <h1>Auxin logo concepts</h1>
+  <p>Three marks from the app's own world. Each is shown as the macOS app icon, as a browser favicon at its real size (32px and 16px), and as a lockup with the wordmark on steel and on paper.</p>
+</header>
+
+<div class="grid">
+  <section class="c">
+    <div class="c-head"><span class="k">A</span><b>The clip</b></div>
+    <div class="hero"><div class="icon"><svg><use href="#clip"/></svg></div></div>
+    <div class="row"><span class="lbl">Favicon</span><span class="fav"><span style="width:44px;height:44px"><svg width="32" height="32"><use href="#clip"/></svg></span><span style="width:28px;height:28px"><svg width="16" height="16"><use href="#clip"/></svg></span></span></div>
+    <div class="row"><span class="lbl">On steel</span><span class="lock onsteel"><svg width="26" height="26"><use href="#clip"/></svg><span class="word">Auxin</span></span></div>
+    <div class="row"><span class="lbl">On paper</span><span class="lock onpaper"><svg width="26" height="26" style="background:#1c1d1f;border-radius:5px"><use href="#clip"/></svg><span class="word">Auxin</span></span></div>
+    <p class="why"><b>A ticket clipped to the rail:</b> the app's signature object, a service you can start. Most literal of the three; reads instantly to anyone who has used the app.</p>
+  </section>
+
+  <section class="c">
+    <div class="c-head"><span class="k">B</span><b>The stamp</b></div>
+    <div class="hero"><div class="icon"><svg><use href="#stamp"/></svg></div></div>
+    <div class="row"><span class="lbl">Favicon</span><span class="fav"><span style="width:44px;height:44px"><svg width="32" height="32"><use href="#stamp"/></svg></span><span style="width:28px;height:28px"><svg width="16" height="16"><use href="#stamp"/></svg></span></span></div>
+    <div class="row"><span class="lbl">On steel</span><span class="lock onsteel"><svg width="26" height="26"><use href="#stamp"/></svg><span class="word">Auxin</span></span></div>
+    <div class="row"><span class="lbl">On paper</span><span class="lock onpaper"><svg width="26" height="26" style="background:#1c1d1f;border-radius:5px"><use href="#stamp"/></svg><span class="word">Auxin</span></span></div>
+    <p class="why"><b>A stamped RUNNING mark:</b> the solid green dot is what every service you start becomes. Simplest shape, strongest at 16px; the green carries "it's up".</p>
+  </section>
+
+  <section class="c">
+    <div class="c-head"><span class="k">C</span><b>The pass</b></div>
+    <div class="hero"><div class="icon"><svg><use href="#pass"/></svg></div></div>
+    <div class="row"><span class="lbl">Favicon</span><span class="fav"><span style="width:44px;height:44px"><svg width="32" height="32"><use href="#pass"/></svg></span><span style="width:28px;height:28px"><svg width="16" height="16"><use href="#pass"/></svg></span></span></div>
+    <div class="row"><span class="lbl">On steel</span><span class="lock onsteel"><svg width="26" height="26"><use href="#pass"/></svg><span class="word">Auxin</span></span></div>
+    <div class="row"><span class="lbl">On paper</span><span class="lock onpaper"><svg width="26" height="26" style="background:#1c1d1f;border-radius:5px"><use href="#pass"/></svg><span class="word">Auxin</span></span></div>
+    <p class="why"><b>A whole stack on one rail:</b> three services hanging side by side, the one you're working on lit. Says "many services, one place", Auxin's whole idea.</p>
+  </section>
+</div>
+</body>
+</html>

@@ -170,61 +170,13 @@ const files = new Map<string, string>([
       2,
     ),
   ],
-  [
-    "env/local.json",
-    JSON.stringify({ vars: { region: "eu-west" }, baseUrls: {}, brokers: { rabbit: { type: "rabbitmq", url: "amqp://guest:guest@localhost:5672" } } }, null, 2),
-  ],
+  ["env/local.json", JSON.stringify({ vars: { region: "eu-west" }, baseUrls: {} }, null, 2)],
   ["env/local.secret.json", JSON.stringify({ vars: { token: "dev-preview-token" } }, null, 2)],
 ]);
 
 /** Answers like a running dev server would; refuses when the service is stopped. */
 const polls = new Map<string, number>();
 const downstream: Record<string, string[]> = { "api-gateway": ["auth-service"], "auth-service": ["billing-worker"], "billing-worker": [] };
-
-/** An in-memory broker: every subscription on a destination gets a copy of what's published there. */
-type MockMsg = { source: string; routingKey: string | null; headers: [string, string][]; bodyText: string; bodyBase64: null; size: number; receivedAt: number };
-const subs = new Map<string, { source: string; buffer: MockMsg[] }>();
-
-async function fakePublish(req: { destination: string; routingKey: string | null; headers: [string, string][]; body: string }) {
-  const msg: MockMsg = {
-    source: req.destination,
-    routingKey: req.routingKey,
-    headers: req.headers,
-    bodyText: req.body,
-    bodyBase64: null,
-    size: req.body.length,
-    receivedAt: Date.now(),
-  };
-  await new Promise((r) => setTimeout(r, 30));
-  for (const sub of subs.values()) if (sub.source === req.destination) sub.buffer.push(msg);
-  // Pretend a worker reacted: it publishes the "paid" event on the same exchange a moment later.
-  if (req.body.includes('"pending"')) setTimeout(() => void fakePublish({ ...req, body: req.body.replace('"pending"', '"paid"') }), 400);
-  return { kind: "queue.publish", ms: 4, destination: req.destination, partition: null, offset: null };
-}
-
-async function fakeConsume(req: { id: string; source: string; waitMs: number; traceIds: string[] }) {
-  if (!subs.has(req.id)) subs.set(req.id, { source: req.source, buffer: [] });
-  const sub = subs.get(req.id)!;
-  // As the backend does: each read filters by the ids it brings (a run opens before it knows them).
-  const mine = (m: MockMsg) =>
-    !req.traceIds.length ||
-    m.headers.some(
-      ([k, v]) =>
-        (k.toLowerCase() === "traceparent" && req.traceIds.some((id) => v.includes(id))) || (k.toLowerCase() === "x-request-id" && req.traceIds.includes(v)),
-    );
-  let skipped = 0;
-  const take = () => {
-    const all = sub.buffer.splice(0);
-    skipped += all.filter((m) => !mine(m)).length;
-    return all.filter(mine);
-  };
-  let messages = take();
-  for (let waited = 0; !messages.length && waited < req.waitMs; waited += 50) {
-    await new Promise((r) => setTimeout(r, 50));
-    messages = take();
-  }
-  return { kind: "queue.consume", messages, skipped };
-}
 
 /** Spans an instrumented stack would send: the called service, then each service it calls. */
 type MockSpan = {
@@ -412,9 +364,8 @@ export function installMockBackend() {
         case "file_preview":
           return ['{ "region": "eu-west", "hours": 24 }', 34];
         case "step_exec":
-          return a.req.kind === "queue.publish" ? fakePublish(a.req) : a.req.kind === "queue.consume" ? fakeConsume(a.req) : fakeHttp(a.req);
+          return fakeHttp(a.req);
         case "step_cancel":
-          subs.delete(a.id);
           return true;
         case "otel_status":
           return { port: 4318, fallback: false, error: null, spans: [...spans.values()].flat().length };

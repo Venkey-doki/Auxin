@@ -3,22 +3,10 @@
  * from earlier responses, polling, checks, extraction, trace headers, the trace
  * itself, run history, and the connection sampler during runs.
  */
-import { api, type HttpResponse, type QueueMessage, type Span } from "../lib/api";
+import { api, type HttpResponse, type Span } from "../lib/api";
 import { getLogs } from "../state/logs";
 import { selectServices, serviceForSpan, toast, useStore } from "../state/store";
-import {
-  mask,
-  prepareQueue,
-  prepareRequest,
-  redactBody,
-  redactHeaders,
-  runHttpStep,
-  runItems,
-  runQueueStep,
-  validateFlow,
-  type Issue,
-  type QueueStepResult,
-} from "./engine";
+import { mask, prepareRequest, redactBody, redactHeaders, runHttpStep, runItems, validateFlow, type Issue } from "./engine";
 import type { CheckResult } from "./eval";
 import { serviceKey } from "../map/model";
 import { recordObserved } from "../map/store";
@@ -58,14 +46,8 @@ export interface StepOutcome {
   /** Trace is computed after the grace period; `tracing` covers that wait. */
   tracing?: boolean;
   trace?: TraceResult;
-  /** Queue steps: the message received, or where a message was published. */
-  message?: QueueMessage;
-  published?: QueueStepResult["published"];
   /** OpenTelemetry spans of this step's trace and the traces linked to it. */
   spans?: Span[];
-  /** Consume: messages that didn't match, and messages from other runs left out. */
-  seen?: number;
-  skipped?: number;
 }
 
 export interface FlowRunState {
@@ -112,17 +94,12 @@ interface ExecContext {
   extra: Record<string, string>;
   jar: string;
   cancelled: () => boolean;
-  /** Consume steps in a run read from the subscription the run opened at its start. */
-  subscription?: string;
-  /** Trace and request ids of this run's steps so far, for "only messages from this run". */
-  traceIds: () => string[];
   /** Called with each in-flight HTTP id so a run can cancel it. */
   onInflight?: (id: string | null) => void;
 }
 
 /** Sends a step through the engine and mirrors its progress into the UI state. */
 async function execute(doc: FlowDoc, step: FlowStep, ctx: ExecContext): Promise<StepOutcome> {
-  if (step.queue) return executeQueue(doc, step, ctx);
   const key = rk(doc.path, step.id);
   const src = sources(ctx, doc);
   const reqId = newId();
@@ -203,69 +180,9 @@ async function execute(doc: FlowDoc, step: FlowStep, ctx: ExecContext): Promise<
   return o;
 }
 
-/** A queue step: publish a message, or wait for one. Shown in the UI like a request. */
-async function executeQueue(doc: FlowDoc, step: FlowStep, ctx: ExecContext): Promise<StepOutcome> {
-  const key = rk(doc.path, step.id);
-  const src = sources(ctx, doc);
-  const reqId = newId();
-  const envName = ctx.env;
-  const env = sliceOf(ctx.root)?.envs[envName];
-  const prep = prepareQueue(step, src, env?.brokers ?? {}, doc.injectHeaders);
-  const q = step.queue!;
-  const where = q.destination || `(default exchange) ${q.routingKey}`;
-  const base: StepOutcome = {
-    state: "sending",
-    reqId,
-    sentAt: Date.now(),
-    method: step.type === "queue.publish" ? "PUB" : "SUB",
-    url: `${q.broker} · ${where}`,
-    headers: prep.headers.map(([k, v]): [string, string] => [k, mask(v, prep.usedSecrets, src)]),
-    body: step.type === "queue.publish" ? mask(prep.body, prep.usedSecrets, src) : undefined,
-    checks: [],
-    extracted: [],
-    requestId: prep.requestId,
-    traceId: prep.traceId,
-  };
-  if (prep.missing.length) {
-    const o: StepOutcome = {
-      ...base,
-      state: "error",
-      finishedAt: Date.now(),
-      error: `Not sent: ${prep.missing.map((m) => `{{${m}}}`).join(", ")} has no value yet.`,
-    };
-    setOutcome(ctx.root, key, o);
-    return o;
-  }
-  setOutcome(ctx.root, key, base);
-  const result = await runQueueStep(
-    step,
-    prep,
-    { reqId, subscription: ctx.subscription, traceIds: ctx.traceIds, policy: { ...(env?.network ?? DEFAULT_NETWORK), env: envName } },
-    {
-      exec: (req) => {
-        ctx.onInflight?.(req.id);
-        return api.stepExec(req).finally(() => ctx.onInflight?.(null));
-      },
-      cancel: api.stepCancel,
-      cancelled: ctx.cancelled,
-    },
-  );
-  const o: StepOutcome = { ...base, ...result, finishedAt: Date.now() };
-  // Error text can echo a broker URL (and any secret resolved into it).
-  if (o.error) o.error = mask(o.error, prep.usedSecrets, src);
-  setOutcome(ctx.root, key, o);
-  if (o.published) scheduleSpans(ctx.root, doc, step, o);
-  return o;
-}
-
 /** Variable sources for a step: live while its workspace is open, else as they were when it started. */
 function sources(ctx: ExecContext, doc: FlowDoc): VarSources {
   return get().root === ctx.root ? varSources(doc, ctx.extra, ctx.env) : { ...ctx.base, extra: ctx.extra };
-}
-
-/** The ids a consumer would carry if it passed on what this flow's steps sent. */
-function idsOf(outcomes: Iterable<StepOutcome | undefined>): string[] {
-  return [...outcomes].flatMap((o) => [o?.traceId, o?.requestId].filter((x): x is string => !!x));
 }
 
 /** The service a `{{name}}` refers to when it has no URL because its port isn't known yet. */
@@ -282,7 +199,6 @@ export function flowIssues(doc: FlowDoc, envName = activeEnvName()): Issue[] {
   return validateFlow(doc.steps, {
     src: varSources(doc, {}, envName),
     envName,
-    brokers: get().envs[envName]?.brokers ?? {},
     explain: (name) => {
       const svc = serviceWithoutPort(doc, name);
       return svc ? portUnknown(svc) : undefined;
@@ -387,25 +303,6 @@ function observeSpans(root: string, spans: Span[], requestId?: string) {
   );
 }
 
-/** A publish step's trace: only spans, since there's no response or entry port to match logs with. */
-function scheduleSpans(root: string, doc: FlowDoc, step: FlowStep, o: StepOutcome) {
-  if (!o.traceId) return;
-  const p = (async () => {
-    await sleep(doc.graceMs);
-    if (get().root !== root) return;
-    const spans = await fetchSpans(o);
-    if (!spans.length || get().root !== root) return;
-    const hops = spanHops(spans, (name) => flowServiceNamed(doc, name));
-    patchOutcome(root, rk(doc.path, step.id), o.reqId, {
-      spans,
-      trace: { lines: [], nearby: [], hops, matchedBy: [], unavailable: [], traffic: [], source: "otel" },
-    });
-    observeSpans(root, spans, o.requestId);
-  })();
-  pendingTraces.set(o.reqId, p);
-  void p.finally(() => pendingTraces.delete(o.reqId));
-}
-
 /** Hands links a run showed (by alias) to the project map (by service folder). */
 function observe(root: string, doc: FlowDoc, pairs: [string, string][], source: "traffic" | "connection", detail: (from: string, to: string) => string) {
   const ref = (alias: string) => doc.services.find((f) => f.alias === alias)?.ref;
@@ -440,7 +337,6 @@ export async function sendStep(path: string, step: FlowStep) {
     base: varSources(doc, {}, env),
     extra: get().extracted[path] ?? {},
     jar: sessionJar(path),
-    traceIds: () => idsOf(allSteps(doc.steps).map((s) => get().responses[rk(path, s.id)])),
     cancelled: () => cancelledSteps.has(key),
     onInflight: (id) => {
       if (id) inflight.set(key, id);
@@ -523,9 +419,6 @@ export async function runFlow(path: string, opts: { replay?: RunRecord; env?: st
   const stopSampler = startConnectionSampler(path, root);
   const jar = `run:${runId}`;
   const extra: Record<string, string> = {};
-  // Listen from the start of the run, so a message caused by an earlier step isn't missed.
-  const subscriptions = await openSubscriptions(doc, runId, env);
-  const runIds: string[] = [];
   // Each request as it was sent, so the record's snapshot (what Replay runs) matches what this run did.
   const sentAs = new Map<string, FlowStep>();
   const { outcomes, branches, status } = await runItems<StepOutcome>(doc.steps, {
@@ -543,8 +436,6 @@ export async function runFlow(path: string, opts: { replay?: RunRecord; env?: st
         extra,
         jar,
         cancelled: () => cancelled,
-        subscription: subscriptions.get(step.id),
-        traceIds: () => runIds,
         onInflight: (id) => {
           if (mine) inflightIds.delete(mine);
           mine = id;
@@ -552,7 +443,6 @@ export async function runFlow(path: string, opts: { replay?: RunRecord; env?: st
         },
       });
       for (const e of o.extracted) extra[e.key] = e.value;
-      runIds.push(...idsOf([o]));
       return o;
     },
     notRun: (step, why) => {
@@ -564,8 +454,6 @@ export async function runFlow(path: string, opts: { replay?: RunRecord; env?: st
     isCancelled: () => cancelled,
   });
   stopSampler();
-  // Consume steps close their own; this catches the ones that were skipped.
-  subscriptions.forEach((sub) => void api.stepCancel(sub).catch(() => undefined));
   runCancel.delete(runKey(root, path));
   void api.httpDropJar(jar).catch(() => undefined);
 
@@ -597,37 +485,6 @@ export async function runFlow(path: string, opts: { replay?: RunRecord; env?: st
     replay?.runId,
   );
   updateSlice(root, (s) => ({ runs: { ...s.runs, [path]: { ...s.runs[path], historySavedAt: Date.now() } } }));
-}
-
-/** Opens a subscription for each consume step whose broker is set up; failures surface at the step itself. */
-async function openSubscriptions(doc: FlowDoc, runId: string, envName: string): Promise<Map<string, string>> {
-  const env = get().envs[envName];
-  const subs = new Map<string, string>();
-  await Promise.all(
-    allSteps(doc.steps)
-      .filter((s) => s.type === "queue.consume")
-      .map(async (s) => {
-        const prep = prepareQueue(s, varSources(doc, {}, envName), env?.brokers ?? {}, false);
-        if (!prep.broker || prep.missing.length) return;
-        const id = `${runId}:${s.id}`;
-        try {
-          await api.stepExec({
-            kind: "queue.consume",
-            id,
-            broker: prep.broker,
-            source: prep.destination,
-            binding: prep.routingKey || null,
-            traceIds: [],
-            waitMs: 0,
-            policy: { ...(env?.network ?? DEFAULT_NETWORK), env: envName },
-          });
-          subs.set(s.id, id);
-        } catch {
-          /* the step will try again and report the problem */
-        }
-      }),
-  );
-  return subs;
 }
 
 /** Runs the flow as it was saved in `rec`, with the current environment. */
@@ -718,8 +575,8 @@ async function saveHistory(
     branches,
     steps: allSteps(doc.steps).map((st, i) => {
       const o = outcomes[i];
-      const reqBody = o?.res || o?.published || o?.state === "error" ? redactBody(o?.body ?? requestBodyText(st), secrets) : undefined;
-      const resBody = redactBody(o?.res?.bodyText ?? o?.message?.bodyText, secrets);
+      const reqBody = o?.res || o?.state === "error" ? redactBody(o?.body ?? requestBodyText(st), secrets) : undefined;
+      const resBody = redactBody(o?.res?.bodyText, secrets);
       return {
         id: st.id,
         name: st.name,
@@ -745,15 +602,6 @@ async function saveHistory(
                 status: o.res.status,
                 headers: redactHeaders(o.res.headers, secrets),
                 ...(resBody ? { body: resBody.body, truncated: resBody.truncated || o.res.truncated } : {}),
-              },
-            }
-          : {}),
-        ...(o?.message
-          ? {
-              response: {
-                status: 0,
-                headers: redactHeaders(o.message.headers, secrets),
-                ...(resBody ? { body: resBody.body, truncated: resBody.truncated } : {}),
               },
             }
           : {}),
@@ -795,7 +643,6 @@ export async function loadHistory(path: string): Promise<RunRecord[]> {
 
 /** The request body as written in the flow (variables unresolved, so no secret values). */
 function requestBodyText(st: FlowStep): string | undefined {
-  if (st.queue) return st.type === "queue.publish" ? st.queue.body : undefined;
   if (st.body.kind === "json" || st.body.kind === "text") return st.body.text;
   if (st.body.kind === "form") return st.body.form.map((f) => `${f.key}=${f.value}`).join("&");
   if (st.body.kind === "file") return `@${st.body.file}`;

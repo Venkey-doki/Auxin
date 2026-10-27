@@ -12,9 +12,8 @@
  * lanes of requests depending on the previous response; a `parallel` block
  * sends its requests at once. Blocks hold requests only, never other blocks.
  *
- * A step is an HTTP request (`type: "http"`), or a message: `queue.publish`
- * sends one to a RabbitMQ exchange or Kafka topic, `queue.consume` waits for one
- * to arrive there. Queue steps keep their settings under `queue`.
+ * Every step is an HTTP request (`type: "http"`). Queue steps
+ * (`queue.publish`, `queue.consume`) from older versions are dropped on load.
  */
 
 export interface KV {
@@ -59,26 +58,7 @@ export interface Retry {
 
 export type OnFailure = "stop" | "continue";
 
-export type StepType = "http" | "queue.publish" | "queue.consume";
-
-/**
- * A queue step. `destination` is a RabbitMQ exchange ("" is the default
- * exchange) or a Kafka topic. Publish: `routingKey` (RabbitMQ) or `key` (Kafka),
- * headers and body, with {{variables}}. Consume: `routingKey` is the binding
- * pattern (RabbitMQ), and the step waits up to `timeoutMs` for a message that
- * passes the step's checks, optionally only messages carrying this run's trace ids.
- */
-export interface QueueSpec {
-  /** A broker named in the environment (`brokers`). */
-  broker: string;
-  destination: string;
-  routingKey: string;
-  key: string;
-  headers: KV[];
-  body: string;
-  matchRun: boolean;
-  timeoutMs: number;
-}
+export type StepType = "http";
 
 export interface FlowStep {
   id: string;
@@ -96,12 +76,10 @@ export interface FlowStep {
   retry: Retry | null;
   /** After this request fails: stop the flow (default) or carry on. */
   onFailure: OnFailure;
-  /** Queue steps only. */
-  queue: QueueSpec | null;
   /** Fields this version doesn't know, preserved. */
   rest: Record<string, unknown>;
-  /** The same, inside `http`, its `body`, `wait` and `queue`. */
-  restIn?: Partial<Record<"http" | "body" | "wait" | "queue", Record<string, unknown>>>;
+  /** The same, inside `http`, its `body` and `wait`. */
+  restIn?: Partial<Record<"http" | "body" | "wait", Record<string, unknown>>>;
 }
 
 /** Runs `then` when every condition holds on the previous response, `else` otherwise. */
@@ -173,20 +151,12 @@ export interface NetworkRules {
 
 export const DEFAULT_NETWORK: NetworkRules = { allowPrivate: true, allowHosts: [] };
 
-/** A message broker queue steps can use. `url` may hold {{secret}} variables. */
-export interface Broker {
-  type: "rabbitmq" | "kafka";
-  /** RabbitMQ: `amqp://user:pass@host:5672/vhost`. Kafka: `host:9092`, comma-separated for several. */
-  url: string;
-}
-
 export interface EnvDoc {
   name: string;
   vars: Record<string, string>;
   baseUrls: Record<string, string>;
   insecureTls: boolean;
   network: NetworkRules;
-  brokers: Record<string, Broker>;
   /** From `<name>.secret.json`, never written to the shared file. */
   secrets: Record<string, string>;
 }
@@ -198,28 +168,10 @@ export interface EnvDoc {
 export const FLOW_SCHEMA_PATH = "schema/flow-2.json";
 
 const FLOW_KEYS = ["$schema", "version", "name", "steps", "trace", "services", "directions", "dismissed"];
-const STEP_KEYS = [
-  "id",
-  "type",
-  "name",
-  "http",
-  "queue",
-  "method",
-  "url",
-  "headers",
-  "body",
-  "timeoutMs",
-  "extract",
-  "checks",
-  "wait",
-  "poll",
-  "retry",
-  "onFailure",
-];
+const STEP_KEYS = ["id", "type", "name", "http", "method", "url", "headers", "body", "timeoutMs", "extract", "checks", "wait", "poll", "retry", "onFailure"];
 const BLOCK_KEYS = ["id", "type", "name", "when", "then", "else", "steps"];
 
 export const isStep = (i: FlowItem): i is FlowStep => i.type !== "if" && i.type !== "parallel";
-export const isQueue = (s: FlowStep) => s.type !== "http";
 
 /** Every request in run order (an if block's `then` lane before its `else` lane). */
 export function allSteps(items: FlowItem[]): FlowStep[] {
@@ -317,26 +269,7 @@ export function blankStep(n: number, url = ""): FlowStep {
     poll: null,
     retry: null,
     onFailure: "stop",
-    queue: null,
     rest: {},
-  };
-}
-
-export function blankQueueStep(type: "queue.publish" | "queue.consume", broker = ""): FlowStep {
-  return {
-    ...blankStep(0),
-    type,
-    name: type === "queue.publish" ? "Publish message" : "Wait for message",
-    queue: {
-      broker,
-      destination: "",
-      routingKey: type === "queue.consume" ? "#" : "",
-      key: "",
-      headers: [],
-      body: type === "queue.publish" ? "{}" : "",
-      matchRun: false,
-      timeoutMs: 15_000,
-    },
   };
 }
 
@@ -389,7 +322,7 @@ const pick = (o: Record<string, unknown>, skip: string[]) => Object.fromEntries(
 const asObject = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 
 /** Unknown keys of each nested object, leaving out empty ones. */
-function restOf(parts: [key: "http" | "body" | "wait" | "queue", value: unknown, known: string[]][]): Pick<FlowStep, "restIn"> {
+function restOf(parts: [key: "http" | "body" | "wait", value: unknown, known: string[]][]): Pick<FlowStep, "restIn"> {
   const out: NonNullable<FlowStep["restIn"]> = {};
   for (const [key, value, known] of parts) {
     const o = asObject(value);
@@ -402,7 +335,6 @@ function restOf(parts: [key: "http" | "body" | "wait" | "queue", value: unknown,
 const HTTP_KEYS = ["method", "url", "headers", "body", "timeoutMs"];
 const BODY_KEYS = ["json", "jsonText", "text", "form", "file"];
 const WAIT_KEYS = ["until", "everyMs", "maxTries"];
-const QUEUE_KEYS = ["broker", "destination", "routingKey", "key", "headers", "body", "matchRun", "timeoutMs"];
 
 function parseBody(b: unknown): StepBody {
   const body = emptyBody();
@@ -471,7 +403,9 @@ export function parseFlow(path: string, text: string): FlowDoc {
         ...(typeof x.y === "number" ? { y: x.y } : {}),
       })),
     ...legacyLinks(raw),
-    steps: objects(raw.steps).map(parseItem),
+    steps: objects(raw.steps)
+      .filter((x) => !isQueueStep(x))
+      .map(parseItem),
   };
 }
 
@@ -494,16 +428,18 @@ function parseItem(raw: Record<string, unknown>): FlowItem {
       type: "if",
       name: String(raw.name ?? "If"),
       when: parseChecks(raw.when),
-      then: objects(raw.then).map(parseStep),
-      else: objects(raw.else).map(parseStep),
+      then: httpSteps(raw.then),
+      else: httpSteps(raw.else),
     };
-  if (raw.type === "parallel") return { ...base, type: "parallel", name: String(raw.name ?? "At the same time"), steps: objects(raw.steps).map(parseStep) };
-  return parseStep(raw);
+  if (raw.type === "parallel") return { ...base, type: "parallel", name: String(raw.name ?? "At the same time"), steps: httpSteps(raw.steps) };
+  return parseHttp(raw);
 }
 
-function parseStep(raw: Record<string, unknown>): FlowStep {
-  return raw.type === "queue.publish" || raw.type === "queue.consume" ? parseQueue(raw, raw.type) : parseHttp(raw);
-}
+const isQueueStep = (raw: Record<string, unknown>) => raw.type === "queue.publish" || raw.type === "queue.consume";
+const httpSteps = (v: unknown) =>
+  objects(v)
+    .filter((x) => !isQueueStep(x))
+    .map(parseHttp);
 
 function parseRetry(r: unknown): Retry | null {
   if (!r || typeof r !== "object") return null;
@@ -541,7 +477,6 @@ function parseHttp(step: Record<string, unknown>): FlowStep {
         : null,
     retry: parseRetry(step.retry),
     onFailure: step.onFailure === "continue" ? "continue" : "stop",
-    queue: null,
     rest: pick(step, STEP_KEYS),
     // v1 steps keep the request on the step, so their unknown fields are already in `rest`.
     ...restOf([
@@ -552,56 +487,11 @@ function parseHttp(step: Record<string, unknown>): FlowStep {
   };
 }
 
-function parseQueue(step: Record<string, unknown>, type: "queue.publish" | "queue.consume"): FlowStep {
-  const q = (step.queue && typeof step.queue === "object" ? step.queue : {}) as Record<string, unknown>;
-  const base = blankQueueStep(type);
-  return {
-    ...base,
-    id: String(step.id ?? base.id),
-    name: String(step.name ?? base.name),
-    extract: toRows(step.extract),
-    checks: parseChecks(step.checks),
-    onFailure: step.onFailure === "continue" ? "continue" : "stop",
-    queue: {
-      broker: String(q.broker ?? ""),
-      destination: String(q.destination ?? ""),
-      routingKey: String(q.routingKey ?? (type === "queue.consume" ? "#" : "")),
-      key: String(q.key ?? ""),
-      headers: toRows(q.headers),
-      body: typeof q.body === "string" ? q.body : q.body === undefined ? "" : JSON.stringify(q.body, null, 2),
-      matchRun: q.matchRun === true,
-      timeoutMs: typeof q.timeoutMs === "number" ? q.timeoutMs : 15_000,
-    },
-    rest: pick(step, STEP_KEYS),
-    ...restOf([["queue", q, QUEUE_KEYS]]),
-  };
-}
-
 /** `previous` supplies the last valid body for steps whose JSON doesn't parse yet. */
 export function serializeFlow(doc: FlowDoc, previous?: FlowDoc): { text: string; invalid: string[] } {
   const invalid: string[] = [];
   const prevSteps = previous ? allSteps(previous.steps) : [];
   const stepOut = (s: FlowStep) => {
-    if (s.queue) {
-      const q = s.queue;
-      return {
-        id: s.id,
-        type: s.type,
-        name: s.name,
-        queue: {
-          broker: q.broker,
-          destination: q.destination,
-          ...(q.routingKey ? { routingKey: q.routingKey } : {}),
-          ...(s.type === "queue.publish"
-            ? { ...(q.key ? { key: q.key } : {}), headers: toObject(q.headers), body: q.body }
-            : { matchRun: q.matchRun, timeoutMs: q.timeoutMs }),
-          ...s.restIn?.queue,
-        },
-        ...(s.type === "queue.consume" ? { extract: toObject(s.extract), checks: s.checks.filter((c) => c.left.trim()).map(checkOut) } : {}),
-        ...(s.onFailure === "continue" ? { onFailure: "continue" } : {}),
-        ...s.rest,
-      };
-    }
     let body = serializeBody(s.body);
     if (!body.ok) {
       invalid.push(s.id);
@@ -668,11 +558,7 @@ export function parseEnv(name: string, shared?: string, secret?: string): EnvDoc
   const str = (o: unknown) => Object.fromEntries(Object.entries((o as Record<string, unknown>) ?? {}).map(([k, v]) => [k, String(v ?? "")]));
   const n = (s.network ?? {}) as Record<string, unknown>;
   const network = { allowPrivate: n.allowPrivate !== false, allowHosts: Array.isArray(n.allowHosts) ? n.allowHosts.map(String).filter((h) => h.trim()) : [] };
-  const brokers: Record<string, Broker> = {};
-  for (const [k, v] of Object.entries((s.brokers ?? {}) as Record<string, Record<string, unknown>>)) {
-    if (v && typeof v.url === "string") brokers[k] = { type: v.type === "kafka" ? "kafka" : "rabbitmq", url: v.url };
-  }
-  return { name, vars: str(s.vars), baseUrls: str(s.baseUrls), insecureTls: s.insecureTls === true, network, brokers, secrets: str(x.vars) };
+  return { name, vars: str(s.vars), baseUrls: str(s.baseUrls), insecureTls: s.insecureTls === true, network, secrets: str(x.vars) };
 }
 
 export function serializeEnv(env: EnvDoc): { shared: string; secret: string } {
@@ -684,7 +570,6 @@ export function serializeEnv(env: EnvDoc): { shared: string; secret: string } {
           baseUrls: env.baseUrls,
           ...(env.insecureTls ? { insecureTls: true } : {}),
           ...(!env.network.allowPrivate || env.network.allowHosts.length ? { network: env.network } : {}),
-          ...(Object.keys(env.brokers).length ? { brokers: env.brokers } : {}),
         },
         null,
         2,

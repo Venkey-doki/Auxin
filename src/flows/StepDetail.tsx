@@ -14,7 +14,6 @@ import { formatClock, SERVICE_COLORS } from "../lib/util";
 import { selectServices, startService, toast, useStore } from "../state/store";
 import { allSteps, CHECK_OPS, outsideWorkspace, type BodyKind, type Check, type CheckOp, type FlowDoc, type FlowStep } from "./model";
 import { formatBytes, formatMs, Json, KVTable, METHOD_COLOR, METHODS, Tabs, VarInput } from "./parts";
-import { QueueDetail } from "./QueueDetail";
 import { SpanWaterfall } from "./SpanWaterfall";
 import { cancelStep, sendStep, type StepOutcome } from "./runner";
 import { rk, serviceIdFor, updateStep, useFlows, varSources } from "./store";
@@ -44,12 +43,8 @@ function useServiceColors(doc: FlowDoc) {
   }, [services, doc.services]);
 }
 
-/** An open step: a request editor, or a queue step's (publish / wait for a message). */
-export function StepDetail(props: { doc: FlowDoc; step: FlowStep; locked: boolean; onRemove: () => void }) {
-  return props.step.queue ? <QueueDetail {...props} /> : <HttpDetail {...props} />;
-}
-
-function HttpDetail({ doc, step, locked, onRemove }: { doc: FlowDoc; step: FlowStep; locked: boolean; onRemove: () => void }) {
+/** An open step: the request editor and its response. */
+export function StepDetail({ doc, step, locked, onRemove }: { doc: FlowDoc; step: FlowStep; locked: boolean; onRemove: () => void }) {
   const path = doc.path;
   const out = useFlows((s) => s.responses[rk(path, step.id)]);
   const invalid = useFlows((s) => s.invalid[rk(path, step.id)]);

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Auxin flow",
-  "description": "A flow file (.auxin/flows/*.flow.json): requests and message steps run in order against your local services. Auxin writes this schema into each project so editors can check flow files offline. Fields Auxin doesn't know are kept when it saves.",
+  "description": "A flow file (.auxin/flows/*.flow.json): HTTP requests run in order against your local services. Auxin writes this schema into each project so editors can check flow files offline. Fields Auxin doesn't know are kept when it saves.",
   "type": "object",
   "required": ["version", "name", "steps"],
   "properties": {
@@ -25,20 +25,14 @@
     "trace": {
       "type": "object",
       "properties": {
-        "injectHeaders": { "type": "boolean", "default": true, "description": "Add X-Request-ID and traceparent to every request and published message." },
+        "injectHeaders": { "type": "boolean", "default": true, "description": "Add X-Request-ID and traceparent to every request." },
         "graceMs": { "type": "number", "minimum": 0, "default": 1500, "description": "How long to wait after a step for log lines and spans." }
       }
     },
     "steps": {
       "type": "array",
       "items": {
-        "oneOf": [
-          { "$ref": "#/$defs/httpStep" },
-          { "$ref": "#/$defs/publishStep" },
-          { "$ref": "#/$defs/consumeStep" },
-          { "$ref": "#/$defs/ifBlock" },
-          { "$ref": "#/$defs/parallelBlock" }
-        ]
+        "oneOf": [{ "$ref": "#/$defs/httpStep" }, { "$ref": "#/$defs/ifBlock" }, { "$ref": "#/$defs/parallelBlock" }]
       }
     }
   },
@@ -58,7 +52,7 @@
     },
     "extract": {
       "$ref": "#/$defs/stringMap",
-      "description": "Variable name → path in the response or message, e.g. \"orderId\": \"body.id\"."
+      "description": "Variable name → path in the response, e.g. \"orderId\": \"body.id\"."
     },
     "onFailure": {
       "enum": ["stop", "continue"],
@@ -130,52 +124,13 @@
         "onFailure": { "$ref": "#/$defs/onFailure" }
       }
     },
-    "publishStep": {
-      "allOf": [{ "$ref": "#/$defs/stepBase" }],
-      "properties": {
-        "type": { "const": "queue.publish" },
-        "queue": {
-          "type": "object",
-          "required": ["broker"],
-          "properties": {
-            "broker": { "type": "string", "description": "A broker named in the environment (brokers)." },
-            "destination": { "type": "string", "description": "RabbitMQ exchange (\"\" is the default exchange) or Kafka topic." },
-            "routingKey": { "type": "string" },
-            "key": { "type": "string", "description": "Kafka message key." },
-            "headers": { "$ref": "#/$defs/stringMap" },
-            "body": { "type": "string" }
-          }
-        },
-        "onFailure": { "$ref": "#/$defs/onFailure" }
-      }
-    },
-    "consumeStep": {
-      "allOf": [{ "$ref": "#/$defs/stepBase" }],
-      "properties": {
-        "type": { "const": "queue.consume" },
-        "queue": {
-          "type": "object",
-          "required": ["broker"],
-          "properties": {
-            "broker": { "type": "string", "description": "A broker named in the environment (brokers)." },
-            "destination": { "type": "string", "description": "RabbitMQ exchange or Kafka topic to listen on." },
-            "routingKey": { "type": "string", "description": "RabbitMQ binding pattern; # takes everything.", "default": "#" },
-            "matchRun": { "type": "boolean", "default": false, "description": "Only messages carrying a trace or request id from this run." },
-            "timeoutMs": { "type": "number", "minimum": 0, "default": 15000 }
-          }
-        },
-        "extract": { "$ref": "#/$defs/extract" },
-        "checks": { "$ref": "#/$defs/checks" },
-        "onFailure": { "$ref": "#/$defs/onFailure" }
-      }
-    },
     "laneStep": {
-      "oneOf": [{ "$ref": "#/$defs/httpStep" }, { "$ref": "#/$defs/publishStep" }, { "$ref": "#/$defs/consumeStep" }]
+      "oneOf": [{ "$ref": "#/$defs/httpStep" }]
     },
     "ifBlock": {
       "type": "object",
       "required": ["id", "type"],
-      "description": "Runs then when every condition holds on the previous step's response (or message), else otherwise.",
+      "description": "Runs then when every condition holds on the previous request's response, else otherwise.",
       "properties": {
         "id": { "type": "string" },
         "type": { "const": "if" },

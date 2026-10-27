@@ -71,7 +71,7 @@ It must work for any project:
   - `null`
 - `headers` is an ordered object. Duplicate header names are not supported in v1.
 - `$schema` points at `.auxin/schema/flow-2.json`, a JSON Schema Auxin writes into the project when it first saves a flow there (and rewrites when a newer Auxin has a different one; source: `src/flows/flow-2.schema.json`). Editors such as VS Code use it to check and autocomplete flow files offline; nothing is fetched from the internet. Auxin itself ignores `$schema` when reading, so files written by older versions (which named `https://auxin.dev/…`) are updated the next time they're saved.
-- Fields this version doesn't know are kept as they are when Auxin saves the file: on the flow, on a step or block, and inside a step's `http`, `http.body`, `wait` and `queue`.
+- Fields this version doesn't know are kept as they are when Auxin saves the file: on the flow, on a step or block, and inside a step's `http`, `http.body` and `wait`.
 - A step can also have:
   - `retry: { "max": 1–5, "backoffMs": 500, "on": "errors" | "any" }`: re-send after a pause that doubles each time (±20% jitter, capped at 30 s). `errors` covers no response (refused, timed out) and 5xx; `any` also covers failed checks and a poll that never matched.
   - `onFailure: "continue"`: the flow keeps going after this step fails (the run is still marked failed). The default is to stop.
@@ -89,24 +89,7 @@ It must work for any project:
 - `if` checks `when` (the same rows as checks) on the response of the request just before the block, and runs `then` when every condition holds, `else` otherwise. The lane not taken is marked "not taken".
 - `parallel` sends its requests at once, at most 4 in flight. Every request in it is sent even if one fails; the flow then stops (or continues, per `onFailure`) once all have finished. Requests in one parallel block can't use each other's extracted values.
 
-**Queue steps.** A step can publish a message or wait for one, on a broker named in the environment (§2.2):
-
-```json
-{ "id": "p", "type": "queue.publish", "name": "Order created",
-  "queue": { "broker": "rabbit", "destination": "orders", "routingKey": "order.created",
-             "headers": { "x-tenant": "{{tenant}}" }, "body": "{\"orderId\": \"{{orderId}}\"}" } }
-{ "id": "c", "type": "queue.consume", "name": "Payment done",
-  "queue": { "broker": "rabbit", "destination": "orders", "routingKey": "#", "matchRun": false, "timeoutMs": 15000 },
-  "checks": [ { "left": "body.status", "op": "==", "right": "paid" } ],
-  "extract": { "paymentId": "body.paymentId" } }
-```
-
-- `destination` is a RabbitMQ exchange (`""` is the default exchange: the routing key is then the queue name) or a Kafka topic. RabbitMQ uses `routingKey` (for consume, the binding pattern; `#` takes everything); Kafka publish can set a message `key`. Kafka messages compressed with gzip, lz4 or snappy are read; zstd isn't yet (the zstd library rskafka depends on has known vulnerabilities), and such a topic shows an error saying so.
-- Publish adds `X-Request-ID` and `traceparent` headers, like a request.
-- **Consume never takes messages from your services.** On RabbitMQ it listens through its own temporary queue bound to the exchange; on Kafka it reads each partition from the newest offset without a consumer group. A message sent straight to a queue (default exchange) can't be watched this way.
-- Network rules (§2.2) are checked on the broker address in `url`. Kafka then connects to each partition's leader at the address the cluster advertises, and those addresses aren't checked.
-- In a run, every consume step starts listening when the run starts, so a message caused by an earlier step isn't missed. The exception is a consume step whose broker, exchange, topic or binding uses a value extracted by an earlier step: it can only start listening when it's reached, so it can miss a message sent before that. The pre-run strip warns about it. The step then waits up to `timeoutMs` for the first message that passes its `checks` (paths `body…` and `header.<name>`), and can `extract` from it. With `matchRun`, only messages carrying a trace or request id from this run count (the ids are checked on each read, so they include every step that ran before), which needs your services to pass those headers on.
-- An if block right after a consume step reads the message it received.
+**Only HTTP steps.** Every step is an HTTP request. Queue steps (`queue.publish`, `queue.consume`) from earlier versions are dropped when a flow loads, and the environment's `brokers` are no longer read or written.
 
 **Checked before a run.** Run refuses to start, and the flow shows a strip of problems, when a request has no URL, a `{{variable}}` has no value or is only extracted later (or by a request sent at the same time), a service's port isn't known yet, or an if block has no condition or no request before it. Variables extracted inside an if lane are a warning, since they may be empty.
 
@@ -122,7 +105,6 @@ It must work for any project:
 - `baseUrls` is optional. When a service has no entry, `{{alias}}` resolves to `http://localhost:<port>` from the service's detected or announced port (§4.1).
 - The environment picker in the top bar lists every file in `.auxin/env/`. `local` is created automatically, but not while an environment file can't be read.
 - An environment whose file (or secret file) can't be read, for example after a merge conflict, is never saved over. Edits to it are refused with a message until the file is fixed.
-- `brokers: { "rabbit": { "type": "rabbitmq", "url": "amqp://guest:{{rabbitPass}}@localhost:5672" }, "events": { "type": "kafka", "url": "localhost:9092" } }` names the message brokers queue steps use. Put passwords in a secret. The network rules below apply to brokers too.
 - `network: { "allowPrivate": true, "allowHosts": ["*.staging.example.com"] }` limits where the environment's requests may go. `allowPrivate` (default on) covers localhost and private addresses; a non-empty `allowHosts` limits public hosts to that list (exact, or `*.` for subdomains). Cloud metadata and link-local addresses are always blocked. The backend checks the resolved address it connects to and every redirect, so a name can't be pointed elsewhere after the check. When an `HTTP(S)_PROXY` environment variable is set, the proxy resolves names; Auxin then also resolves each host (and each redirect's host) itself before sending, so `allowHosts` and `allowPrivate` still hold. A name only the proxy can resolve is allowed only if it's in `allowHosts`. The proxy itself could still connect somewhere else for the same name.
 
 ### 2.3 Run history
@@ -220,7 +202,7 @@ While a flow runs, Auxin runs `lsof -a -p <pid> -iTCP -sTCP:ESTABLISHED -n -P` e
 Auxin has a built-in OTLP/HTTP trace receiver on `127.0.0.1:4318` (traces only; metrics and logs are accepted and dropped). It takes `application/x-protobuf` and `application/json` bodies only, and refuses any request with an `Origin` header, so a web page in your browser can't post spans to it. If another program already has 4318 (say your own Jaeger or collector), it uses `4319`, and only services Auxin starts reach it.
 
 - **No code change for services that already use an OpenTelemetry SDK.** Auxin detects one from the service's dependencies (`@opentelemetry/*`, `opentelemetry` in Python requirements, `go.opentelemetry.io`, `io.opentelemetry`, .NET `OpenTelemetry`). When it starts such a service it sets `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:<port>`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` and `OTEL_SERVICE_NAME=<service name>`; variables set on the service in Auxin win. Most `.env` loaders (dotenv, python-dotenv) leave variables that are already set alone, so Auxin's would win over the `.env`. To avoid that, Auxin reads the service's `.env`, `.env.local` and `.env.development`: a service whose file sets `OTEL_EXPORTER_OTLP_ENDPOINT` (or `…_TRACES_ENDPOINT`) starts with the switch off, and an `OTEL_SERVICE_NAME` there is passed on unchanged and used to match its spans. A per-service switch (*Send OpenTelemetry traces to Auxin*) turns this on or off; it can also be turned on for a service Auxin didn't detect.
-- Each request (and each published message) already carries a `traceparent`, so an instrumented service continues that trace. After the grace period, Auxin asks the receiver for the step's trace **and traces linked to it** (a queue consumer's span links back to the producer's), and shows them as a waterfall under the step. Their hops replace the log-line hops on the map, with measured timings.
+- Each request already carries a `traceparent`, so an instrumented service continues that trace. After the grace period, Auxin asks the receiver for the step's trace **and traces linked to it** (a queue consumer's span links back to the producer's), and shows them as a waterfall under the step. Their hops replace the log-line hops on the map, with measured timings.
 - Links the spans prove (a parent span in one service, a child in another; a consumer linked to a producer) go to the project map as *Seen in OpenTelemetry spans*.
 - Services without an SDK still show up through log lines (§5.1–5.4), marked approximate. Adding zero-code instrumentation (`NODE_OPTIONS=--require @opentelemetry/auto-instrumentations-node/register`, `opentelemetry-instrument python …`) is a change to the start command you make yourself.
 - Not supported: OTLP over gRPC (4317), and services Auxin doesn't start (Docker containers, services started elsewhere), unless they're already configured to export to Auxin's port.

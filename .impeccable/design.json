@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-10-23T07:16:54+00:00",
+  "generatedAt": "2026-10-27T02:59:15+00:00",
   "title": "Design System: Auxin",
   "extensions": {
     "colorMeta": {
@@ -438,6 +438,26 @@
       "stamp": {
         "displayName": "Stamp",
         "purpose": "Outlined uppercase state marks on tickets."
+      },
+      "web-display": {
+        "displayName": "Web Display",
+        "purpose": "Website only: a ticket's name at display scale (the hero 'Auxin')."
+      },
+      "web-page-title": {
+        "displayName": "Web Page Title",
+        "purpose": "Website only: the single title of an inner page (Download, Guide)."
+      },
+      "web-headline": {
+        "displayName": "Web Headline",
+        "purpose": "Website only: home-page section headings."
+      },
+      "web-body": {
+        "displayName": "Web Body",
+        "purpose": "Website only: reading text, 52 to 70ch."
+      },
+      "web-wordmark": {
+        "displayName": "Wordmark",
+        "purpose": "The uppercase AUXIN beside the mark in nav and footer."
       }
     },
     "shadows": [
@@ -492,12 +512,52 @@
         "name": "reduced-motion",
         "value": "animation and transition durations 0.01ms",
         "purpose": "Global guard under prefers-reduced-motion: reduce."
+      },
+      {
+        "name": "web-ticket-print",
+        "value": "750ms ease-out, clip-path inset(0 0 100% 0) to inset(0) with a 10px drop, 250ms delay",
+        "purpose": "Website only: the hero ticket prints down from the rail."
+      },
+      {
+        "name": "web-rail-draw",
+        "value": "500ms ease-out, scaleX 0 to 1 from the left",
+        "purpose": "Website only: the hero rail draws before the ticket prints."
+      },
+      {
+        "name": "web-log-print",
+        "value": "350ms ease-out per line, from x -6px opacity 0, 70ms stagger",
+        "purpose": "Website only: install lines print beneath the hero ticket."
+      },
+      {
+        "name": "web-lane-hang",
+        "value": "550ms ease-out, from y -14px opacity 0, 90ms stagger, once in view",
+        "purpose": "Website only: Uses lanes drop onto the rail."
+      },
+      {
+        "name": "web-order-line",
+        "value": "scaleY bound to scroll progress, green",
+        "purpose": "Website only: the how-to order line draws as the steps scroll."
+      },
+      {
+        "name": "web-hop-light",
+        "value": "260ms per step, idle to live (amber ring) to done",
+        "purpose": "Website only: trace hops light in order; colour transitions 300ms."
+      },
+      {
+        "name": "web-copied",
+        "value": "1.8s",
+        "purpose": "Website only: how long a Copy button reads Copied."
       }
     ],
     "breakpoints": [
       {
         "name": "xl",
         "value": "1280px"
+      },
+      {
+        "name": "web-lg",
+        "value": "1024px",
+        "purpose": "Website only: the hero splits into its two lanes and Uses shows four lanes."
       }
     ],
     "identityColors": [
@@ -511,7 +571,13 @@
       "#6fd6bd",
       "#d9a3e0",
       "#a9b8d6"
-    ]
+    ],
+    "logo": {
+      "name": "The clip",
+      "scope": "website and favicon",
+      "source": "website/src/components/Logo.tsx, website/public/favicon.svg",
+      "description": "A square paper ticket hanging from a steel rail bar, with Auxin's blue identity bar and two ink rules for name and metadata; flat rectangles on a 64 grid, the favicon on a steel-ground tile (14 radius)."
+    }
   },
   "components": [
     {
@@ -593,11 +659,51 @@
       "description": "Floating menu; one of the few layers allowed a shadow.",
       "html": "<div class=\"ds-pop\" role=\"menu\"><div class=\"ds-pop-label\">Workspaces</div><button class=\"ds-pop-item\">code</button><button class=\"ds-pop-item\">side-projects</button><div class=\"ds-pop-sep\"></div><button class=\"ds-pop-item ds-pop-danger\">Delete flow</button></div>",
       "css": ".ds-pop { width: 240px; padding: 4px; border: 1px solid var(--color-line-strong); border-radius: 8px; background: var(--color-pop); box-shadow: 0 12px 32px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3); } .ds-pop-label { padding: 6px 8px 4px; font: 600 11px/1.45 -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, sans-serif; letter-spacing: 0.05em; text-transform: uppercase; color: var(--color-fg-3); } .ds-pop-item { display: flex; width: 100%; min-height: 30px; align-items: center; padding: 4px 8px; border: 0; border-radius: 4px; background: transparent; color: var(--color-fg); font: 400 13px/1.45 -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, sans-serif; text-align: left; } .ds-pop-item:hover { background: var(--color-surface-3); } .ds-pop-item:focus-visible { outline: 2px solid var(--color-paper); outline-offset: 1px; } .ds-pop-danger { color: var(--color-bad-soft); } .ds-pop-sep { height: 1px; margin: 4px 0; background: var(--color-line); }"
+    },
+    {
+      "name": "Logo Mark",
+      "kind": "custom",
+      "refersTo": "web-wordmark",
+      "description": "Website only: The clip, the mark beside the uppercase wordmark.",
+      "html": "<a class=\"ds-brand\" href=\"#\"><svg width=\"26\" height=\"26\" viewBox=\"0 0 64 64\" aria-hidden=\"true\"><rect x=\"6\" y=\"12\" width=\"52\" height=\"5\" rx=\"1.5\" fill=\"#3a3f44\"/><rect x=\"15\" y=\"17\" width=\"34\" height=\"34\" fill=\"#efece4\"/><rect x=\"21\" y=\"24\" width=\"5\" height=\"20\" rx=\"2.5\" fill=\"#7aa2f7\"/><rect x=\"30\" y=\"26\" width=\"13\" height=\"5\" rx=\"1\" fill=\"#1c1d1f\"/><rect x=\"30\" y=\"35\" width=\"8\" height=\"4\" rx=\"1\" fill=\"#5c5b56\"/></svg><span class=\"ds-wordmark\">Auxin</span></a>",
+      "css": ".ds-brand { display: inline-flex; align-items: center; gap: 10px; color: var(--color-fg-2, #a7abaf); text-decoration: none; padding: 12px; background: var(--color-rail, #0d0f11); } .ds-brand:hover { color: var(--color-fg, #e9e7e1); } .ds-brand:focus-visible { outline: 2px solid var(--color-paper, #efece4); outline-offset: 2px; } .ds-wordmark { font: 600 13px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif; letter-spacing: 0.32em; text-transform: uppercase; }"
+    },
+    {
+      "name": "Ticket Buttons (web)",
+      "kind": "button",
+      "refersTo": "web-ticket-button-go",
+      "description": "Website only: go, line and plain buttons printed on paper.",
+      "html": "<div class=\"ds-paper\"><button class=\"ds-wtb ds-wtb-go\">Download for macOS</button><button class=\"ds-wtb ds-wtb-line\">Star on GitHub</button><button class=\"ds-wtb ds-wtb-plain\">Read the guide</button></div>",
+      "css": ".ds-paper { display: flex; flex-wrap: wrap; gap: 6px; padding: 20px; background: var(--color-paper, #efece4); } .ds-wtb { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border: 1px solid transparent; border-radius: 4px; background: transparent; font: 600 14px -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif; cursor: pointer; transition: background-color 150ms, border-color 150ms, color 150ms; } .ds-wtb:active { transform: translateY(1px); } .ds-wtb:focus-visible { outline: 2px solid var(--color-ink, #1c1d1f); outline-offset: 2px; } .ds-wtb-go { background: var(--color-ink, #1c1d1f); color: var(--color-paper, #efece4); } .ds-wtb-go:hover { background: #000; } .ds-wtb-line { border-color: rgb(92 91 86 / 0.55); color: var(--color-ink, #1c1d1f); } .ds-wtb-line:hover { border-color: var(--color-ink, #1c1d1f); background: var(--color-paper-2, #e4e0d6); } .ds-wtb-plain { color: var(--color-ink-2, #5c5b56); } .ds-wtb-plain:hover { background: var(--color-paper-2, #e4e0d6); color: var(--color-ink, #1c1d1f); }"
+    },
+    {
+      "name": "Command Block",
+      "kind": "custom",
+      "refersTo": "web-command",
+      "description": "Website only: terminal commands on rail black with a Copy steel button.",
+      "html": "<div class=\"ds-cmd\"><pre><span><b>$</b>git clone https://github.com/auxin/auxin</span><span><b>$</b>npm install</span></pre><button class=\"ds-cmd-copy\" aria-label=\"Copy commands\">Copy</button></div>",
+      "css": ".ds-cmd { position: relative; border: 1px solid var(--color-line, #24282c); border-radius: 6px; background: var(--color-rail, #0d0f11); } .ds-cmd pre { margin: 0; padding: 14px 112px 14px 16px; font: 13px/22px 'JetBrains Mono', ui-monospace, Menlo, monospace; color: var(--color-fg, #e9e7e1); overflow-x: auto; } .ds-cmd pre span { display: block; } .ds-cmd pre b { font-weight: 400; color: var(--color-ok, #3fb950); margin-right: 8px; user-select: none; } .ds-cmd-copy { position: absolute; top: 10px; right: 10px; height: 28px; padding: 0 10px; border: 1px solid var(--color-line-strong, #32373c); border-radius: 6px; background: var(--color-surface-2, #1d2124); color: var(--color-fg, #e9e7e1); font: 500 12px -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer; transition: background-color 150ms; } .ds-cmd-copy:hover { background: var(--color-surface-3, #252a2e); } .ds-cmd-copy:focus-visible { outline: 2px solid var(--color-paper, #efece4); outline-offset: 2px; }"
+    },
+    {
+      "name": "OS Tabs",
+      "kind": "nav",
+      "refersTo": "web-os-tab",
+      "description": "Website only: segmented control choosing the download OS.",
+      "html": "<div class=\"ds-ostabs\" role=\"tablist\"><button role=\"tab\" aria-selected=\"true\" class=\"ds-ostab is-on\">macOS <span>yours</span></button><button role=\"tab\" aria-selected=\"false\" class=\"ds-ostab\">Windows</button><button role=\"tab\" aria-selected=\"false\" class=\"ds-ostab\">Linux</button></div>",
+      "css": ".ds-ostabs { display: inline-flex; padding: 2px; border: 1px solid var(--color-line, #24282c); border-radius: 6px; background: var(--color-rail, #0d0f11); } .ds-ostab { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px; border: 0; border-radius: 4px; background: transparent; color: var(--color-fg-3, #868c92); font: 500 13.5px -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer; transition: color 150ms, background-color 150ms; } .ds-ostab:hover { color: var(--color-fg-2, #a7abaf); } .ds-ostab.is-on { background: var(--color-surface-3, #252a2e); color: var(--color-fg, #e9e7e1); box-shadow: inset 0 0 0 1px var(--color-line-strong, #32373c); } .ds-ostab span { font: 11px 'JetBrains Mono', ui-monospace, monospace; color: var(--color-fg-3, #868c92); } .ds-ostab:focus-visible { outline: 2px solid var(--color-paper, #efece4); outline-offset: 2px; }"
+    },
+    {
+      "name": "Rail with Clips",
+      "kind": "custom",
+      "refersTo": "web-display",
+      "description": "Website only: the 4px rail on its rail-black strip, a 28x6 clip where each ticket hangs, the hero ticket and its demo strip.",
+      "html": "<div class=\"ds-wrail\"><div class=\"ds-wrail-bar\"></div><span class=\"ds-wclip\"></span></div><article class=\"ds-hero\"><div class=\"ds-hero-top\"><span class=\"ds-hero-id\"></span><span class=\"ds-hero-ix\">00</span><span class=\"ds-hero-path\">~/code/auxin</span><span class=\"ds-hero-stamp\">Ready</span></div><h1 class=\"ds-hero-name\">Auxin</h1><p class=\"ds-hero-offer\">Run your local microservices from one window.</p><div class=\"ds-hero-strip\"><button class=\"ds-hero-start\">Start the stack</button><span>0 of 6 sample services running</span></div></article>",
+      "css": ".ds-wrail { position: relative; padding-top: 16px; background: var(--color-rail, #0d0f11); } .ds-wrail-bar { height: 4px; border-radius: 1px; background: #3a3f44; } .ds-wclip { position: absolute; left: 36px; bottom: -6px; width: 28px; height: 6px; transform: translateX(-50%); border-radius: 0 0 2px 2px; background: #3a3f44; z-index: 1; } .ds-hero { padding: 24px 28px 0; background: var(--color-paper, #efece4); color: var(--color-ink, #1c1d1f); } .ds-hero-top { display: flex; align-items: center; gap: 10px; height: 24px; font: 12px 'JetBrains Mono', ui-monospace, monospace; color: var(--color-ink-2, #5c5b56); } .ds-hero-id { width: 3px; height: 18px; border-radius: 9999px; background: #7aa2f7; } .ds-hero-ix { font-weight: 600; font-size: 13px; } .ds-hero-path { flex: 1; } .ds-hero-stamp { border: 1.5px solid currentColor; border-radius: 3px; padding: 0 6px; font: 600 11px/18px 'JetBrains Mono', ui-monospace, monospace; letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-ok-ink, #1d7a33); } .ds-hero-name { margin: 18px 0 0; font: 800 clamp(3.6rem, 6.8vw, 6rem)/0.9 -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif; letter-spacing: -0.04em; } .ds-hero-offer { margin: 14px 0 0; max-width: 22ch; font: 700 1.5rem/1.18 -apple-system, BlinkMacSystemFont, sans-serif; letter-spacing: -0.025em; } .ds-hero-strip { display: flex; align-items: center; gap: 14px; margin: 22px -28px 0; padding: 12px 28px; border-top: 1px solid var(--color-paper-line, #c9c4b8); background: var(--color-paper-2, #e4e0d6); font: 12px 'JetBrains Mono', ui-monospace, monospace; color: var(--color-ink-2, #5c5b56); } .ds-hero-start { height: 36px; padding: 0 12px; border: 1px solid rgb(92 91 86 / 0.55); border-radius: 4px; background: transparent; color: var(--color-ink, #1c1d1f); font: 600 14px -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer; transition: background-color 150ms, border-color 150ms; } .ds-hero-start:hover { border-color: var(--color-ink, #1c1d1f); background: var(--color-paper-hi, #fffdf6); } .ds-hero-start:focus-visible { outline: 2px solid var(--color-ink, #1c1d1f); outline-offset: 2px; }"
     }
   ],
   "narrative": {
     "northStar": "The Pass",
-    "overview": "Auxin is a kitchen expo pass for local services. Every service is a thermal-paper ticket clipped to a steel rail; its log prints downward beneath it like a receipt. The shell is brushed steel, dark and quiet, so the paper tickets and their stamped state marks are the brightest things on screen. A developer glances across the rail and reads the state of the whole stack the way an expediter reads the pass.\n\nThe system is dense and desktop-native. Body text is 13px system sans, rows are 30px, controls are 24 to 28px tall, and one mono face (JetBrains Mono) is reserved for machine output: logs, ports, PIDs, indexes, paths, commands, and the stamps. Structure comes from single hairlines and tonal steps of steel, never from stacked cards. Depth exists only where something floats.\n\nTwo materials carry meaning. Steel is the room; paper is the thing being worked on. Anything printed on paper switches to the ink palette and the darker state twins, and takes an ink focus ring.",
+    "overview": "Auxin is a kitchen expo pass for local services. Every service is a thermal-paper ticket clipped to a steel rail; its log prints downward beneath it like a receipt. The shell is brushed steel, dark and quiet, so the paper tickets and their stamped state marks are the brightest things on screen. A developer glances across the rail and reads the state of the whole stack the way an expediter reads the pass.\n\nThe system is dense and desktop-native. Body text is 13px system sans, rows are 30px, controls are 24 to 28px tall, and one mono face (JetBrains Mono) is reserved for machine output: logs, ports, PIDs, indexes, paths, commands, and the stamps. Structure comes from single hairlines and tonal steps of steel, never from stacked cards. Depth exists only where something floats.\n\nTwo materials carry meaning. Steel is the room; paper is the thing being worked on. Anything printed on paper switches to the ink palette and the darker state twins, and takes an ink focus ring.\n\nThe project website is the same world: it imports the app's token file and adds, scoped to the website only, the logo (\"The clip\"), a display type scale, a visible rail with clips where tickets hang, and a short set of print-and-stamp motions. Auxin's own offer is a ticket on the pass.",
     "keyCharacteristics": [
       "Brushed-steel dark shell in five tonal steps, divided by single 1px hairlines.",
       "Thermal-paper ticket headers in warm off-white with near-black ink.",
@@ -605,7 +711,8 @@
       "Status carried by shape as well as hue: solid, dashed ring, struck ring, hollow ring.",
       "A stable identity colour per service, always shown as a 3px rounded bar.",
       "A stable two-digit index per service, set in mono.",
-      "Shadows only on floating layers."
+      "Shadows only on floating layers.",
+      "Website only: the logo 'The clip', a display scale for ticket names and page titles, a 4px rail with clips where tickets hang, and print-and-stamp motions."
     ],
     "rules": [
       {
@@ -620,7 +727,7 @@
       },
       {
         "name": "The Paper Is the Accent Rule",
-        "body": "The only non-state accent is paper. Primary actions are paper buttons with ink text; there is no blue.",
+        "body": "The only non-state accent is paper. Primary actions are paper buttons with ink text; there is no blue. The blue in the logo (#7aa2f7) is Auxin's own identity colour, the first of the ten identity colours, shown only as an identity bar; it is never an action or link colour.",
         "section": "colors"
       },
       {
@@ -630,7 +737,7 @@
       },
       {
         "name": "The Small Scale Rule",
-        "body": "The ramp runs from 11px to 22px. Nothing in the app is display-sized; hierarchy comes from weight and material, not size.",
+        "body": "The ramp runs from 11px to 22px. Nothing in the app is display-sized; hierarchy comes from weight and material, not size. This rule governs the app; the website's display scale below is its only exception.",
         "section": "typography"
       },
       {
@@ -642,16 +749,23 @@
         "name": "The Single Hairline Rule",
         "body": "Regions are divided by one 1px hairline. Never double a border by nesting bordered cards.",
         "section": "elevation"
+      },
+      {
+        "name": "The One Display Rule",
+        "body": "Display size belongs to a ticket's name or a page's single title. Section headings top out at headline size, and display size is never used for marketing copy or numbers.",
+        "section": "typography"
       }
     ],
     "dos": [
       "**Do** put a service's state on paper as an outlined uppercase mono stamp in the state's ink twin (ok-ink, warm-ink, bad-ink, idle-ink).",
       "**Do** pair every status hue with its StatusMark shape so state reads without colour.",
       "**Do** show service identity as the 3px fully rounded identity bar, and the index as a two-digit mono number.",
-      "**Do** hang every ticket from a flat 2px rail-bar (#3a3f44) and divide lanes with a 1px hairline gap.",
+      "**Do** hang every ticket from a flat 2px rail-bar (#3a3f44) and divide lanes with a 1px hairline gap. On the website, where the pass itself is shown, use the 4px rail with a 28x6px clip at each ticket.",
       "**Do** wrap paper surfaces in `.on-paper` so focus rings turn ink; on steel the focus ring is a 2px paper outline.",
       "**Do** keep amber for in-progress states and things that need attention.",
-      "**Do** animate a stamp only when its state changes, and keep the reduced-motion guard."
+      "**Do** animate a stamp only when its state changes, and keep the reduced-motion guard.",
+      "**Do** keep display size on the website to a ticket's name or a page's single title; the app stays inside the Small Scale Rule.",
+      "**Do** make every website motion a pass event (print, hang, stamp, draw, light) and give each a reduced-motion fallback that shows the final state at once."
     ],
     "donts": [
       "**Don't** use amber for focus, selection, toggled controls or decoration.",
@@ -659,7 +773,8 @@
       "**Don't** stack bordered cards inside bordered panes; one hairline divides one region.",
       "**Don't** set UI prose, names or headings in mono; mono is for machine output and identifiers.",
       "**Don't** print bright state hues on paper or ink twins on steel.",
-      "**Don't** tilt the stamp or add gradient clips or perforation edges to tickets; the finish review removed all three, and the ticket is now a flat paper header on a flat rail.",
+      "**Don't** tilt the stamp or add gradient clips or perforation edges to tickets; the finish review removed all three, and the ticket is now a flat paper header on a flat rail. The website's clip is allowed because it is a flat solid rectangle in rail-bar, not a gradient.",
+      "**Don't** use the logo blue (#7aa2f7) for links, buttons or focus; it is an identity colour.",
       "**Don't** introduce text darker than fg-3 (#868c92) on steel."
     ]
   }

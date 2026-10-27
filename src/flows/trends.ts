@@ -10,7 +10,7 @@ export interface TrendPoint {
   at: string;
   /** Response time; missing when the request didn't get a response (or didn't run). */
   ms?: number;
-  /** It was sent this run (a queue step that passed may still have no time). */
+  /** It was sent this run. */
   ran: boolean;
   failed: boolean;
 }

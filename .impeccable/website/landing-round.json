@@ -1,0 +1,89 @@
+{
+  "title": "Auxin website: landing page structure",
+  "question": "The visual world is The Pass (steel shell, paper tickets, stamped states). Pick how the landing page is built. Every option embeds the live demo of the real UI and keeps Download, GitHub and the guide one click away.",
+  "options": [
+    {
+      "id": "ticket-printer",
+      "label": "Auxin's own ticket",
+      "kicker": "THE ROLL",
+      "lineage": "the app's board, with Auxin itself clipped to the rail",
+      "thesis": "Auxin presents itself as a service on its own pass: its ticket is the download, the stack beside it is the live demo.",
+      "palette": ["#121416", "#0d0f11", "#efece4", "#1c1d1f", "#3fb950", "#f0a43a"],
+      "materials": ["brushed steel rail", "thermal-paper ticket", "stamped state marks", "mono log print"],
+      "viewport": "One steel rail spans the page: on the left a large paper ticket for Auxin (stamp, version, your OS detected, Download / Star / Guide as ticket buttons) with its install log printing beneath; to its right, the same rail carries the live demo stack's lanes.",
+      "risk": "Two things on one rail can blur: the Auxin ticket must read as the offer, the demo lanes as proof.",
+      "raised": [
+        { "from": "variable-font-specimen", "raise": "One control drives the whole page: Start the stack on the Auxin ticket starts every demo lane at once, live." },
+        { "from": "primary-toy-catalogue", "raise": "Density courage: the demo lanes pack edge to edge on the rail like the real board, no padded showcase frames." },
+        { "from": "provenance-ribbon", "raise": "When the demo runs a flow, measured hops (spans) and approximate hops (logs) are drawn differently, as the app does." }
+      ],
+      "wireframe": { "cols": 12, "rows": 10, "regions": [
+        { "label": "nav", "x": 0, "y": 0, "w": 12, "h": 1 },
+        { "label": "rail", "x": 0, "y": 1, "w": 12, "h": 1 },
+        { "label": "Auxin ticket: download", "x": 0, "y": 2, "w": 5, "h": 3, "accent": true },
+        { "label": "install log", "x": 0, "y": 5, "w": 5, "h": 5 },
+        { "label": "demo tickets", "x": 5, "y": 2, "w": 7, "h": 2 },
+        { "label": "live demo logs", "x": 5, "y": 4, "w": 7, "h": 6 }
+      ] }
+    },
+    {
+      "id": "printed-log",
+      "label": "The printed log",
+      "lineage": "the log that prints beneath every ticket",
+      "thesis": "The page is one log printing down from a single ticket, telling the story in timestamped lines until the live demo takes over.",
+      "palette": ["#0d0f11", "#121416", "#efece4", "#1c1d1f", "#3fb950", "#ef5350"],
+      "materials": ["thermal-paper ticket", "mono log column", "rail black"],
+      "viewport": "A narrow paper ticket hangs at the top centre (Auxin, stamp, Download / Star / Guide); beneath it a mono log column prints how a stack comes up: detected, started, ready, flow run, trace.",
+      "risk": "A narrow column can feel slow; the demo has to arrive before the reader's patience goes.",
+      "wireframe": { "cols": 12, "rows": 10, "regions": [
+        { "label": "nav", "x": 0, "y": 0, "w": 12, "h": 1 },
+        { "label": "ticket: download", "x": 3, "y": 1, "w": 6, "h": 2, "accent": true },
+        { "label": "story as log lines", "x": 3, "y": 3, "w": 6, "h": 4 },
+        { "label": "live demo", "x": 1, "y": 7, "w": 10, "h": 3 }
+      ] }
+    },
+    {
+      "id": "rail-is-page",
+      "label": "The app is the page",
+      "lineage": "Auxin's own window, opened in the browser",
+      "thesis": "The first viewport is the real app running a sample stack; the site's navigation lives in the app's own sidebar.",
+      "palette": ["#0d0f11", "#121416", "#171a1d", "#efece4", "#3fb950", "#f0a43a"],
+      "materials": ["rail-black sidebar", "steel board", "paper tickets"],
+      "viewport": "Full-bleed Auxin window: sidebar rows are Download, Guide and GitHub above the sample services; the board shows the stack and a paper ticket carrying the headline and the download button.",
+      "risk": "Visitors may not know where the website ends and the demo begins.",
+      "wireframe": { "cols": 12, "rows": 10, "regions": [
+        { "label": "sidebar: site nav + services", "x": 0, "y": 0, "w": 3, "h": 10, "accent": true },
+        { "label": "top bar", "x": 3, "y": 0, "w": 9, "h": 1 },
+        { "label": "headline ticket", "x": 3, "y": 1, "w": 4, "h": 3 },
+        { "label": "live board lanes", "x": 7, "y": 1, "w": 5, "h": 9 },
+        { "label": "logs", "x": 3, "y": 4, "w": 4, "h": 6 }
+      ] }
+    },
+    {
+      "id": "challenger-departure-board",
+      "label": "Departure board",
+      "verdict": "competitive",
+      "lineage": "a rail concourse split-flap board",
+      "thesis": "The demo stack as a departure board: every service a row whose stamp cascades to its new state.",
+      "palette": ["#0d0f11", "#3a3f44", "#e9e7e1", "#f0a43a", "#ef5350", "#3fb950"],
+      "materials": ["steel board frame", "stamp cells", "amber row lamps"],
+      "viewport": "A full-width board of the sample services in fixed columns (index, service, port, state); one row is Auxin itself, its state BOARDING with the download beside it; Start the stack ripples every row to RUNNING.",
+      "case": "Fuses well: state at a glance is principle 2; loses narrowly because the app itself has no board view.",
+      "risk": "The cascade must stay inside The Pass's stamps, never turn into a flap costume.",
+      "hero": "https://impeccable.style/worlds/cards/signals-instruments-split-flap-concourse-hero.webp",
+      "wireframe": { "cols": 12, "rows": 10, "regions": [
+        { "label": "nav", "x": 0, "y": 0, "w": 12, "h": 1 },
+        { "label": "board header", "x": 0, "y": 1, "w": 12, "h": 1 },
+        { "label": "service rows (live)", "x": 0, "y": 2, "w": 12, "h": 6 },
+        { "label": "Auxin row: download", "x": 0, "y": 8, "w": 12, "h": 1, "accent": true },
+        { "label": "actions", "x": 0, "y": 9, "w": 12, "h": 1 }
+      ] }
+    },
+    { "id": "challenger-provenance", "label": "Provenance ribbon", "verdict": "declined", "lineage": "museum custody ribbon", "thesis": "A request's trace as a ribbon through services.", "palette": ["#efece4", "#c0282a", "#868c92"], "materials": ["ribbon line", "ledger type"], "viewport": "One trace ribbon down the page.", "risk": "Only shows flows, not the whole product.", "case": "Fuses poorly as a whole page: only one feature.", "kept": "Measured vs approximate hops drawn differently in the demo." },
+    { "id": "challenger-specimen", "label": "Type specimen", "verdict": "declined", "lineage": "variable font specimen", "thesis": "One slider morphs the whole page.", "palette": ["#fffdf6", "#1c1d1f"], "materials": ["paper", "ink"], "viewport": "A giant glyph under a slider.", "risk": "Nothing to do with services.", "case": "Fuses poorly: developers don't identify with type specimens.", "kept": "One control drives the whole page live." },
+    { "id": "challenger-toy-catalogue", "label": "Toy catalogue", "verdict": "declined", "lineage": "eighties toy catalogue", "thesis": "Products packed edge to edge.", "palette": ["#d62828", "#f7c600", "#1d4ed8"], "materials": ["newsprint", "burst flashes"], "viewport": "A packed spread.", "risk": "Breaks The Pass palette.", "case": "Fuses poorly: identity clash.", "kept": "Density courage in the demo lanes." }
+  ],
+  "reroll": { "registers": ["safer", "bolder"] },
+  "buildPath": { "value": "code", "toggle": false },
+  "steer": true
+}

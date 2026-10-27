@@ -4,7 +4,6 @@ mod http;
 mod netpolicy;
 mod otel;
 mod process;
-mod queue;
 mod scan;
 mod steps;
 mod topology;
@@ -18,22 +17,16 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager as _, RunEvent, State};
 
 #[tauri::command]
-async fn step_exec(
-    app: AppHandle,
-    state: State<'_, Arc<http::HttpState>>,
-    queue: State<'_, Arc<queue::QueueState>>,
-    req: steps::StepRequest,
-) -> Result<steps::StepResult, String> {
+async fn step_exec(app: AppHandle, state: State<'_, Arc<http::HttpState>>, req: steps::StepRequest) -> Result<steps::StepResult, String> {
     let temp = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("responses");
-    steps::exec(state.inner().clone(), queue.inner().clone(), req, temp).await
+    steps::exec(state.inner().clone(), req, temp).await
 }
 
-/// Cancels an in-flight step of any kind by its id, and closes a queue subscription with it.
+/// Cancels an in-flight step of any kind by its id.
 #[tauri::command]
-fn step_cancel(queue: State<'_, Arc<queue::QueueState>>, id: String) -> bool {
-    // An id with nothing running and no subscription is a step still on its way: stop it when it arrives.
-    let closed = queue.close(&id);
-    steps::INFLIGHT.cancel(&id, !closed) || closed
+fn step_cancel(id: String) -> bool {
+    // An id with nothing running is a step still on its way: stop it when it arrives.
+    steps::INFLIGHT.cancel(&id, true)
 }
 
 #[tauri::command]
@@ -206,7 +199,6 @@ pub fn run() {
         .setup(|app| {
             app.manage(Arc::new(Manager::new(app.handle().clone())));
             app.manage(Arc::new(http::HttpState::default()));
-            app.manage(Arc::new(queue::QueueState::default()));
             app.manage(workspace_files::FileWatch::default());
             let traces = Arc::new(otel::OtelState::default());
             app.manage(traces.clone());
