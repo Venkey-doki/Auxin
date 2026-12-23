@@ -129,7 +129,9 @@ A start ends early, saying why and what never started, when a service crashes or
 
 ### 2.3 Run history
 
-Each run is saved as a version 2 record: status and timing per request; the request and response headers and bodies, the request as it was sent with its variables filled in (secret values, token-like JSON fields such as `accessToken` or `password`, and values extracted into token-like variables such as `{{accessToken}}` hidden, in the URL too; credential headers hidden; each body cut at 64 KB); the lane each if block took; and a snapshot of the flow as this run sent it. The record is written once the log lines are matched; when spans come later (§5.0), its hops are updated, unless the file has been deleted or pushed out by newer runs since. Requests edited while a run is going are sent as edited if they hadn't been sent yet, and the snapshot has them that way. **Replay** in run history runs that snapshot again with the current environment and saves a new record linked to the old one by `replayOf`. Records from before this version have no snapshot and can't be replayed.
+Each run is saved as a version 2 record: status and timing per request; the request and response headers and bodies, the request as it was sent with its variables filled in (secret values, token-like JSON fields such as `accessToken` or `password`, and values extracted into token-like variables such as `{{accessToken}}` hidden, in the URL too; credential headers hidden; each body cut at 64 KB); the lane each if block took; and a snapshot of the flow as this run sent it. The record is written once the log lines are matched; when spans come later (§5.0), its hops and journey are updated, unless the file has been deleted or pushed out by newer runs since. Requests edited while a run is going are sent as edited if they hadn't been sent yet, and the snapshot has them that way. **Replay** in run history runs that snapshot again with the current environment and saves a new record linked to the old one by `replayOf`. Records from before this version have no snapshot and can't be replayed.
+
+**Journey.** A request whose services sent spans also keeps its `journey`, at most 500 steps: for each, the service, the kind, the sentence that says what happened (`stored user:42 in redis`), how long it took (`null` if it never finished) and whether it worked. Nothing else from the spans is saved: no attributes, prompts, answers, error texts or stored values. Secrets of the environment and values extracted into token-like variables are hidden in the sentences too, because a cache key or a path can hold one. Records without `journey` open as before.
 
 **Trends.** Run history opens with a trends table: for the whole run and each request, a sparkline of its time in each saved run (oldest on the left, red dots for failed runs, the latest run highlighted; hover a point for the run's time and date), the median (p50) and 95th percentile (p95), and how many runs failed out of those that sent it. Runs that skipped a request leave a gap. Stopped runs leave a gap in the whole-run row, since their time is when Stop was pressed. It's computed from the saved records; nothing extra is stored.
 
@@ -277,6 +279,11 @@ Matching runs in TypeScript in the webview over the buffers it already holds. Co
 - **Hop time:** the span from that service's first to last matched line. The entry service uses the HTTP response time instead. Spans are labelled "≈" in the tooltip, because log timestamps show when a line was printed, not when work started or ended.
 - **Hop failed** when a matched line is error-level (`error|exception|traceback|fatal|panic`, or stderr containing one of those) or the service crashed during the window.
 - The canvas shows the hops for the open request (others dimmed). It plays them in order, once per send: amber, then green or red. Spans that come later update a service in place, or play the one they add.
+- **With spans**, the path comes from the request's journey (`src/flows/path.ts`), also for a request that got no answer:
+  - The databases, caches, queues and outside APIs it used are on the canvas while that request is shown, next to the service that used them first, if the project map has them. They are never written to the flow file, and neither is where you move one.
+  - A queue shows how long the message waited in it, anything else its longest step.
+  - A failure shows where it happened. When a query fails, the database and its link are red; the service is red only if its own work failed too.
+  - While Auxin is listening, whatever is still running stays amber: a queue whose message nobody has picked up, for example. The label at the top says where the request is (*now at emails*), or else where it was seen last (*last seen at worker*).
 
 ## 6. HTTP client
 
@@ -322,7 +329,7 @@ Additions beyond the prototype:
 - request rows can be reordered by drag;
 - step names are editable inline;
 - ⌘↵ sends the open request; ⌘⇧↵ runs the flow;
-- a run history drawer shows past runs with diffs of status and time.
+- a run history drawer shows past runs with diffs of status and time, and each request's journey.
 
 ## 8. Code layout
 
@@ -336,6 +343,7 @@ Additions beyond the prototype:
   - `src/flows/vars.ts`: resolution, path syntax, checks
   - `src/flows/runner.ts`: run, poll, cancel
   - `src/flows/trace.ts`: matching and hops
+  - `src/flows/path.ts`: a request's way over the flow's map
   - `src/flows/*.tsx`: UI, promoted from `src/prototype/`, which is then deleted
 - **Tests:**
   - Rust unit tests for `http_send` against a local test server, plus `deps` against fixture folders

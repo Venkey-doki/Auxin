@@ -1,6 +1,6 @@
 # Project map
 
-The **Map** screen (sidebar, under Running now) shows every service in the workspace, the databases, caches, queues and outside APIs they use, and the links between them. Each flow's own canvas shows the same links, limited to that flow's services.
+The **Map** screen (sidebar, under Running now) shows every service in the workspace, the databases, caches, queues and outside APIs they use, and the links between them. Each flow's own canvas shows the same links, limited to that flow's services and what the open request used.
 
 ## Three inputs, kept apart
 

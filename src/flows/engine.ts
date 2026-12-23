@@ -423,6 +423,14 @@ const SENSITIVE_KEY = /token|secret|passw|api[-_]?key|authorization|cookie|sessi
 
 const maskAll = (text: string, secrets: string[]) => secrets.filter((v) => v.length >= 4).reduce((t, v) => t.split(v).join(HIDDEN), text);
 
+/** What a text from outside, such as a service's spans, may hold and a record must not show: secrets, and values extracted as a token. */
+export function hiddenValues(secrets: Record<string, string>, extracted: Record<string, string>): string[] {
+  const tokens = Object.entries(extracted).flatMap(([k, v]) => (SENSITIVE_KEY.test(k) ? [v] : []));
+  return [...Object.values(secrets), ...tokens].flatMap((v) => [v, encodeURIComponent(v)]);
+}
+
+export const redactText = (text: string, hidden: string[]) => maskAll(text, hidden);
+
 export function redactHeaders(headers: [string, string][], secrets: string[]): [string, string][] {
   return headers.map(([k, v]) => [k, SENSITIVE_HEADER.test(k) ? HIDDEN : maskAll(v, secrets)]);
 }

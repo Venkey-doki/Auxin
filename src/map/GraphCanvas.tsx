@@ -33,6 +33,8 @@ export interface GraphNode {
   title?: string;
   x?: number;
   y?: number;
+  /** Without a position: the node to sit next to, outside the automatic layout. For nodes that come and go, so the others stay put. */
+  beside?: string;
 }
 
 export interface GraphEdge {
@@ -63,6 +65,21 @@ export function autoLayout(nodes: { id: string }[], edges: { from: string; to: s
   for (const n of nodes) {
     const p = g.node(n.id);
     pos[n.id] = { x: Math.round(p.x - NODE_W / 2), y: Math.round(p.y - NODE_H / 2) };
+  }
+  return pos;
+}
+
+/** Adds a position for each node with a `beside`: to the right of that node, or below there until it's clear of every other node. */
+export function placeBeside(
+  nodes: { id: string; beside?: string }[],
+  placed: Record<string, { x: number; y: number }>,
+): Record<string, { x: number; y: number }> {
+  const pos = { ...placed };
+  for (const n of nodes) {
+    const by = pos[n.beside!];
+    const p = { x: by.x + NODE_W + 96, y: by.y };
+    while (Object.values(pos).some((o) => Math.abs(o.x - p.x) < NODE_W + 20 && Math.abs(o.y - p.y) < NODE_H + 40)) p.y += 20;
+    pos[n.id] = p;
   }
   return pos;
 }
@@ -101,15 +118,19 @@ export function GraphCanvas({
   const gesture = useRef<{ kind: "pan" | "node"; id?: string; sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null);
 
   // Only nodes without a saved position follow the automatic layout.
-  const unplaced = nodes.filter((n) => n.x == null || n.y == null);
-  const layoutKey = unplaced.length ? `${nodes.map((n) => n.id).join("|")}#${edges.map(graphEdgeId).join("|")}` : "";
-  const fallback = useMemo(() => (layoutKey ? autoLayout(nodes, edges) : {}), [layoutKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const pos = useMemo(() => {
+  const isPlaced = (n: GraphNode) => n.x != null && n.y != null;
+  const own = nodes.filter((n) => !n.beside);
+  const ownIds = new Set(own.map((n) => n.id));
+  const ownEdges = edges.filter((e) => ownIds.has(e.from) && ownIds.has(e.to));
+  const layoutKey = own.every(isPlaced) ? "" : `${[...ownIds].join("|")}#${ownEdges.map(graphEdgeId).join("|")}`;
+  const fallback = useMemo(() => (layoutKey ? autoLayout(own, ownEdges) : {}), [layoutKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const placed = useMemo(() => {
     const p: Record<string, { x: number; y: number }> = {};
-    for (const n of nodes) p[n.id] = n.x != null && n.y != null ? { x: n.x, y: n.y } : (fallback[n.id] ?? { x: 0, y: 0 });
-    if (drag) p[drag.id] = { x: drag.x, y: drag.y };
-    return p;
-  }, [nodes, fallback, drag]);
+    const beside = nodes.filter((n) => n.beside && !isPlaced(n));
+    for (const n of nodes) if (!beside.includes(n)) p[n.id] = isPlaced(n) ? { x: n.x!, y: n.y! } : (fallback[n.id] ?? { x: 0, y: 0 });
+    return placeBeside(beside, p);
+  }, [nodes, fallback]);
+  const pos = useMemo(() => (drag ? { ...placed, [drag.id]: { x: drag.x, y: drag.y } } : placed), [placed, drag]);
 
   const fit = useCallback(() => {
     const el = box.current;
@@ -126,7 +147,8 @@ export function GraphCanvas({
   // Fit on open and when nodes come or go, never on routine re-renders (log
   // lines, drags), so the user's pan and zoom stick.
   const fitNow = useEffectEvent(fit);
-  useLayoutEffect(() => fitNow(), [nodes.length, layoutKey]);
+  const shown = nodes.map((n) => n.id).join("|");
+  useLayoutEffect(() => fitNow(), [shown, layoutKey]);
   useEffect(() => {
     const el = box.current;
     if (!el) return;

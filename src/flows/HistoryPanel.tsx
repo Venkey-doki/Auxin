@@ -1,14 +1,15 @@
 /**
  * Past runs of a flow (`.auxin/runs/<flow>/`), each compared with the run
  * before it. A run can be replayed: the flow as it was then, with today's
- * environment. Each request keeps its (redacted) request and response.
+ * environment. Each request keeps its (redacted) request and response, and
+ * its journey when its services sent spans.
  */
-import { ChevronRight, RefreshCw, RotateCcw, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Check, ChevronRight, Clock, RefreshCw, RotateCcw, X } from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { StatusMark, STATUS_TEXT, type Shown } from "../components/status";
 import { Button, cx, IconButton } from "../components/ui";
 import { formatMs, MethodBadge } from "./parts";
-import { isRunning, loadHistory, replayRun, type RunRecord } from "./runner";
+import { isRunning, JOURNEY_LIMIT, loadHistory, replayRun, type JourneyLine, type RunRecord } from "./runner";
 import { HeaderList } from "./StepDetail";
 import { useFlows } from "./store";
 import { TrendList } from "./TrendList";
@@ -150,6 +151,7 @@ export function HistoryPanel({ path, onClose }: { path: string; onClose: () => v
                           <span className="truncate pl-4 font-mono text-xs text-fg-3">{s.hops.map((h) => `${h.alias}${h.ok ? "" : " ⚠"}`).join(" → ")}</span>
                         )}
                         {notTaken && <span className="pl-4 text-xs text-fg-3">not taken by the if block</span>}
+                        {s.journey && <Journey lines={s.journey} />}
                         {(s.request || s.response) && <Exchange step={s} />}
                       </div>
                     );
@@ -174,45 +176,80 @@ function laneNotTaken(r: RunRecord, stepId: string): boolean {
   return !!taken && !(b[taken] ?? []).some((s) => s.id === stepId);
 }
 
-/** The recorded request and response of one request in a past run, folded away until asked for. */
-function Exchange({ step }: { step: RunRecord["steps"][number] }) {
+/** A part of a recorded request, folded away until asked for. */
+function Fold({ title, children }: { title: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="pl-4">
       <button className="flex items-center gap-1 text-xs text-fg-3 hover:text-fg-2" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-        <ChevronRight className={cx("size-3 transition-transform", open && "rotate-90")} /> Request and response
+        <ChevronRight className={cx("size-3 transition-transform", open && "rotate-90")} /> {title}
       </button>
-      {open && (
-        <div className="mt-1 grid gap-2 border-l border-line-strong pl-2.5">
-          {step.request && (
-            <div className="grid gap-1">
-              <span className="font-mono text-xs break-all text-fg select-text">
-                {step.method} {step.url}
-              </span>
-              <HeaderList rows={step.request.headers} bare narrow />
-              {step.request.body && (
-                <pre className="max-h-40 overflow-auto rounded bg-rail p-2 font-mono text-xs break-all whitespace-pre-wrap text-fg-2 select-text">
-                  {step.request.body}
-                </pre>
-              )}
-            </div>
-          )}
-          {step.response && (
-            <div className="grid gap-1">
-              <span className={cx("font-mono text-xs font-semibold", step.response.status < 400 ? "text-ok" : "text-bad")}>{step.response.status}</span>
-              <HeaderList rows={step.response.headers} bare narrow />
-              {step.response.body && (
-                <pre className="max-h-56 overflow-auto rounded bg-rail p-2 font-mono text-xs break-all whitespace-pre-wrap text-fg-2 select-text">
-                  {step.response.body}
-                  {step.response.truncated && "\n… cut at 64 KB"}
-                </pre>
-              )}
-            </div>
-          )}
-          <span className="text-xs text-fg-3">Secrets and token-like fields are hidden in saved runs.</span>
-        </div>
-      )}
+      {open && children}
     </div>
+  );
+}
+
+/** What the request did, step by step, in the words the run saved. */
+function Journey({ lines }: { lines: JourneyLine[] }) {
+  const count = lines.length === 1 ? "1 step" : `${lines.length} steps`;
+  return (
+    <Fold title={`Journey · ${lines.length < JOURNEY_LIMIT ? count : `first ${count}`}`}>
+      <ol className="mt-1 grid max-h-72 gap-1 overflow-y-auto border-l border-line-strong pl-2.5 text-xs" aria-label="Journey">
+        {lines.map((l, i) => (
+          <li key={i} className="flex items-start gap-1.5 select-text">
+            {!l.ok ? (
+              <X className="mt-0.5 size-3 flex-none text-bad" aria-label="Failed" />
+            ) : l.ms === null ? (
+              <Clock className="mt-0.5 size-3 flex-none text-warm" aria-label="Not finished" />
+            ) : (
+              <Check className="mt-0.5 size-3 flex-none text-ok" aria-label="Done" />
+            )}
+            <span className="min-w-0 flex-1 break-words text-fg-2">
+              <span className="text-fg-3">{l.service}</span> {l.text}
+              {!l.ok && <span className="text-bad-soft"> · failed</span>}
+            </span>
+            {/* The text of a wait says how long it was. */}
+            {l.kind !== "wait" && <span className="flex-none font-mono text-fg-3">{l.ms === null ? "not finished" : formatMs(l.ms)}</span>}
+          </li>
+        ))}
+      </ol>
+    </Fold>
+  );
+}
+
+/** The recorded request and response of one request in a past run. */
+function Exchange({ step }: { step: RunRecord["steps"][number] }) {
+  return (
+    <Fold title="Request and response">
+      <div className="mt-1 grid gap-2 border-l border-line-strong pl-2.5">
+        {step.request && (
+          <div className="grid gap-1">
+            <span className="font-mono text-xs break-all text-fg select-text">
+              {step.method} {step.url}
+            </span>
+            <HeaderList rows={step.request.headers} bare narrow />
+            {step.request.body && (
+              <pre className="max-h-40 overflow-auto rounded bg-rail p-2 font-mono text-xs break-all whitespace-pre-wrap text-fg-2 select-text">
+                {step.request.body}
+              </pre>
+            )}
+          </div>
+        )}
+        {step.response && (
+          <div className="grid gap-1">
+            <span className={cx("font-mono text-xs font-semibold", step.response.status < 400 ? "text-ok" : "text-bad")}>{step.response.status}</span>
+            <HeaderList rows={step.response.headers} bare narrow />
+            {step.response.body && (
+              <pre className="max-h-56 overflow-auto rounded bg-rail p-2 font-mono text-xs break-all whitespace-pre-wrap text-fg-2 select-text">
+                {step.response.body}
+                {step.response.truncated && "\n… cut at 64 KB"}
+              </pre>
+            )}
+          </div>
+        )}
+        <span className="text-xs text-fg-3">Secrets and token-like fields are hidden in saved runs.</span>
+      </div>
+    </Fold>
   );
 }
 
