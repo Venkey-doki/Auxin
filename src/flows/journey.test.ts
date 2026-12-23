@@ -1701,7 +1701,8 @@ describe("odd spans", () => {
       expect(steps.filter((s) => s.parentId && !shown.has(s.parentId))).toEqual([]);
       expect(spans.filter((s) => s.traceId === T1 && !behind.has(s))).toEqual([]);
     }
-  });
+    // It takes a quarter of a second, but a busy machine once needed more than the usual 5 s.
+  }, 60_000);
 
   it("the same span sent twice shows once, as last sent", () => {
     const s = span({ name: "work", kind: "internal" });
