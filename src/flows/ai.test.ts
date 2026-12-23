@@ -246,6 +246,13 @@ describe("isContent", () => {
     "traceloop.prompt.template",
     "traceloop.prompt.template_variables.question",
     "ai.toolCall.args",
+    "ai.request.text",
+    "gen_ai.task.input",
+    "gen_ai.task.output",
+    "input.images.0.image.url",
+    "output.images.0.image.url",
+    "input.documents.0.document.url",
+    "output.documents.0.document.content",
   ])("%s is hidden too", (name) => {
     expect(isContent(name)).toBe(true);
   });
@@ -271,6 +278,8 @@ describe("isContent", () => {
     "langfuse.observation.type",
     "langfuse.observation.usage_details",
     "input.mime_type",
+    "input.documents.0.document.id",
+    "ai.request.headers.user-agent",
     "tool.name",
     "http.route",
     "db.query.text",
