@@ -4,6 +4,7 @@
  */
 import { CircleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { StatusMark } from "../components/status";
 import { cx, IconButton, Seg, SegButton, TopBar } from "../components/ui";
 import { formatMs } from "../flows/parts";
 import { mergeSpans } from "../flows/watch";
@@ -89,7 +90,7 @@ function Recent({ port }: { port: number }) {
                 aria-expanded={isOpen}
                 title={new Date(t.startMs).toLocaleString()}
                 className={cx(
-                  "grid w-full grid-cols-[60px_minmax(0,1fr)_minmax(0,130px)_60px_60px] items-center gap-3 px-5 py-1.5 text-left text-sm hover:bg-surface-2",
+                  "grid w-full grid-cols-[60px_minmax(0,1fr)_minmax(0,130px)_60px_64px] items-center gap-3 px-5 py-1.5 text-left text-sm hover:bg-surface-2",
                   isOpen && "bg-surface-3 hover:bg-surface-3",
                 )}
               >
@@ -109,7 +110,13 @@ function Recent({ port }: { port: number }) {
                 <span className="text-right text-xs text-fg-3">
                   {t.spans} span{t.spans === 1 ? "" : "s"}
                 </span>
-                <span className="text-right font-mono text-xs text-fg-2">{formatMs(Math.round(t.durationMs))}</span>
+                {t.running > 0 ? (
+                  <span className="flex items-center justify-end gap-1.5 text-xs text-warm">
+                    <StatusMark status="starting" size={10} /> Running
+                  </span>
+                ) : (
+                  <span className="text-right font-mono text-xs text-fg-2">{formatMs(Math.round(t.durationMs))}</span>
+                )}
               </button>
             );
           })}
@@ -124,6 +131,7 @@ function OpenedTrace({ trace, onClose }: { trace: TraceSummary; onClose: () => v
   /** What was read, and how many spans the trace had then. */
   const [{ spans, total }, setRead] = useState<{ spans?: Span[]; total: number }>({ total: 0 });
   const [error, setError] = useState<string>();
+  const [scroller, setScroller] = useState<HTMLElement | null>(null);
   const id = trace.traceId;
   // Spans can hold whole prompts, so they are read again only when the summary says that something changed.
   useEffect(() => {
@@ -135,7 +143,7 @@ function OpenedTrace({ trace, onClose }: { trace: TraceSummary; onClose: () => v
     return () => {
       gone = true;
     };
-  }, [id, trace.spans, trace.durationMs, trace.error]);
+  }, [id, trace.spans, trace.running, trace.durationMs, trace.error]);
 
   return (
     <section className="flex min-h-0 min-w-0 flex-col border-t border-line @[860px]:border-t-0 @[860px]:border-l" aria-label="Opened trace">
@@ -146,16 +154,9 @@ function OpenedTrace({ trace, onClose }: { trace: TraceSummary; onClose: () => v
           <X />
         </IconButton>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={setScroller} className="min-h-0 flex-1 overflow-y-auto">
         {spans?.length ? (
-          <>
-            {total > spans.length && (
-              <p className="border-b border-line px-4 py-2 text-xs text-fg-3">
-                Shows {spans.length} of {total} spans: failed work first, then the earliest.
-              </p>
-            )}
-            <TraceView spans={spans} traceId={id} />
-          </>
+          <TraceView traceId={id} startMs={trace.startMs} spans={spans} total={total} scroller={scroller} />
         ) : error ? (
           <p className="px-4 py-3 text-sm text-bad-soft">Couldn't read this trace: {error}</p>
         ) : (

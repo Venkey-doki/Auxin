@@ -23,6 +23,19 @@ const KIND_SHORT: Record<Span["kind"], string> = {
   consumer: "consume",
 };
 
+/** Every span, below the journey that they make up. */
+export function AllSpans({ spans, traceId }: { spans: Span[]; traceId?: string }) {
+  return (
+    <>
+      <div className="flex items-center gap-2 px-4 pt-2.5 pb-1 text-xs text-fg-3">
+        <span className="font-semibold tracking-wider uppercase">All spans</span>
+        <span>{spans.length} from OpenTelemetry · timings are measured</span>
+      </div>
+      <SpanWaterfall spans={spans} traceId={traceId} />
+    </>
+  );
+}
+
 export function SpanWaterfall({ spans, traceId }: { spans: Span[]; traceId?: string }) {
   const services = useStore(selectServices);
   const [open, setOpen] = useState<string | null>(null);
@@ -45,7 +58,8 @@ export function SpanWaterfall({ spans, traceId }: { spans: Span[]; traceId?: str
           <div key={`${s.traceId}${s.spanId}`}>
             {firstLinked && (
               <div className="mx-4 mt-1.5 mb-1 flex items-center gap-1.5 border-t border-line pt-2 text-xs text-fg-3">
-                <Link2 className="size-3" aria-hidden /> Linked trace: work that started from a message this request sent
+                {/* Those it led to as well as those that led to it, so this can't say which. The journey does. */}
+                <Link2 className="size-3" aria-hidden /> Linked traces, connected to this one by messages
               </div>
             )}
             <button

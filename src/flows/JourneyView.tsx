@@ -27,7 +27,7 @@ export interface JourneyViewProps {
   state?: JourneyState;
   /** The request hasn't been answered yet. */
   inFlight?: boolean;
-  /** Why listening ended before the work did. */
+  /** What there is to know about it as a whole, such as why listening ended before the work did. */
   note?: string;
   /** The element that scrolls. The journey comes first in the one child it has. */
   scroller: HTMLElement | null;

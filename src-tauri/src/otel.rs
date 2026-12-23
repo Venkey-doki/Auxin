@@ -153,6 +153,8 @@ pub struct TraceSummary {
     pub duration_ms: f64,
     /// All of them, also when that is more than opening it shows.
     pub spans: usize,
+    /// How many of them have begun but not ended.
+    pub running: usize,
     /// Any of them failed.
     pub error: bool,
 }
@@ -507,9 +509,10 @@ impl Store {
     /// Sums up the stored trace `id` and the traces `related` to it.
     fn summary(&self, id: &str, related: &HashSet<&str>) -> TraceSummary {
         let root = self.root(id);
-        let (mut spans, mut end, mut error) = (0, root.start_ms, false);
+        let (mut spans, mut running, mut end, mut error) = (0, 0, root.start_ms, false);
         for s in related.iter().filter_map(|&id| self.traces.get(id)).flatten() {
             spans += 1;
+            running += usize::from(s.in_progress);
             end = end.max(s.start_ms + s.duration_ms);
             error |= s.status == "error";
         }
@@ -520,6 +523,7 @@ impl Store {
             start_ms: root.start_ms,
             duration_ms: end - root.start_ms,
             spans,
+            running,
             error,
         }
     }
@@ -1202,7 +1206,8 @@ pub(crate) mod tests {
         let request = recent.iter().find(|t| t.trace_id == T1).unwrap();
         // The worker failed, and that is said here because its trace isn't listed.
         let expected = serde_json::json!({
-            "traceId": T1, "rootName": "POST /orders", "service": "web", "startMs": NS as f64 / 1e6, "durationMs": 20.0, "spans": 5, "error": true
+            "traceId": T1, "rootName": "POST /orders", "service": "web", "startMs": NS as f64 / 1e6, "durationMs": 20.0, "spans": 5, "running": 0,
+            "error": true
         });
         assert_eq!(serde_json::to_value(request).unwrap(), expected);
         let cron = recent.iter().find(|t| t.trace_id == T3).unwrap();
@@ -1214,6 +1219,20 @@ pub(crate) mod tests {
         state.insert(vec![Span { duration_ms: 10.0, ..linked(100, &[]) }, Span { start_ms: 40.0, duration_ms: 90.0, ..linked(200, &[100]) }]);
         let recent = state.recent(10);
         assert_eq!((recent.len(), recent[0].start_ms, recent[0].duration_ms), (1, 100.0, 30.0));
+    }
+
+    #[test]
+    fn a_recent_trace_says_how_much_of_its_work_is_still_open() {
+        let state = OtelState::default();
+        let job = |id: &str, in_progress: bool| Span { span_id: id.into(), in_progress, ..linked(2, &[1]) };
+        state.insert_new(vec![Span { duration_ms: 50.0, ..linked(1, &[]) }, job("a", true), job("b", true)]);
+        let running = || (state.recent(10)[0].running, state.trace(&tid(1)).unwrap().summary.running);
+        assert_eq!(running(), (2, 2), "its worker's, too");
+        // An end that changes nothing else about the line.
+        state.insert_new(vec![job("a", false)]);
+        assert_eq!(running(), (1, 1));
+        state.insert_new(vec![job("b", false)]);
+        assert_eq!((running(), state.recent(10)[0].spans), ((0, 0), 3));
     }
 
     #[test]
@@ -1362,7 +1381,8 @@ pub(crate) mod tests {
         assert_eq!(listed(&state, 10), [1]);
         // With its sender's span, which opening it shows too.
         let expected = serde_json::json!({
-            "traceId": tid(2), "rootName": "", "service": "s", "startMs": 2.0, "durationMs": 0.0, "spans": 3, "error": true, "line": tid(1)
+            "traceId": tid(2), "rootName": "", "service": "s", "startMs": 2.0, "durationMs": 0.0, "spans": 3, "running": 0, "error": true,
+            "line": tid(1)
         });
         assert_eq!(serde_json::to_value(state.trace(&tid(2))).unwrap(), expected);
         assert_eq!(traces_for(&state, 2).len(), 3);

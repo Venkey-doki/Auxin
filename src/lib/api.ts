@@ -78,6 +78,8 @@ export interface TraceSummary {
   durationMs: number;
   /** All of them, also when that is more than opening it shows. */
   spans: number;
+  /** How many of them have begun but not ended. */
+  running: number;
   /** Any of its spans failed. */
   error: boolean;
 }

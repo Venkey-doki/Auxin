@@ -32,6 +32,7 @@ const summary = (p: Partial<TraceSummary>): TraceSummary => ({
   startMs: NOW,
   durationMs: 20,
   spans: 1,
+  running: 0,
   error: false,
   ...p,
 });
@@ -88,6 +89,8 @@ async function mount(ui: React.ReactNode) {
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW });
   vi.clearAllMocks();
+  // happy-dom has no layout, and the journey only draws rows that fit its pane.
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
   api.otelRecent.mockResolvedValue([]);
   api.otelLastSeen.mockResolvedValue({});
   api.otelSpans.mockResolvedValue([]);
@@ -97,6 +100,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -313,7 +317,97 @@ describe("recent traces", () => {
     await click("POST /orders");
     expect(text()).not.toContain("Shows");
     await click("queue mails");
-    expect(text()).toContain("Shows 2 of 301 spans");
+    // Not in what order they are shown, which the failed ones don't come first in.
+    expect(text()).toContain("Shows 2 of 301 spans. Failed work is the last to be left out.");
+  });
+
+  describe("an opened trace", () => {
+    const journey = () => [...host.querySelectorAll('[aria-label="Journey"] [role="listitem"]')].map((r) => r.textContent ?? "");
+    const headerOf = () => host.querySelector('[aria-label="Journey"] header')?.textContent ?? "";
+    const waterfall = () => host.querySelector('[aria-label="OpenTelemetry spans"]')?.textContent ?? "";
+    const queue: [string, string][] = [
+      ["messaging.system", "kafka"],
+      ["messaging.destination.name", "invoices"],
+    ];
+    const route: [string, string][] = [
+      ["http.request.method", "POST"],
+      ["http.route", "/orders"],
+    ];
+    const request = span({ spanId: "POST /orders", attributes: route, durationMs: 40 });
+    const sent = span({ spanId: "invoices send", parentSpanId: "POST /orders", kind: "producer", startMs: NOW + 5, durationMs: 2, attributes: queue });
+    const read = span({
+      traceId: B,
+      spanId: "invoices process",
+      service: "worker",
+      kind: "consumer",
+      startMs: NOW + 50,
+      durationMs: 30,
+      attributes: queue,
+      links: [{ traceId: A, spanId: "invoices send" }],
+    });
+
+    it("is told in plain steps, with all its spans below", async () => {
+      api.otelRecent.mockResolvedValue([summary({ spans: 3 })]);
+      api.otelSpans.mockResolvedValue([request, sent, read]);
+      await mount(<TracesScreen />);
+      await click("POST /orders");
+      expect(journey()).toEqual([
+        expect.stringContaining("received POST /orders"),
+        expect.stringContaining('sent a message to "invoices" (Kafka)'),
+        expect.stringContaining('waited 43 ms in "invoices"'),
+        expect.stringContaining('picked up a message from "invoices" (Kafka)'),
+      ]);
+      expect(headerOf()).toContain("80ms");
+      expect(text()).toContain("3 from OpenTelemetry");
+      expect(text().indexOf("picked up a message")).toBeLessThan(text().indexOf("invoices process"));
+      // A step opens here too.
+      await act(async () => [...host.querySelectorAll<HTMLElement>('[aria-label="Journey"] button')][1].click());
+      expect(journey()[1]).toContain("Log lines");
+    });
+
+    it("of a worker has its sender's part too, which isn't called work that it started", async () => {
+      api.otelRecent.mockResolvedValue([summary({ traceId: B, rootName: "invoices process", service: "worker", spans: 3 })]);
+      api.otelSpans.mockResolvedValue([request, sent, read]);
+      await mount(<TracesScreen />);
+      await click("invoices process");
+      expect(journey()[0]).toContain("received POST /orders");
+      expect(waterfall()).toMatch(/^invoices process.*connected.*POST \/orders/);
+      expect(waterfall()).not.toContain("started from");
+    });
+
+    it("says what is still running, in the list as well, until it ends", async () => {
+      const job = { ...read, durationMs: 0, inProgress: true };
+      kept([summary({ spans: 3, running: 1, durationMs: 40 }), summary({ traceId: "c".repeat(32), rootName: "nightly report" })]);
+      spansFrom({ [A]: [request, sent, job] });
+      await mount(<TracesScreen />);
+      expect(row("POST /orders")).toContain("Running");
+      // How long it takes isn't known yet.
+      expect(row("POST /orders")).not.toContain("40ms");
+      expect(row("nightly report")).not.toContain("Running");
+      expect(row("nightly report")).toContain("20ms");
+      await click("POST /orders");
+      expect(headerOf()).toContain("Still running");
+      expect(journey()[3]).toContain("working on it…");
+      expect(waterfall()).toMatch(/invoices process.*running$/);
+
+      // It ends within the time the others took, so nothing else about the line changes.
+      kept([summary({ spans: 3, running: 0, durationMs: 40 })]);
+      spansFrom({ [A]: [request, sent, { ...read, startMs: NOW + 10, durationMs: 5 }] });
+      await pass(3000);
+      expect(row("POST /orders")).not.toContain("Running");
+      expect(row("POST /orders")).toContain("40ms");
+      expect(headerOf()).not.toContain("Still running");
+      expect(text()).not.toMatch(/working on it|running/);
+    });
+
+    it("doesn't wait for a message that nobody reads", async () => {
+      api.otelRecent.mockResolvedValue([summary({ spans: 2 })]);
+      api.otelSpans.mockResolvedValue([request, sent]);
+      await mount(<TracesScreen />);
+      await click("POST /orders");
+      expect(journey()[2]).toContain("nobody has picked it up yet");
+      expect(headerOf()).not.toMatch(/Still|Finished/);
+    });
   });
 
   it("shows the trace clicked last, whichever answer comes first", async () => {
