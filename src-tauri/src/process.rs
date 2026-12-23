@@ -291,6 +291,9 @@ fn own_var<'a>(spec: &'a StartSpec, name: &str) -> Option<&'a str> {
 
 /// Writes a start helper unless it is there already. In one step, as other programs may be loading it.
 fn write_helper(file: &Path, text: &str) -> std::io::Result<()> {
+    // Services of a group start at the same moment, and all would write the same temporary file.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = ONE_AT_A_TIME.lock().unwrap();
     if std::fs::read(file).is_ok_and(|now| now == text.as_bytes()) {
         return Ok(());
     }
@@ -720,6 +723,37 @@ mod tests {
         let shell = shell_env().iter().find(|(k, _)| k == "NO_PROXY").map_or("file.corp", |(_, v)| v);
         let said = start("file", &[proxy]);
         assert!(said.starts_with(shell) && said.split('|').all(|hosts| hosts.ends_with("127.0.0.1")), "{said}");
+    }
+
+    #[test]
+    fn services_that_start_together_all_get_the_helper() {
+        let (dir, manager, _otel, port, lines) = with_receiver();
+        let helpers = ["node/auxin-live.cjs", "python/sitecustomize.py"].map(|f| dir.path().join("Application Support/helpers").join(f));
+        for round in 0..5 {
+            for file in &helpers {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "an older version").unwrap();
+            }
+            let ids = [0, 1, 2, 3, 4, 5].map(|i| format!("{round}-{i}"));
+            let together = std::sync::Barrier::new(ids.len());
+            thread::scope(|s| {
+                for id in &ids {
+                    let command = format!("echo \"{id}: $AUXIN_LIVE_PORTS\"");
+                    let spec = StartSpec { id: id.clone(), command, cwd: "/".into(), live_helper: true, ..Default::default() };
+                    let (manager, together) = (&manager, &together);
+                    s.spawn(move || {
+                        together.wait();
+                        manager.start(spec).unwrap();
+                    });
+                }
+            });
+            for id in &ids {
+                let said = || lines.lock().unwrap().iter().find_map(|(text, _)| text.strip_prefix(&format!("{id}: ")).map(String::from));
+                wait_until(id, || said().is_some());
+                assert_eq!(said().unwrap(), port.to_string(), "{id}: {:?}", lines.lock().unwrap());
+            }
+            assert_eq!(helpers.each_ref().map(|f| std::fs::read_to_string(f).unwrap()), [NODE_HELPER, PYTHON_HELPER]);
+        }
     }
 
     fn named_pipe(path: &Path) {
