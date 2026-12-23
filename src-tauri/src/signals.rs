@@ -58,9 +58,9 @@ mod tests {
     use std::process::{Child, Command, Stdio};
     use std::thread::sleep;
 
-    /// Takes a second to clean up, unless a second SIGTERM cuts that short.
-    const SERVICE: &str =
-        r#"exec sh -c 'trap "echo told >> log; sleep 1 && echo cleaned up >> log; exit" TERM; echo $$ > pid; for i in $(seq 300); do sleep 0.1; done'"#;
+    /// Takes a second to clean up, unless a second SIGTERM cuts that short. What it starts comes before the trap: a child
+    /// that was only just forked has the shell's own trap, and would clean up too.
+    const SERVICE: &str = r#"exec sh -c 'sleep 30 & trap "echo told >> log; sleep 1 && echo cleaned up >> log; exit" TERM; echo $$ > pid; wait'"#;
 
     /// Not a test of its own, but the app that the others send signals to.
     #[test]

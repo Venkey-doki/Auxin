@@ -817,7 +817,7 @@ mod tests {
         app.manage(manager.clone());
         let folder = tempfile::tempdir().unwrap();
         let said = || std::fs::read_to_string(folder.path().join("log")).unwrap_or_default();
-        let command = r#"exec sh -c 'trap "echo told >> log; sleep 1 && echo cleaned up >> log; exit" TERM; echo ready > log; sleep 30 & wait'"#;
+        let command = r#"exec sh -c 'sleep 30 & trap "echo told >> log; sleep 1 && echo cleaned up >> log; exit" TERM; echo ready > log; wait'"#;
         manager.start(StartSpec { id: "s".into(), command: command.into(), cwd: folder.path().to_string_lossy().into(), ..Default::default() }).unwrap();
         wait_until("start", || said() == "ready\n");
         // Stop, then Quit, and a signal while that goes on.
