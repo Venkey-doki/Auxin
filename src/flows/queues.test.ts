@@ -55,6 +55,14 @@ describe("BullMQ", () => {
     ]);
   });
 
+  it("shows a job that fails for good as its attempts, without a step for how BullMQ notes each", () => {
+    expect(told("bullmq-otel-failed").steps).toEqual([
+      'api: sent a message to "emails-traced" (BullMQ)',
+      '  worker: picked up a message from "emails-traced" (BullMQ) FAILED: There is no such address',
+      '  worker: picked up a message from "emails-traced" (BullMQ) FAILED: There is no such address',
+    ]);
+  });
+
   it("shows no worker without that option on the worker, and not even a message without it on the queue", () => {
     expect(told("bullmq-otel-queue-only")).toEqual({
       unread: true,
@@ -84,6 +92,15 @@ describe("work that joins the request only with lines of your own", () => {
   ])("%s", (name, added, stored) => {
     expect(told(name).steps).toEqual([`api: ${added}`]);
     expect(told(`${name}-continued`).steps).toEqual([`api: ${added}`, `worker: ${stored}`]);
+  });
+
+  it("a chain of Redis lists: each worker hands on the trace it was given", () => {
+    expect(told("redis-list-chain").steps).toEqual([
+      "api: added an item to resize-jobs in redis",
+      "worker: stored done:42 in redis",
+      "worker: added an item to mail-jobs in redis",
+      "mailer: stored mailed:42 in redis",
+    ]);
   });
 
   it("a Redis list read with node-redis", () => {

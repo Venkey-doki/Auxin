@@ -7,20 +7,11 @@ const { BullMQOtel } = require("bullmq-otel");
 const Redis = require("ioredis");
 const { Kafka } = require("kafkajs");
 const { createClient } = require("redis");
+const { addWithTrace, readList } = require("./list");
 
 const { REDIS_URL, AMQP_URL, KAFKA_BROKER, SQS_URL } = process.env;
 const redis = new Redis(REDIS_URL);
 const handle = (job) => redis.set(`done:${job.id}`, "yes");
-
-async function readList() {
-  const reader = new Redis(REDIS_URL);
-  for (;;) {
-    const [, text] = await reader.brpop("jobs", 0);
-    const job = JSON.parse(text);
-    // Without the lines in "api" there is no trace in the job, and this changes nothing.
-    await context.with(propagation.extract(context.active(), job.trace), () => handle(job));
-  }
-}
 
 async function readListWithNodeRedis() {
   const reader = await createClient({ url: REDIS_URL }).connect();
@@ -46,6 +37,7 @@ async function main() {
   const connection = { url: REDIS_URL };
   const telemetry = new BullMQOtel();
   const handleJob = async (job) => {
+    if (job.name === "broken") throw new Error("There is no such address");
     if (job.name === "flaky" && !job.attemptsMade) throw new Error("The mail server is away");
     await handle(job.data);
   };
@@ -77,7 +69,12 @@ async function main() {
     await joined;
   }
 
-  void readList();
+  void readList("jobs", handle);
+  // Hands its job on to "mailer".
+  void readList("resize-jobs", async (job) => {
+    await handle(job);
+    await addWithTrace(redis, "mail-jobs", job);
+  });
   void readListWithNodeRedis();
   const handleMessage = (message) => handle(JSON.parse(message.Body));
   void readSqs("emails", handleMessage);

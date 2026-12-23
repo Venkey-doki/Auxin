@@ -8,6 +8,7 @@ const { BullMQOtel } = require("bullmq-otel");
 const Redis = require("ioredis");
 const { Kafka } = require("kafkajs");
 const { createClient } = require("redis");
+const { addWithTrace } = require("./list");
 
 const { REDIS_URL, AMQP_URL, KAFKA_BROKER, SQS_URL } = process.env;
 const job = { id: 42, to: "ann@example.com" };
@@ -32,10 +33,12 @@ async function main() {
       propagation.inject(context.active(), trace);
       await redis.lpush("jobs", JSON.stringify({ ...job, trace }));
     },
+    "redis-list-chain": () => addWithTrace(redis, "resize-jobs", job),
     "redis-list-node-redis": () => nodeRedis.lPush("node-redis-jobs", JSON.stringify(job)),
     bullmq: () => emails.add("welcome", job),
     "bullmq-otel": () => traced.add("welcome", job),
     "bullmq-otel-retried": () => traced.add("flaky", job, { attempts: 2, backoff: 300 }),
+    "bullmq-otel-failed": () => traced.add("broken", job, { attempts: 2 }),
     "bullmq-otel-queue-only": () => halfTraced.add("welcome", job),
     rabbitmq: () => channel.sendToQueue("emails", Buffer.from(JSON.stringify(job))),
     kafka: () => producer.send({ topic: "emails", messages: [{ value: JSON.stringify(job) }] }),

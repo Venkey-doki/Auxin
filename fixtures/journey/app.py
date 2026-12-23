@@ -12,7 +12,8 @@ from flask import Flask
 from opentelemetry import context, propagate
 from redis import Redis
 
-redis = Redis.from_url(os.environ["REDIS_URL"])
+# By itself the library gives up on a list that stays empty for 5 seconds.
+redis = Redis.from_url(os.environ["REDIS_URL"], socket_timeout=None)
 celery = Celery("jobs", broker=os.environ["CELERY_BROKER"])
 api = Flask(__name__)
 

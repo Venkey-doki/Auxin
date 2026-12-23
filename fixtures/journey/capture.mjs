@@ -202,6 +202,7 @@ async function main() {
   const [nodePort, pyPort, pyRabbitPort, pyBotocorePort] = await Promise.all([freePort(), freePort(), freePort(), freePort()]);
   await Promise.all([
     node("worker"),
+    node("mailer"),
     node("api", { PORT: `${nodePort}` }),
     python("worker", ["python", "-c", "import app; app.read_list()"], /^ready/),
     python("worker", ["python", "-c", "import app; app.read_sqs()"], /^ready/),
@@ -212,8 +213,18 @@ async function main() {
     flask(pyBotocorePort, botocoreOnly),
   ]);
 
-  const nodeCases = ["redis-list", "redis-list-continued", "redis-list-node-redis", "rabbitmq", "kafka", "kafka-batch", "sqs", "sqs-continued"];
-  const bullmqCases = ["bullmq", "bullmq-otel", "bullmq-otel-queue-only", "bullmq-otel-retried"];
+  const nodeCases = [
+    "redis-list",
+    "redis-list-continued",
+    "redis-list-chain",
+    "redis-list-node-redis",
+    "rabbitmq",
+    "kafka",
+    "kafka-batch",
+    "sqs",
+    "sqs-continued",
+  ];
+  const bullmqCases = ["bullmq", "bullmq-otel", "bullmq-otel-queue-only", "bullmq-otel-retried", "bullmq-otel-failed"];
   const cases = [
     ...[...nodeCases, ...bullmqCases].map((path) => [path, nodePort, path]),
     ...["redis-list", "redis-list-continued", "sqs"].map((path) => [`python-${path}`, pyPort, path]),

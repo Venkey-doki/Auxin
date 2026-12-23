@@ -1,0 +1,246 @@
+[
+  {
+    "traceId": "ca0703aeb3a7ab434249fe662f5a7cbf",
+    "spanId": "c8cd90cde1042fc5",
+    "parentSpanId": "d83a01e1d1018e26",
+    "name": "POST",
+    "kind": "server",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-http",
+    "startMs": 1798050029474.0,
+    "durationMs": 1.826292,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["http.request.method", "POST"],
+      ["url.scheme", "http"],
+      ["server.address", "127.0.0.1"],
+      ["network.peer.address", "127.0.0.1"],
+      ["network.peer.port", "63390"],
+      ["network.protocol.version", "1.1"],
+      ["user_agent.original", "node"],
+      ["url.path", "/bullmq-otel-failed"],
+      ["client.address", "127.0.0.1"],
+      ["server.port", "63316"],
+      ["http.response.status_code", "200"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "ca0703aeb3a7ab434249fe662f5a7cbf",
+    "spanId": "9e8c8663d5108cdd",
+    "parentSpanId": "69c96dbc04a5eed4",
+    "name": "evalsha",
+    "kind": "client",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798050029474.0,
+    "durationMs": 1.53675,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "evalsha"],
+      [
+        "db.query.text",
+        "evalsha 5ab432e88830d573e2fa33392ffbd4ad25a9b100 9 bull:emails-traced:wait bull:emails-traced:paused bull:emails-traced:meta bull:emails-traced:id bull:emails-traced:completed bull:emails-traced:delayed bull:emails-traced:active bull:emails-traced:events bull:emails-traced:marker ��bull:emails-traced:��broken�Bz*B!� \u0000������ {\"id\":42,\"to\":\"ann@example.com\"} �\u0000\u0002�attempts\u0002�tm�I{\"traceparent\":\"00-ca0703aeb3a7ab434249fe662f5a7cbf-69c96dbc04a5eed4-01\"}"
+      ],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "63285"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "ca0703aeb3a7ab434249fe662f5a7cbf",
+    "spanId": "69c96dbc04a5eed4",
+    "parentSpanId": "c8cd90cde1042fc5",
+    "name": "add emails-traced.broken",
+    "kind": "producer",
+    "service": "api",
+    "scope": "bullmq",
+    "startMs": 1798050029474.0,
+    "durationMs": 1.658084,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["bullmq.queue.name", "emails-traced"],
+      ["bullmq.queue.operation", "add"],
+      ["bullmq.job.name", "broken"],
+      ["bullmq.job.id", "3"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "ca0703aeb3a7ab434249fe662f5a7cbf",
+    "spanId": "25acb47c255200e3",
+    "parentSpanId": "a47d2be3f6841b8d",
+    "name": "evalsha",
+    "kind": "client",
+    "service": "worker",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798050029488.0,
+    "durationMs": 2.104583,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "evalsha"],
+      [
+        "db.query.text",
+        "evalsha 812d06de3eaf0fb70e333b3d0142eed8bf630a2d 11 bull:emails-traced:active bull:emails-traced:wait bull:emails-traced:paused bull:emails-traced:3 bull:emails-traced:meta bull:emails-traced:events bull:emails-traced:delayed bull:emails-traced:prioritized bull:emails-traced:pc bull:emails-traced:marker bull:emails-traced:stalled bull:emails-traced: 1798050029488 LPUSH 3 3c5d9e90-2df2-485b-af18-35dd2c368d58:1 ��failedReason�There is no such address�stacktrace�\u0006\u001b[\"Error: There is no such address\\n    at Worker.handleJob [as processFn] (/app/worker.js:40:38)\\n    at Worker.callProcessJob (/app/node_modules/bullmq/dist/cjs/classes/worker.js:199:21)\\n    at /app/node_modules/bullmq/dist/cjs/classes/worker.js:595:43\\n    at /app/node_modules/bullmq/dist/cjs/utils/index.js:326:68\\n    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:63:14)\\n    at AsyncLocalStorageContextManager.with (/app/node_modules/@opentelemetry/context-async-hooks/dist/AsyncLocalStorageContextManager.cjs:45:34)\\n    at ContextAPI.with (/app/node_modules/@opentelemetry/api/dist/api/context.cjs:46:40)\\n    at BullMQOTelContextManager.with (/app/node_modules/bullmq-otel/dist/cjs/bullMQOtel.js:20:36)\\n    at trace (/app/node_modules/bullmq/dist/cjs/utils/index.js:326:45)\\n    at Worker.trace (/app/node_modules/bullmq/dist/cjs/classes/queue-base.js:145:34)\"]�tm�I{\"traceparent\":\"00-ca0703aeb3a7ab434249fe662f5a7cbf-a47d2be3f6841b8d-01\"}"
+      ],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "63285"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "ca0703aeb3a7ab434249fe662f5a7cbf",
+    "spanId": "a47d2be3f6841b8d",
+    "parentSpanId": "c9af6a2472b11015",
+    "name": "retry emails-traced",
+    "kind": "internal",
+    "service": "worker",
+    "scope": "bullmq",
+    "startMs": 1798050029488.0,
+    "durationMs": 2.321583,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["bullmq.queue.name", "emails-traced"],
+      ["bullmq.queue.operation", "retry"],
+      ["bullmq.job.name", "broken"],
+      ["bullmq.job.id", "3"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "ca0703aeb3a7ab434249fe662f5a7cbf",
+    "spanId": "c9af6a2472b11015",
+    "parentSpanId": "69c96dbc04a5eed4",
+    "name": "process emails-traced",
+    "kind": "consumer",
+    "service": "worker",
+    "scope": "bullmq",
+    "startMs": 1798050029488.0,
+    "durationMs": 2.452292,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["bullmq.queue.name", "emails-traced"],
+      ["bullmq.queue.operation", "process"],
+      ["bullmq.worker.id", "3c5d9e90-2df2-485b-af18-35dd2c368d58"],
+      ["bullmq.job.id", "3"],
+      ["bullmq.job.name", "broken"],
+      ["bullmq.job.attempts.made", "1"],
+      ["bullmq.job.attempt_finished_timestamp", "1798050029490"],
+      ["bullmq.job.processed.timestamp", "1798050029486"]
+    ],
+    "links": [],
+    "events": [
+      {
+        "name": "exception",
+        "timeMs": 1798050029490.4045,
+        "attributes": [
+          ["exception.type", "Error"],
+          ["exception.message", "There is no such address"],
+          [
+            "exception.stacktrace",
+            "Error: There is no such address\n    at Worker.handleJob [as processFn] (/app/worker.js:40:38)\n    at Worker.callProcessJob (/app/node_modules/bullmq/dist/cjs/classes/worker.js:199:21)\n    at /app/node_modules/bullmq/dist/cjs/classes/worker.js:595:43\n    at /app/node_modules/bullmq/dist/cjs/utils/index.js:326:68\n    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:63:14)\n    at AsyncLocalStorageContextManager.with (/app/node_modules/@opentelemetry/context-async-hooks/dist/AsyncLocalStorageContextManager.cjs:45:34)\n    at ContextAPI.with (/app/node_modules/@opentelemetry/api/dist/api/context.cjs:46:40)\n    at BullMQOTelContextManager.with (/app/node_modules/bullmq-otel/dist/cjs/bullMQOtel.js:20:36)\n    at trace (/app/node_modules/bullmq/dist/cjs/utils/index.js:326:45)\n    at Worker.trace (/app/node_modules/bullmq/dist/cjs/classes/queue-base.js:145:34)"
+          ]
+        ]
+      },
+      { "name": "job failed", "timeMs": 1798050029490.4246, "attributes": [["bullmq.job.failed.reason", "There is no such address"]] }
+    ]
+  },
+  {
+    "traceId": "ca0703aeb3a7ab434249fe662f5a7cbf",
+    "spanId": "8e429963e1b6b51b",
+    "parentSpanId": "67e36e2c8fe5e008",
+    "name": "fail emails-traced",
+    "kind": "internal",
+    "service": "worker",
+    "scope": "bullmq",
+    "startMs": 1798050029492.0,
+    "durationMs": 1.661792,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["bullmq.queue.name", "emails-traced"],
+      ["bullmq.queue.operation", "fail"],
+      ["bullmq.job.name", "broken"],
+      ["bullmq.job.id", "3"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "ca0703aeb3a7ab434249fe662f5a7cbf",
+    "spanId": "67e36e2c8fe5e008",
+    "parentSpanId": "69c96dbc04a5eed4",
+    "name": "process emails-traced",
+    "kind": "consumer",
+    "service": "worker",
+    "scope": "bullmq",
+    "startMs": 1798050029492.0,
+    "durationMs": 1.7995,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["bullmq.queue.name", "emails-traced"],
+      ["bullmq.queue.operation", "process"],
+      ["bullmq.worker.id", "3c5d9e90-2df2-485b-af18-35dd2c368d58"],
+      ["bullmq.job.id", "3"],
+      ["bullmq.job.name", "broken"],
+      ["bullmq.job.attempts.made", "2"],
+      ["bullmq.job.attempt_finished_timestamp", "1798050029493"],
+      ["bullmq.job.processed.timestamp", "1798050029490"]
+    ],
+    "links": [],
+    "events": [
+      {
+        "name": "exception",
+        "timeMs": 1798050029493.759,
+        "attributes": [
+          ["exception.type", "Error"],
+          ["exception.message", "There is no such address"],
+          [
+            "exception.stacktrace",
+            "Error: There is no such address\n    at Worker.handleJob [as processFn] (/app/worker.js:40:38)\n    at Worker.callProcessJob (/app/node_modules/bullmq/dist/cjs/classes/worker.js:199:21)\n    at /app/node_modules/bullmq/dist/cjs/classes/worker.js:595:43\n    at /app/node_modules/bullmq/dist/cjs/utils/index.js:326:68\n    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:63:14)\n    at AsyncLocalStorageContextManager.with (/app/node_modules/@opentelemetry/context-async-hooks/dist/AsyncLocalStorageContextManager.cjs:45:34)\n    at ContextAPI.with (/app/node_modules/@opentelemetry/api/dist/api/context.cjs:46:40)\n    at BullMQOTelContextManager.with (/app/node_modules/bullmq-otel/dist/cjs/bullMQOtel.js:20:36)\n    at trace (/app/node_modules/bullmq/dist/cjs/utils/index.js:326:45)\n    at Worker.trace (/app/node_modules/bullmq/dist/cjs/classes/queue-base.js:145:34)"
+          ]
+        ]
+      },
+      { "name": "job failed", "timeMs": 1798050029493.77, "attributes": [["bullmq.job.failed.reason", "There is no such address"]] }
+    ]
+  },
+  {
+    "traceId": "ca0703aeb3a7ab434249fe662f5a7cbf",
+    "spanId": "0b93c4fdd8c0658a",
+    "parentSpanId": "8e429963e1b6b51b",
+    "name": "evalsha",
+    "kind": "client",
+    "service": "worker",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798050029493.0,
+    "durationMs": 1.324,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "evalsha"],
+      [
+        "db.query.text",
+        "evalsha 97d8c4d5e46cffb450970c4a6eceb8a4c74d4cfb 14 bull:emails-traced:wait bull:emails-traced:active bull:emails-traced:prioritized bull:emails-traced:events bull:emails-traced:stalled bull:emails-traced:limiter bull:emails-traced:delayed bull:emails-traced:paused bull:emails-traced:meta bull:emails-traced:pc bull:emails-traced:failed bull:emails-traced:3 bull:emails-traced:metrics:failed bull:emails-traced:marker 3 1798050029493 failedReason There is no such address failed 1 bull:emails-traced: �\u0000\u000b�token�&3c5d9e90-2df2-485b-af18-35dd2c368d58:2�name��keepJobs�\u0000\u0001�count��limiter��lockDuration�u0�attempts\u0002�maxMetricsSize��fpof¤cpof¤idof¤rdof� ��failedReason�There is no such address�stacktrace�\f5[\"Error: There is no such address\\n    at Worker.handleJob [as processFn] (/app/worker.js:40:38)\\n    at Worker.callProcessJob (/app/node_modules/bullmq/dist/cjs/classes/worker.js:199:21)\\n    at /app/node_modules/bullmq/dist/cjs/classes/worker.js:595:43\\n    at /app/node_modules/bullmq/dist/cjs/utils/index.js:326:68\\n    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:63:14)\\n    at AsyncLocalStorageContextManager.with (/app/node_modules/@opentelemetry/context-async-hooks/dist/AsyncLocalStorageContextManager.cjs:45:34)\\n    at ContextAPI.with (/app/node_modules/@opentelemetry/api/dist/api/context.cjs:46:40)\\n    at BullMQOTelContextManager.with (/app/node_modules/bullmq-otel/dist/cjs/bullMQOtel.js:20:36)\\n    at trace (/app/node_modules/bullmq/dist/cjs/utils/index.js:326:45)\\n    at Worker.trace (/app/node_modules/bullmq/dist/cjs/classes/queue-base.js:145:34)\",\"Error: There is no such address\\n    at Worker.handleJob [as processFn] (/app/worker.js:40:38)\\n    at Worker.callProcessJob (/app/node_modules/bullmq/dist/cjs/classes/worker.js:199:21)\\n    at /app/node_modules/bullmq/dist/cjs/classes/worker.js:595:43\\n    at /app/node_modules/bullmq/dist/cjs/utils/index.js:326:68\\n    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:63:14)\\n    at AsyncLocalStorageContextManager.with (/app/node_modules/@opentelemetry/context-async-hooks/dist/AsyncLocalStorageContextManager.cjs:45:34)\\n    at ContextAPI.with (/app/node_modules/@opentelemetry/api/dist/api/context.cjs:46:40)\\n    at BullMQOTelContextManager.with (/app/node_modules/bullmq-otel/dist/cjs/bullMQOtel.js:20:36)\\n    at trace (/app/node_modules/bullmq/dist/cjs/utils/index.js:326:45)\\n    at Worker.trace (/app/node_modules/bullmq/dist/cjs/classes/queue-base.js:145:34)\"]�tm�I{\"traceparent\":\"00-ca0703aeb3a7ab434249fe662f5a7cbf-8e429963e1b6b51b-01\"}"
+      ],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "63285"]
+    ],
+    "links": [],
+    "events": []
+  }
+]
