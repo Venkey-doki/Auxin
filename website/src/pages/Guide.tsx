@@ -171,8 +171,9 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
             <B>Agents and models.</B> Model calls show their tokens, and their cost if the SDK reports it. Prompts and answers stay hidden until you open them.
           </li>
           <li>
-            <B>Langfuse.</B> A service that uses its SDK can send its traces to Auxin instead of a Langfuse server, or to both. Each has a switch in the
-            service's settings.
+            <B>Langfuse.</B> A service that uses its SDK has a switch for it in its settings. Without Langfuse keys, that is{" "}
+            <B>Receive Langfuse traces in Auxin</B>, and you need no Langfuse server. With keys, it is <B>Also show this service's Langfuse traces in Auxin</B>,
+            and they still go to your Langfuse. Both need the Python SDK 3 or later, or <C>@langfuse/otel</C> for JavaScript.
           </li>
           <li>
             <B>Traces</B> in the sidebar lists the latest 100 traces, also those no flow started, and says for each service whether its traces arrive.

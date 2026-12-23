@@ -11,6 +11,9 @@ import type { OtelStatus } from "../lib/api";
 import type { DetectedService } from "../lib/types";
 import { activeWorkspace, useStore } from "../state/store";
 import { ServiceView } from "./ServiceView";
+import readme from "../../README.md?raw";
+import { AREAS } from "../../website/src/lib/features";
+import guide from "../../website/src/pages/Guide.tsx?raw";
 
 let root: Root;
 let host: HTMLElement;
@@ -99,5 +102,22 @@ describe("Langfuse setting", () => {
   it("isn't shown for a service without the SDK", () => {
     mount({});
     expect(section()).toBeUndefined();
+  });
+
+  // A service gets one of two switches, so its reader has to be told which one to look for.
+  it.each([
+    ["without", {}],
+    ["with", { langfuseKeys: true }],
+  ])("goes by the same name on the website, and needs the same SDK there, for a service %s keys", (_, keys) => {
+    mount({ langfuse: true, ...keys });
+    const label = toggle()!.getAttribute("aria-label")!;
+    const needs = /Needs (the Python SDK .+)\./.exec(section()!.textContent)![1];
+    const plain = (text: string) => text.replace(/<\/?[BCK]>|`|\{" "\}/g, "").replace(/\s+/g, " ");
+
+    expect(plain(guide)).toContain(label);
+    expect(plain(guide)).toContain(needs);
+    expect(plain(readme)).toContain(needs);
+    const feature = AREAS.flatMap((a) => a.groups.flatMap((g) => g.items)).find((f) => f.token === label);
+    expect(feature?.body).toContain(needs);
   });
 });

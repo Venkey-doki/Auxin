@@ -15,7 +15,7 @@ A desktop app for running a stack of local microservices from one window, instea
   - an n8n-style map of the flow's services, with links from the project map (docker-compose, .env, Kubernetes and config files, code when allowed, traces and live connections);
   - a project Map of every service and the databases, caches, queues and outside APIs they use (docs/map.md);
   - run history with each request's journey, comparisons against the previous run, trends and replay (`.auxin/runs/`, git-ignored).
-- **Traces**: a built-in OpenTelemetry receiver on `127.0.0.1:4318`. Services with an OpenTelemetry SDK are pointed at it when Auxin starts them. The Traces screen lists the latest traces, also those no flow started, and says which services send them. A service that uses the Langfuse SDK can send its traces to Auxin instead of a Langfuse server, or to both (off by default).
+- **Traces**: a built-in OpenTelemetry receiver on `127.0.0.1:4318`. Services with an OpenTelemetry SDK are pointed at it when Auxin starts them. The Traces screen lists the latest traces, also those no flow started, and says which services send them. A service that uses the Langfuse SDK has a switch for its traces, off by default: without Langfuse keys they go to Auxin, with no Langfuse server needed; with keys they still go to its Langfuse, and Auxin shows them too. This needs the Python SDK 3 or later, or `@langfuse/otel` for JavaScript.
 - **Logs**: follow-tail with a "N new" jump pill, a filter, an errors-only toggle, timestamps, wrap, ANSI colours, and stdin input for the selected service.
 - **No orphans**: every service runs in its own process group. Stop kills the whole tree (SIGTERM, then SIGKILL after 5 s), and quitting Auxin stops everything.
 

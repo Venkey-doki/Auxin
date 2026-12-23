@@ -336,7 +336,7 @@ export const AREAS: FeatureArea[] = [
           },
           {
             name: "Langfuse you already use",
-            body: "Off until you turn it on for a service. Its requests to Langfuse then pass through Auxin unchanged, and Auxin shows the traces too.",
+            body: "Off until you turn it on for a service. Its requests to Langfuse then pass through Auxin unchanged, and Auxin shows the traces too. Needs the Python SDK 3 or later, or @langfuse/otel for JavaScript.",
             token: "Also show this service's Langfuse traces in Auxin",
           },
         ],
