@@ -434,6 +434,77 @@ describe("recent traces", () => {
     });
   });
 
+  describe("where an opened trace's trail ends", () => {
+    const notes = () => [...host.querySelectorAll('[role="note"]')].map((n) => n.textContent ?? "");
+    const http = (id: string, p: Partial<Span> = {}) => span({ spanId: id, attributes: [["http.request.method", "POST"]], ...p });
+    const push = span({
+      spanId: "LPUSH",
+      parentSpanId: "request",
+      kind: "client",
+      startMs: NOW + 1,
+      durationMs: 1,
+      attributes: [
+        ["db.system.name", "redis"],
+        ["db.query.text", "LPUSH jobs [1 other arguments]"],
+      ],
+    });
+    const open = async (...spans: Span[]) => {
+      kept([summary({ spans: spans.length })]);
+      spansFrom({ [A]: spans });
+      await mount(<TracesScreen />);
+      await click("POST /orders");
+    };
+
+    it("is explained once it's over: 6 s after the last span can have come", async () => {
+      await open(http("request"), push);
+      expect(text()).toContain("added an item to jobs in redis");
+      await pass(10_000);
+      expect(notes()).toEqual([]);
+      expect(text()).not.toContain("Finished");
+      await pass(1500);
+      expect(notes()).toEqual([expect.stringContaining("A Redis list carries no trace.")]);
+      expect(text()).toContain("Finished in 10ms");
+    });
+
+    it("is explained at once for an older one, until something new comes", async () => {
+      vi.setSystemTime(NOW + 60_000);
+      await open(http("request"), push);
+      await pass(0);
+      expect(notes()).toHaveLength(1);
+      // The worker was busy for a minute, and has the lines.
+      kept([summary({ spans: 3 })]);
+      const work = { spanId: "resize", parentSpanId: "request", kind: "internal" as const, service: "worker" };
+      spansFrom({ [A]: [span({ ...work, startMs: NOW + 50, durationMs: 62_000 })] });
+      await pass(3000);
+      expect(text()).toContain("resize");
+      expect(notes()).toEqual([]);
+      expect(text()).not.toContain("Finished");
+      await pass(12_000);
+      expect(notes()).toEqual([]);
+      expect(text()).toContain("Finished in 62.05s");
+    });
+
+    it("isn't while a request is still going, which sends its own span last", async () => {
+      await open(push);
+      await pass(60_000);
+      expect(notes()).toEqual([]);
+      expect(text()).not.toContain("Finished");
+    });
+
+    it("isn't while something is still running", async () => {
+      await open(http("request"), push, span({ spanId: "job", service: "worker", durationMs: 0, inProgress: true }));
+      await pass(60_000);
+      expect(notes()).toEqual([]);
+      expect(text()).toContain("Still running");
+    });
+
+    it("also is for a request from a program that sends no traces, such as a browser", async () => {
+      await open(http("request", { parentSpanId: "fetch" }), push);
+      await pass(12_000);
+      expect(notes()).toHaveLength(1);
+    });
+  });
+
   it("shows the trace clicked last, whichever answer comes first", async () => {
     api.otelRecent.mockResolvedValue([summary({}), summary({ traceId: B, rootName: "nightly report" })]);
     let answerA = (_: Span[]) => {};

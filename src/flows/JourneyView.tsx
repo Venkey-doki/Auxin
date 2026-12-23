@@ -25,7 +25,7 @@ export interface JourneyViewProps {
   /** What was asked for: "POST /orders". */
   title: ReactNode;
   steps: JourneyStep[];
-  /** Whether more steps may come; none when nobody listens for them. */
+  /** Whether more steps may come; none when that isn't known. */
   state?: JourneyState;
   /** The request hasn't been answered yet. */
   inFlight?: boolean;
