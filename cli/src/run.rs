@@ -2,6 +2,7 @@
 
 use crate::client::request;
 use crate::error::Error;
+use crate::no_proxy;
 use crate::output::{Out, YELLOW, plain_lines};
 use serde_json::{Value, json};
 use std::ffi::{OsStr, OsString};
@@ -102,7 +103,8 @@ fn additions(variables: &Value, set: impl Fn(&str) -> bool) -> Vec<(&str, &str)>
 fn start(command: &[OsString], variables: Vec<(&str, &str)>) -> Result<Child, Error> {
     let name = &command[0];
     let signals = signals::Held::new().map_err(|e| Error::Broken(format!("Can't run a command: {e}")))?;
-    let child = Command::new(program(name)).args(&command[1..]).envs(variables).spawn().map_err(|e| {
+    let direct = no_proxy::direct(variables.iter().copied(), |name| env::var(name).ok());
+    let child = Command::new(program(name)).args(&command[1..]).envs(variables).envs(direct).spawn().map_err(|e| {
         let name = name.to_string_lossy();
         Error::Broken(match e.kind() {
             io::ErrorKind::NotFound => format!("There is no command \"{name}\"."),

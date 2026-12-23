@@ -500,7 +500,8 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
     parts.map(|word| word.trim_start_matches('@')).filter(|word| !word.is_empty())
 }
 
-fn file_var(file: &Path, key: &str) -> Option<String> {
+/// The non-empty value that this env file sets `key` to.
+pub fn file_var(file: &Path, key: &str) -> Option<String> {
     let text = read(file)?;
     // Loaders keep the last of two.
     let value = text.lines().rev().find_map(|l| env_value(l, key))?;

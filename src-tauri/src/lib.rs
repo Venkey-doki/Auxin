@@ -8,6 +8,7 @@ mod http;
 mod install_cli;
 mod langfuse_proxy;
 mod netpolicy;
+mod no_proxy;
 mod otel;
 mod process;
 mod scan;

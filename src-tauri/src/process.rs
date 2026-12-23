@@ -3,8 +3,9 @@
 //! the app.
 
 use crate::langfuse_proxy::Proxies;
+use crate::no_proxy;
 use crate::otel::OtelState;
-use crate::scan::env_file_with;
+use crate::scan::{env_file_with, file_var};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -103,7 +104,7 @@ impl<R: Runtime> Manager<R> {
         // Spans that go to Langfuse through Auxin arrive as well.
         let proxies = self.app.try_state::<Proxies>().map(|p| p.ports()).unwrap_or_default();
         let ports: Vec<String> = [port].into_iter().chain(proxies).map(|p| p.to_string()).collect();
-        let own = |name: &str| spec.env.iter().rev().chain(shell_env()).find(|(k, _)| k.trim() == name).map(|(_, v)| v.as_str());
+        let own = |name: &str| own_var(spec, name);
         let mut env = vec![("AUXIN_LIVE_PORTS", ports.join(","))];
         for (name, language, value) in [
             ("NODE_OPTIONS", "Node", node_options(own("NODE_OPTIONS").unwrap_or_default(), &node)),
@@ -153,6 +154,10 @@ impl<R: Runtime> Manager<R> {
                 cmd.env(k.trim(), v);
             }
         }
+        // Loaders of .env files leave a variable alone that is set already, so what the file has goes into it too.
+        let from_file = |name: &str| file_var(&env_file_with(Path::new(&spec.cwd), &spec.command, name)?, name);
+        let own = |name: &str| own_var(&spec, name).map(String::from).or_else(|| from_file(name));
+        cmd.envs(no_proxy::direct(spec.env.iter().map(|(k, v)| (k.trim(), v.as_str())), own));
         match self.live_env(&spec) {
             Ok(env) => _ = cmd.envs(env),
             Err(e) => self.note(&spec.id, format!("Its steps won't show while they run this time: {e}")),
@@ -278,6 +283,11 @@ impl<R: Runtime> Manager<R> {
 }
 
 use tauri::Manager as _;
+
+/// What the service would get for this variable: its own, or else the shell's.
+fn own_var<'a>(spec: &'a StartSpec, name: &str) -> Option<&'a str> {
+    spec.env.iter().rev().chain(shell_env()).find(|(k, _)| k.trim() == name).map(|(_, v)| v.as_str())
+}
 
 /// Writes a start helper unless it is there already. In one step, as other programs may be loading it.
 fn write_helper(file: &Path, text: &str) -> std::io::Result<()> {
@@ -688,6 +698,28 @@ mod tests {
         // With a value of its own in Auxin, the file's never counted.
         assert_eq!(start("node", &[("NODE_OPTIONS", "")]), [true, shell[1]]);
         assert_eq!(start("python", &[("PYTHONPATH", "lib")]), [shell[0], true]);
+    }
+
+    #[test]
+    fn a_service_behind_a_proxy_reaches_auxin_directly() {
+        let (dir, manager, _otel, port, lines) = with_receiver();
+        std::fs::write(dir.path().join(".env"), "NO_PROXY=file.corp\n").unwrap();
+        let start = |id: &str, own: &[(&str, &str)]| {
+            let endpoint = ("OTEL_EXPORTER_OTLP_ENDPOINT", format!("http://127.0.0.1:{port}"));
+            let env = own.iter().map(|(k, v)| (k.to_string(), v.to_string())).chain([(endpoint.0.into(), endpoint.1)]).collect();
+            let command = format!("echo \"{id}: $NO_PROXY|$no_proxy\"");
+            manager.start(StartSpec { id: id.into(), command, cwd: dir.path().to_string_lossy().into(), env, ..Default::default() }).unwrap();
+            let find = || lines.lock().unwrap().iter().find_map(|(text, _)| text.strip_prefix(&format!("{id}: ")).map(String::from));
+            wait_until(id, || find().is_some());
+            find().unwrap()
+        };
+        let proxy = ("HTTP_PROXY ", "http://127.0.0.1:9");
+        // The last of two is the one the service would have got.
+        assert_eq!(start("own", &[proxy, ("NO_PROXY", "old"), (" NO_PROXY", "a"), ("no_proxy", "b")]), "a,127.0.0.1|b,127.0.0.1");
+        // Where one is set already, the loader of the file leaves it alone.
+        let shell = shell_env().iter().find(|(k, _)| k == "NO_PROXY").map_or("file.corp", |(_, v)| v);
+        let said = start("file", &[proxy]);
+        assert!(said.starts_with(shell) && said.split('|').all(|hosts| hosts.ends_with("127.0.0.1")), "{said}");
     }
 
     fn named_pipe(path: &Path) {

@@ -658,6 +658,23 @@ mod with_the_app {
     }
 
     #[test]
+    fn run_behind_a_proxy_reaches_the_app_directly() {
+        let app = watching(json!([["OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318"]]));
+        let hosts = |own: &[(&str, &str)]| {
+            let mut command = app.sh("echo \"$NO_PROXY|$no_proxy\"");
+            for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "OTEL_EXPORTER_OTLP_ENDPOINT"] {
+                command.env_remove(name);
+            }
+            stdout(&command.envs(own.iter().copied()).output().unwrap())
+        };
+        let proxy = ("HTTP_PROXY", "http://127.0.0.1:9");
+        assert_eq!(hosts(&[proxy, ("NO_PROXY", "db.corp")]), "db.corp,127.0.0.1|db.corp,127.0.0.1\n");
+        assert_eq!(hosts(&[]), "|\n");
+        // Its traces go elsewhere.
+        assert_eq!(hosts(&[proxy, ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:9999")]), "|\n");
+    }
+
+    #[test]
     fn run_works_with_the_app_closed_and_says_so_once() {
         let dir = Dir::new();
         let output = auxin(&dir.0.join("none"), &["run", "--", "sh", "-c", "echo out; echo err >&2; exit 3"]).output().unwrap();
