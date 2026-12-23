@@ -171,12 +171,13 @@ describe("asking a queue", () => {
 
   it("that had nothing isn't told as a message", () => {
     expect(only(count("0"))).toMatchObject({ kind: "called", text: 'asked "emails" (SQS) for messages, got none' });
+    expect(only({ ...count("0"), links: [{ traceId: T2, spanId: "earlier" }] }).kind).toBe("called");
     expect(only(count("2"))).toMatchObject({ kind: "picked-up", text: 'picked up a message from "emails" (SQS)' });
   });
 
   // Python's boto3 has a span for each poll, with the request inside. Only the request knows of a message, by its id.
   it.each([
-    [{}, 'asked "emails" (SQS) for messages'],
+    [{}, 'read from "emails" (SQS)'],
     [{ "messaging.message.id": "m-1" }, 'picked up a message from "emails" (SQS)'],
   ])("whose answer is known only by a message's id: %o", (id, text) => {
     const sqs = { "messaging.system": "aws.sqs", "messaging.destination": "emails" };
@@ -203,23 +204,57 @@ describe("asking a queue", () => {
     expect(only({ ...asked, links: [{ traceId: T2, spanId: "send" }] }).kind).toBe("picked-up");
   });
 
-  // Python's libraries, for messages without an id from a sender without traces. They call it "receive" only once a message is there.
+  // Libraries have the same kind of span for a message that was handled in it, for an empty queue, and for either.
   it.each([
-    ["pika and aio-pika", "emails receive", { "messaging.system": "rabbitmq" }, "RabbitMQ"],
-    ["confluent-kafka's consume()", "recv", { "messaging.system": "kafka" }, "Kafka"],
-  ])("isn't what a worker does that is handed a message: %s", (_, name, system, tech) => {
-    const receive = { "messaging.destination": "emails", "messaging.operation": "receive" };
-    const p: Part = { name, kind: "consumer", service: "billing-worker", attributes: { ...system, ...receive } };
-    const message = { kind: "picked-up", text: `picked up a message from "emails" (${tech})` };
-    expect(only(p)).toMatchObject({ ...message, state: "ok" });
-    // Its handler failed, not the queue.
-    expect(only({ ...p, status: "error", statusMessage: "no such address" })).toMatchObject({ ...message, state: "error", error: "no such address" });
-    // Unless it says that there was none.
-    expect(only({ ...p, attributes: { ...p.attributes, "messaging.batch.message_count": "0" } }).text).toBe(`asked "emails" (${tech}) for messages, got none`);
+    [
+      "a message handled with pika or aio-pika",
+      "emails receive",
+      { "messaging.system": "rabbitmq", "messaging.destination": "emails", "messaging.operation": "receive" },
+      '"emails" (RabbitMQ)',
+    ],
+    [
+      "messages from confluent-kafka's consume()",
+      "recv",
+      { "messaging.system": "kafka", "messaging.destination": "emails", "messaging.operation": "receive" },
+      '"emails" (Kafka)',
+    ],
+    [
+      "an empty queue, asked with .NET's RabbitMQ.Client 7.1 or 7.2",
+      "fetch (empty)",
+      {
+        "messaging.system": "rabbitmq",
+        "messaging.destination.name": "amq.default",
+        "messaging.operation.type": "receive",
+        "messaging.operation.name": "fetch (empty)",
+      },
+      '"amq.default" (RabbitMQ)',
+    ],
+    ["any poll of kafkajs without a count", "poll orders", kafka("poll").attributes, '"orders" (Kafka)'],
+  ])("by a span that doesn't say what came of it is told as just that: %s", (_, name, attributes, queue) => {
+    const p: Part = { name, kind: "consumer", service: "billing-worker", attributes };
+    expect(only(p)).toMatchObject({ kind: "called", text: `read from ${queue}`, state: "ok" });
+    expect(only({ ...p, kind: "client" })).toMatchObject({ kind: "called", text: `read from ${queue}` });
+    // Whether it was the queue or the work on a message that failed is for the reason to say.
+    const failed = only({ ...p, status: "error", statusMessage: "no such address" });
+    expect(failed).toMatchObject({ text: `read from ${queue}`, state: "error", error: "no such address" });
   });
 
-  it("by a call that doesn't say what it got isn't told as a message", () => {
-    expect(only(kafka("poll"))).toMatchObject({ kind: "called", text: 'asked "orders" (Kafka) for messages' });
+  it("that brought another service's trace along is a message, however it was sent", () => {
+    const steps = buildJourney(
+      [
+        span({ ...httpServer("/signup"), spanId: "signup" }),
+        span({
+          name: "emails receive",
+          kind: "consumer",
+          service: "billing-worker",
+          parentSpanId: "signup",
+          startMs: 5,
+          attributes: { "messaging.system": "rabbitmq", "messaging.destination": "emails", "messaging.operation": "receive" },
+        }),
+      ],
+      [T1],
+    );
+    expect(steps[1]).toMatchObject({ kind: "picked-up", text: 'picked up a message from "emails" (RabbitMQ)' });
   });
 });
 

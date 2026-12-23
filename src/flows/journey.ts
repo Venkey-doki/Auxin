@@ -562,7 +562,7 @@ function toStep(n: Node, parent: JourneyStep | null, spans: Span[]): JourneyStep
   // A worker polls long before there's a message; that time isn't this request's.
   const polls = /^(receive|poll)/i.test(n.read("messaging.operation.type", "messaging.operation", "rpc.method") ?? "");
   if (polls && parent?.kind === "sent" && parent.endMs !== null) startMs = Math.max(startMs, Math.min(parent.endMs, endMs));
-  const { kind, text } = polls && n.kind === "picked-up" && parent?.kind !== "sent" ? asked(n, spans) : n;
+  const { kind, text } = polls && n.kind === "picked-up" ? readFrom(n, parent, spans) : n;
   return {
     id: keyOf(n.span.traceId, n.span.spanId),
     parentId: parent?.id ?? null,
@@ -582,16 +582,17 @@ function toStep(n: Node, parent: JourneyStep | null, spans: Span[]): JourneyStep
 }
 
 /**
- * What asking a queue for messages came to. If a span has their number, that says it. Otherwise a consumer's span is
- * there because a message came. SQS is the exception: it's asked all day, and its libraries have such a span for every
- * request. That one, like a client's, has to know of a message: by its id or a link to whoever sent it.
+ * What reading from a queue came to, as far as the spans know. A count says it. Without one, an id or the trace of
+ * whoever sent it proves a message, and anything else is left open: libraries have the same span for a message that
+ * was handled, for an empty queue, or for either.
  */
-function asked(n: Node, spans: Span[]): Pick<About, "kind" | "text"> {
+function readFrom(n: Node, parent: JourneyStep | null, spans: Span[]): Pick<About, "kind" | "text"> {
   const counts = spans.map((s) => reader(s)("messaging.batch.message_count")).filter(Boolean);
-  const isHanded = n.span.kind === "consumer" && n.target?.tech !== "sqs";
-  const hasMessage = counts.length ? counts.some((c) => Number(c) > 0) : isHanded || spans.some((s) => s.links.length || reader(s)("messaging.message.id"));
+  const isFromSender = parent && (parent.kind === "sent" || parent.service !== n.span.service);
+  const hasMessage = counts.length ? counts.some((c) => Number(c) > 0) : isFromSender || spans.some((s) => s.links.length || reader(s)("messaging.message.id"));
   if (hasMessage) return n;
-  return { kind: "called", text: `asked ${n.target ? nameOf(n.target) : "a queue"} for messages${counts.length ? ", got none" : ""}` };
+  const queue = n.target ? nameOf(n.target) : "a queue";
+  return { kind: "called", text: counts.length ? `asked ${queue} for messages, got none` : `read from ${queue}` };
 }
 
 /** The time a message spent in its queue, if any. */
