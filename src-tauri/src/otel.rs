@@ -337,7 +337,7 @@ fn events(all: &[Event]) -> Vec<SpanEvent> {
 
 fn redact_attr(key: &str, value: &str) -> String {
     let key = key.to_ascii_lowercase();
-    if COUNT_KEYS.iter().any(|k| key.starts_with(k)) && serde_json::from_str(value).is_ok_and(|v| only_numbers(&v)) {
+    if COUNT_KEYS.iter().any(|k| key.starts_with(k)) && serde_json::from_str(value).is_ok_and(|v| has_no_text(&v)) {
         value.into()
     } else if SECRET_KEYS.iter().any(|w| key.contains(w)) {
         MASK.into()
@@ -346,13 +346,14 @@ fn redact_attr(key: &str, value: &str) -> String {
     }
 }
 
-/// `1240`, or an object of counts such as `{"input_tokens": 1240}`.
-fn only_numbers(v: &serde_json::Value) -> bool {
+/// True for `1240`, or an object of counts such as `{"input_tokens": 1240, "details": null}`.
+/// Only text can hold a secret.
+fn has_no_text(v: &serde_json::Value) -> bool {
     match v {
-        serde_json::Value::Number(_) => true,
-        serde_json::Value::Array(a) => a.iter().all(only_numbers),
-        serde_json::Value::Object(o) => o.values().all(only_numbers),
-        _ => false,
+        serde_json::Value::String(_) => false,
+        serde_json::Value::Array(a) => a.iter().all(has_no_text),
+        serde_json::Value::Object(o) => o.values().all(has_no_text),
+        _ => true,
     }
 }
 
@@ -771,6 +772,21 @@ mod tests {
         );
         let s = received(with_attrs(vec![kv("langfuse.observation.usage_details", r#"{"input":1,"token":"sk-live"}"#)]));
         assert_eq!(attr(&s, "langfuse.observation.usage_details"), Some(r#"{"input":1,"token":"••••••"}"#));
+    }
+
+    #[test]
+    fn token_counts_are_shown_when_details_are_missing() {
+        const KEY: &str = "langfuse.observation.usage_details";
+        // As langfuse 4.18.0 sends it for a model server that gives no details.
+        let missing =
+            r#"{"completion_tokens": 310, "prompt_tokens": 1240, "total_tokens": 1550, "completion_tokens_details": null, "prompt_tokens_details": null}"#;
+        let flag = r#"{"prompt_tokens": 1240, "is_byok": false, "prompt_tokens_details": {"cached_tokens": null}}"#;
+        for usage in [missing, flag] {
+            assert_eq!(attr(&received(with_attrs(vec![kv(KEY, usage)])), KEY), Some(usage));
+        }
+        // Text next to them can still be a secret.
+        let s = received(with_attrs(vec![kv(KEY, r#"{"details":null,"cached":false,"list":[{"api_token":"sk-live"}]}"#)]));
+        assert_eq!(attr(&s, KEY), Some(r#"{"details":null,"cached":false,"list":[{"api_token":"••••••"}]}"#));
     }
 
     #[test]
