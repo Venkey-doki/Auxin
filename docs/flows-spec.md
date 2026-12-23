@@ -15,7 +15,7 @@ It must work for any project:
 
 ### Starting a group
 
-**Start all** starts a group stage by stage: a stage starts once every service of the one before is ready. The order is the group's `stages`; without it, everything starts together. A service's `ready` rule says when it counts as ready:
+**Start all** starts a group stage by stage: a stage starts once every service of the one before is ready. The order is the group's `stages`; without it, everything starts together. You set it in the group's **Start order** panel: *In order* gives each service its own stage, and each can then move up, move down, or start at the same time as the one before; *Together* removes the order. A service's `ready` rule, set there or on the service's page, says when it counts as ready:
 
 | Rule | Ready when |
 |---|---|

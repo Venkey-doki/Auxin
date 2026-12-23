@@ -631,11 +631,15 @@ function readyRule(id: string): ReadyRule {
   return activeWorkspace()?.overrides[id]?.ready ?? { kind: "auto" };
 }
 
-/** The port that shows the service is ready, if its rule goes by one. What it announced beats what we expect. */
+/** The port that shows the service is ready, if its rule goes by one. */
 function readyPort(svc: Service): number | null {
   const rule = readyRule(svc.id);
   if (rule.kind === "port") return rule.port;
-  if (rule.kind !== "auto") return null;
+  return rule.kind === "auto" ? expectedPort(svc) : null;
+}
+
+/** The port a service is, or will most likely be, on. What it announced beats what we expect. */
+export function expectedPort(svc: Service): number | null {
   // Its command and variables override the .env file the hint usually comes from.
   const own = Number(svc.env.find(([k]) => k === "PORT")?.[1]);
   return get().runtime[svc.id]?.port ?? portFromCommand(svc.command) ?? (own || svc.portHint);

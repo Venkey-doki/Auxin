@@ -449,7 +449,7 @@ Status is carried by shape as well as hue. Running is a solid dot; starting, wai
 Each service has a stable colour from a fixed set of ten. It is always shown as a 3px-wide, fully rounded vertical bar beside the name: in sidebar rows, on tickets, in flow steps, in the service picker and in the merged-log legend. In a merged log the service's tag text takes the same colour.
 
 ### Flow Step
-A numbered list joined by a 1px strong-hairline order line. Each step has a 24px round number in its state colour, and a step card with a 6px radius, a hairline border, and a small paper header (identity bar, bold name, move and remove controls), with the wait condition and step state below on steel.
+A numbered list joined by a 1px strong-hairline order line. Each step has a 24px round number in its state colour, and a step card with a 6px radius, a hairline border, and a small paper header (identity bar, bold name, move and remove controls), with the wait condition and step state below on steel. A group's Start order panel uses it for services: those that start at the same time share one number, joined to it by a short branch of the order line.
 
 ### Website motion (website only)
 Every motion is a material event from the pass, uses the ease-out curve, and collapses to an instant change under reduced motion.

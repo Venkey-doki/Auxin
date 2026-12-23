@@ -1,4 +1,4 @@
-import { Columns3, LayoutGrid, ListTree, Play, Plus, Square, Trash2, X } from "lucide-react";
+import { Columns3, LayoutGrid, ListOrdered, ListTree, Play, Plus, Square, Trash2, X } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import type { GroupLayout } from "../lib/types";
 import {
@@ -16,6 +16,7 @@ import {
 import { Board } from "./Board";
 import { Popover } from "./Popover";
 import { ServicePicker } from "./ServicePicker";
+import { StartOrder } from "./StartOrder";
 import { StatusMark } from "./status";
 import { Button, cx, IconButton, Seg, SegButton, TopBar } from "./ui";
 
@@ -97,7 +98,9 @@ export function GroupView({ id }: { id: string }) {
   const services = useStore(selectServices);
   const starting = useStore((s) => id in s.launches);
   const [adding, setAdding] = useState(false);
+  const [ordering, setOrdering] = useState(false);
   const addRef = useRef<HTMLButtonElement>(null);
+  const orderRef = useRef<HTMLButtonElement>(null);
 
   if (!group) return <div className="grid flex-1 place-items-center text-fg-3">This group was deleted.</div>;
   const anyLive = group.serviceIds.some((sid) => isLive(runtime[sid]));
@@ -113,9 +116,13 @@ export function GroupView({ id }: { id: string }) {
         <EditableTitle value={group.name} onChange={(name) => updateGroup(group.id, { name })} />
         <span className="flex-1" />
         <LayoutSwitch value={group.layout} onChange={(l) => setGroupLayout(group.id, l)} />
-        <Button ref={addRef} onClick={() => setAdding((v) => !v)} aria-haspopup="menu" aria-expanded={adding}>
-          <Plus /> Services
+        <Button ref={addRef} onClick={() => setAdding((v) => !v)} title="Services" aria-label="Services" aria-haspopup="menu" aria-expanded={adding}>
+          {/* Beside "Stop all", this text and "Start the rest" would squeeze the group's name out of a small window. */}
+          <Plus /> <span className={cx(anyLive && "max-[1100px]:hidden")}>Services</span>
         </Button>
+        <IconButton ref={orderRef} label="Start order" pressed={ordering} onClick={() => setOrdering((v) => !v)}>
+          <ListOrdered />
+        </IconButton>
         {anyLive && (
           <Button onClick={() => stopAll(group.serviceIds)}>
             <Square /> Stop all
@@ -123,7 +130,6 @@ export function GroupView({ id }: { id: string }) {
         )}
         {!starting && (!anyLive || anyDown) && (
           <Button variant="primary" disabled={!group.serviceIds.length} onClick={() => void startGroup(group.id)} title={startLabel} aria-label={startLabel}>
-            {/* Beside "Stop all", its text would squeeze the group's name out of a small window. */}
             <Play /> <span className={cx(anyLive && "max-[1100px]:hidden")}>{startLabel}</span>
           </Button>
         )}
@@ -136,19 +142,32 @@ export function GroupView({ id }: { id: string }) {
       </Popover>
       <StartProgress id={group.id} />
 
-      <Board
-        ids={group.serviceIds}
-        layout={group.layout}
-        onRemove={(sid) => updateGroup(group.id, { serviceIds: group.serviceIds.filter((x) => x !== sid) })}
-        empty={
-          <EmptyCard title="Put services side by side">
-            <p>Pick the services you want to watch together. Each gets its own log column under its ticket, or switch to Merged for one stream.</p>
-            <div className="mt-5 rounded-lg border border-line bg-surface p-1.5">
-              <ServicePicker selected={group.serviceIds} onToggle={toggle} />
-            </div>
-          </EmptyCard>
-        }
-      />
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <Board
+            ids={group.serviceIds}
+            layout={group.layout}
+            onRemove={(sid) => updateGroup(group.id, { serviceIds: group.serviceIds.filter((x) => x !== sid) })}
+            empty={
+              <EmptyCard title="Put services side by side">
+                <p>Pick the services you want to watch together. Each gets its own log column under its ticket, or switch to Merged for one stream.</p>
+                <div className="mt-5 rounded-lg border border-line bg-surface p-1.5">
+                  <ServicePicker selected={group.serviceIds} onToggle={toggle} />
+                </div>
+              </EmptyCard>
+            }
+          />
+        </div>
+        {ordering && (
+          <StartOrder
+            group={group}
+            onClose={() => {
+              setOrdering(false);
+              orderRef.current?.focus();
+            }}
+          />
+        )}
+      </div>
     </>
   );
 }
