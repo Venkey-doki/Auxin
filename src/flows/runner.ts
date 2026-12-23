@@ -50,7 +50,7 @@ export interface StepOutcome {
   trace?: TraceResult;
   /** OpenTelemetry spans of this step's trace and the traces linked to it, growing while `journeyState` is live. */
   spans?: Span[];
-  /** Whether spans are still being collected; none when the trace isn't followed. */
+  /** Whether spans are still being collected; none while no span came and no running service of the flow sends any. */
   journeyState?: JourneyState;
 }
 
@@ -259,7 +259,11 @@ function followTrace(root: string, doc: FlowDoc, key: string, o: StepOutcome): F
   }
   if (watching.size >= MAX_WATCHES) dropWatch(watching.keys().next().value!);
   watching.set(id, f);
-  const setState = (journeyState: JourneyState) => patchOutcome(root, key, o.reqId, { journeyState });
+  // Without OpenTelemetry there's nothing to listen for, so nothing is said until a span comes after all.
+  const expected = sendsSpans(doc);
+  const setState = (journeyState: JourneyState) => {
+    if (expected || f.spans.length) patchOutcome(root, key, o.reqId, { journeyState });
+  };
   setState("live");
   f.ended = watchTrace({
     fetch: () => api.otelSpans([traceId]),
@@ -276,10 +280,18 @@ function followTrace(root: string, doc: FlowDoc, key: string, o: StepOutcome): F
   return f;
 }
 
+/** Whether a running service of this flow is set to send its spans to Auxin. */
+function sendsSpans(doc: FlowDoc): boolean {
+  const s = useStore.getState();
+  const flowIds = new Set(doc.services.map((f) => serviceIdFor(f.ref)));
+  // Without a service map, every running service counts as part of the flow.
+  return selectServices(s).some((x) => x.sendTraces && s.runtime[x.id]?.status === "running" && (!flowIds.size || flowIds.has(x.id)));
+}
+
 function addSpans(f: Follow, root: string, doc: FlowDoc, key: string, o: StepOutcome, spans: Span[]) {
   f.spans = spans;
   if (f.trace) f.trace = withSpanHops(f.trace, doc, spans);
-  patchOutcome(root, key, o.reqId, { spans, ...(f.trace ? { trace: f.trace } : {}) });
+  patchOutcome(root, key, o.reqId, { spans, journeyState: f.dropped ? "stopped" : "live", ...(f.trace ? { trace: f.trace } : {}) });
   observeSpans(root, spans, o.requestId);
 }
 

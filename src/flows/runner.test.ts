@@ -80,7 +80,18 @@ function setup(steps: FlowItem[], opts: Partial<FlowDoc> = {}) {
   useStore.setState({
     config: { version: 1, activeWorkspaceId: "w", workspaces: [{ id: "w", root: ROOT, name: "w", overrides: {}, manual: [], hidden: [], groups: [] }] },
     detected: [
-      { id: `${ROOT}/gw`, name: "gw", path: `${ROOT}/gw`, kind: "node", framework: null, suggestions: [], defaultCommand: "x", venv: null, portHint: 4000 },
+      {
+        id: `${ROOT}/gw`,
+        name: "gw",
+        path: `${ROOT}/gw`,
+        kind: "node",
+        framework: null,
+        suggestions: [],
+        defaultCommand: "x",
+        venv: null,
+        portHint: 4000,
+        otel: true,
+      },
       {
         id: `${ROOT}/model`,
         name: "model",
@@ -91,6 +102,7 @@ function setup(steps: FlowItem[], opts: Partial<FlowDoc> = {}) {
         defaultCommand: "x",
         venv: null,
         portHint: 8000,
+        otel: true,
       },
     ],
     runtime: { [`${ROOT}/gw`]: { status: "running", pid: 1 }, [`${ROOT}/model`]: { status: "running", pid: 2 } },
@@ -854,7 +866,8 @@ describe("following a request's trace", () => {
     await pass(3000);
     await p;
     expect(spanIds("b")).toEqual(["server"]);
-    expect(out("b").trace).toMatchObject({ source: "otel" });
+    // Read just once, so there may be more.
+    expect(out("b")).toMatchObject({ journeyState: "stopped", trace: { source: "otel" } });
     // Measured, not the 12 ms the response took.
     expect(records()[0].steps[1].hops).toEqual([{ alias: "gw", ms: 10, ok: true }]);
   });
@@ -890,6 +903,61 @@ describe("following a request's trace", () => {
     await p;
     expect(spanIds("s0")).toEqual(["server"]);
     expect(records()[0].steps[0].hops).toEqual([{ alias: "gw", ms: 10, ok: true }]);
+  });
+
+  describe("when no running service of the flow sends traces", () => {
+    const noSdk = (...names: string[]) => useStore.setState((s) => ({ detected: s.detected.map((d) => (names.includes(d.name) ? { ...d, otel: false } : d)) }));
+    /** Every journey state the step had while `act` went on. */
+    const statesDuring = async (id: string, act: () => Promise<unknown>) => {
+      const seen = new Set<string | undefined>();
+      const unsub = useFlows.subscribe(() => seen.add(out(id)?.journeyState));
+      await act();
+      unsub();
+      return [...seen];
+    };
+
+    it("never says it is listening, or that it stopped early", async () => {
+      const steps = Array.from({ length: 25 }, (_, i) => step({ id: `s${i}`, url: "{{gw}}/x" }));
+      const doc = setup(steps, { services: SERVICES, graceMs: 100 });
+      http.disk = [[doc.path, serializeFlow(doc).text]];
+      noSdk("gw", "model");
+      const seen = await statesDuring("s0", async () => {
+        const p = runFlow(doc.path);
+        await pass(1000);
+        await p;
+        await syncWorkspace("/other");
+        await pass(1000);
+        await syncWorkspace(ROOT);
+      });
+      expect(out("s0").state).toBe("passed");
+      expect(seen).toEqual([undefined]);
+      expect(new Set(steps.map((s) => out(s.id).journeyState))).toEqual(new Set([undefined]));
+    });
+
+    it("goes by the flow's own services, and only by running ones", async () => {
+      const doc = setup([step({ id: "a", url: "{{gw}}/x" })], { services: [SERVICES[0]] });
+      noSdk("gw"); // "model" has one, but isn't part of this flow
+      expect(await statesDuring("a", () => sendStep(doc.path, first(doc)))).toEqual([undefined]);
+
+      const all = setup([step({ id: "a", url: "{{gw}}/x" })]);
+      noSdk("gw");
+      expect(await statesDuring("a", () => sendStep(all.path, first(all)))).toContain("live");
+      useStore.setState((s) => ({ runtime: { ...s.runtime, [`${ROOT}/model`]: { status: "stopped" } } }));
+      expect(await statesDuring("a", () => sendStep(all.path, first(all)))).not.toContain("live");
+    });
+
+    it("says so once a span comes anyway, as from a container set up by hand", async () => {
+      const doc = setup([step({ id: "a", url: "{{gw}}/x" })]);
+      noSdk("gw", "model");
+      await sendStep(doc.path, first(doc));
+      await pass(3000);
+      expect(out("a").journeyState).toBeUndefined();
+      add(span(out("a").traceId!, "late"));
+      await pass(300);
+      expect(out("a").journeyState).toBe("live");
+      await pass(6500);
+      expect(out("a").journeyState).toBe("done");
+    });
   });
 
   it("reads nothing when the receiver is off or the flow sends no trace headers", async () => {

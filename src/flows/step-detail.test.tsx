@@ -152,4 +152,15 @@ describe("a request without a response", () => {
     expect(text()).toContain("Cancelled.");
     expect(text()).toContain("Still listening");
   });
+
+  it("says why listening ended, also for one that failed or was cancelled", () => {
+    const sent = span({ spanId: "emails", kind: "producer" });
+    mount({ state: "error", error: "Request to localhost:4000 timed out", journeyState: "waiting", spans: [sent] });
+    expect(text()).toContain("timed out");
+    expect(text()).toContain("Stopped listening after 2 minutes. Nobody has picked up a message this request sent.");
+    show({ state: "cancelled", error: "Cancelled.", journeyState: "stopped", spans: [sent] });
+    expect(text()).toContain("Stopped listening early, so later spans may be missing.");
+    show({ state: "error", error: "timed out", journeyState: "done", spans: [sent] });
+    expect(text()).not.toContain("listening");
+  });
 });

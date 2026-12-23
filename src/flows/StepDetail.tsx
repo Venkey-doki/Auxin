@@ -682,9 +682,11 @@ function Spans({ out }: { out: StepOutcome }) {
 /** Under a request with no response: where it is now, or how far it got. */
 function SpansSoFar({ out }: { out: StepOutcome }) {
   if (!out.spans?.length) return null;
+  const early = endedEarly(out);
   return (
     <>
       {out.state !== "sending" && out.state !== "polling" && <Listening out={out} />}
+      {early && <p className="text-sm text-warm">{early}</p>}
       <div className="max-h-[260px] w-full overflow-y-auto border-t border-line text-left">
         <Spans out={out} />
       </div>
