@@ -15,33 +15,47 @@ It must work for any project:
 
 ### Starting a group
 
-**Start all** starts a group stage by stage: a stage starts once every service of the one before is ready. The order is the group's `stages`; without it, everything starts together. You set it in the group's **Start order** panel: *In order* gives each service its own stage, and each can then move up, move down, or start at the same time as the one before; *Together* removes the order. A service's `ready` rule, set there or on the service's page, says when it counts as ready:
+**Start all** starts a group stage by stage: a stage starts once every service of the one before is ready. The order is the group's `stages`; without it, everything starts together. You set it in the group's **Start order** panel: *In order* gives each service its own stage, and each can then move up, move down, or start at the same time as the one before; *Together* removes the order. A service's `ready` rule, set there or on its own page, says when it is ready:
 
 | Rule | Ready when |
 |---|---|
-| automatic (default) | it listens on its port; without a known port, it has stayed up for 2 s or finished with code 0 |
+| automatic (default) | it listens on its port, or stays up; see below |
 | `port` | it listens on that port |
 | `log` | it printed this text since it was started |
 | `delay` | that much time has passed |
 | `exit` | it finished with code 0 |
 
-A start ends early, saying why and what never started, when a service crashes or is stopped, isn't ready within 60 s (except with `delay`), or would need a port another program holds. That goes for a service that was ready already, too, as long as others are still waited for. Services already started keep running. A service that has been up for over 60 s counts as ready, unless its rule is `exit`. So with the automatic rule the limit fails only a service that isn't on a port it was told to use, or that listens on nothing while something else has the port it wants. What its log names, or where it was last time, makes Auxin wait, but fails nothing.
+A start ends when a service crashes, is stopped, isn't ready within 60 s (except with `delay`), or was told to use a port that something else has. That includes one that was ready already, as long as others are waited for. The message says why, and what never started; services already started keep running. A service that has been up for over 60 s is ready, unless its rule is `exit`. One that is restarted during a start has to get ready again. A start keeps the order and rules it began with; a service gets the command and variables it has when its turn comes.
 
-**Listening** is what the system says, not what the log says. While a group starts, Auxin asks `ps` which processes a service consists of (its process group and everything started from it) and `lsof` which ports those listen on: one look every 250 ms for all the services that wait, about 50 ms each. So someone else's port never counts, whoever has it. When that's what keeps a service from being ready, the message says so: "Port 3000 is already in use by web". Outside a start it only looks when a log names a new port, at most ten times per run, and now and then while a service seems to be on another port than it was told to use (after 1 s, and less often the longer it runs). It doesn't look at all once it knows the service's own port.
+**The automatic rule** trusts, in this order:
 
-- **Its port** is the one in its command, its `PORT` variable or its `.env`. A port its log names, or the one it had last time, will do too, if the service itself listens there.
-- **Another port than the one it was told to use** may be for metrics. So while its own port is still free, a port its log names only counts after 10 s. That's the first time: a server that ignores its `PORT` is ready at once from then on, as Auxin remembers where it was. If its own port does open later, that's the one shown, used by flows and remembered. A service that takes more than 10 s to open its own port after one for metrics needs a `port` rule.
-- **A dev server that moves on** because its port is taken is ready once it listens on the port its log names, or has stayed on a single other port for 2 s. Debugger ports don't count.
-- **A port in its log that something else has** is taken for one the service uses ("polling localhost:7233"), so it's no reason to wait. The exception is the system's own error, "address already in use": then the service isn't ready until it listens somewhere.
-- **A service that finishes with code 0 and leaves its port open** is up, and isn't started again: `pg_ctl start`, or a script around `docker compose up -d`. That goes for a port its log names as well, unless it was open before the service started. If its log says that the port is taken ("Something is already running on port 3000"), it quit over that and counts as failed.
-- **`docker compose up`** is ready once a container of it has been running for 2 s, or, with a port rule, one that publishes that port. Auxin asks the same command with `ps` in place of `up`, so its files, project and Docker count, not just its folder. If the command names services, as in `docker compose up db cache`, those have to run. A container that keeps crashing starts its 2 s again each time, so one that never lasts that long doesn't count. Containers left running by an earlier session count. That's before the program inside accepts requests; a `log` rule can wait for that. With `network_mode: host` Docker doesn't know the ports, so for a port rule the port being open has to do.
-- **Jobs in a compose file**, such as migrations, are done when their container has finished with code 0, or is gone. They don't keep a command from being ready if another service it names is running, or the command itself has finished with code 0, for 2 s without containers coming or going. A job that failed does, although Compose finishes with code 0 even then.
-- **`docker run -p 5433:5432`** is ready when port 5433 accepts connections, whatever port its log gives.
-- **When it can't be told**, only the port being open counts, unless another service is known to have it: its own port, or the one its log names, after 10 s if it has another one that's still free. This is weaker: a port that something else opens during the start counts too, and so does one that the log names because the service uses it. A port that the system refused the service, by its log, doesn't count until its log names it again; other ports still do. When no error says which port, it's taken to be the service's own, unless its log names that one. All this is used on Windows, without `lsof`, and for commands that leave the work to processes elsewhere: Docker or Podman inside a script, Gradle's daemon, `sudo`. For `podman compose up`, any Compose on Windows or too old for `ps --orphans`, and a command only a shell can read (`cd infra && …`, `-f $DIR/…`), it means staying up for 2 s.
-- A command that keeps running while a daemon it started has its port needs a `log` or `delay` rule, as that port is never its own.
-- A service restarted during a start has to be ready again before the next stage starts.
-- A service that runs outside Auxin (`auxin run`, §5.0) isn't started again. Its rules count all the same, but Auxin doesn't see its log, so `log` is taken as automatic. If it runs the command Auxin has for it, automatic means that it listens on its port, or for 2 s on another one its terminal gave it; after 60 s it's ready either way, unless something else has its port. With another command, or without a known port, it's ready once it has been up for 2 s.
-- A start keeps the order and rules it began with; changes apply from the next one. A service runs with the command and variables it has when its turn comes.
+1. **The system.** `ps` and `lsof` say which ports a service's own processes listen on: its process group and everything started from it. A port that something else has never counts.
+2. **The port it was told to use**, in its command, its `PORT` variable or its `.env`.
+3. **Hints:** the ports its log names, and the one it had last time. They make Auxin wait, but by themselves they fail nothing: a service that is still running after 60 s is then ready.
+
+| The service | Ready |
+|---|---|
+| listens on the port it was told to use, or had last time | at once |
+| listens on another port, which its log names | at once if its own port is taken or not known; else after 10 s, as this one may be for metrics |
+| listens on a single other port without a word (debuggers don't count) | after 2 s if its own port is taken or not known; else not |
+| listens on nothing, and no port is known for it | after 2 s. A port in its log that something else has is one it uses |
+| listens on nothing, and the system refused it a port ("address already in use"), or something else has the one it had last time | not before it listens somewhere |
+| finished with code 0 | if it was told no port, or left that one open, as `pg_ctl start` does |
+| finished with code 0, and its log says that its port is taken | no, it quit over that |
+
+- **Left running.** A service that finished and left its port open is up, and isn't started again. The same goes for a port that only its log names, unless that was open before the service started or is another service's. Auxin only knows this of runs since it was opened: what an earlier session left open is something else's, except for Compose.
+- **The port shown,** used by flows and remembered, is the one it was told to use as soon as it listens there; else the one it does listen on. A look at the ports takes about 50 ms. A start takes one every 250 ms for all services that wait. Otherwise Auxin looks when a log names a new port, at most ten times per run, and now and then while a service is on another port than it was told to use.
+- **`docker compose up`.** Auxin asks Compose itself, with the service's own command and `ps` in place of `up`, so its files, project and Docker count. The command is ready once a container has been running for 2 s; if it names services, all of them. One that keeps crashing within that time never gets there. A job is done when it has finished with code 0, and one that failed keeps the command from being ready. With a `port` rule, a running container has to publish that port. The program inside may not take requests yet; a `log` rule can wait for that.
+- **`docker run -p 5433:5432`** is ready when port 5433 is open, whatever port its log gives.
+- **Outside Auxin** (`auxin run`, §5.0), a service isn't started again. Its log can't be seen, so `log` means automatic. If it runs the command that Auxin has for it, its port counts as above. But its terminal may have given it another one, so a single other port will do after 2 s, and it's failed after 60 s only if it listens on nothing while something else has its port. With any other command, automatic means up for 2 s.
+
+Sometimes **the system can't say** what a service listens on: on Windows, without `lsof`, and when the work is done by processes elsewhere (Docker or Podman inside a script, Gradle's daemon, `sudo`). Then a port that is open counts as the service's if it was told to use it or its log names it. It doesn't if another service is known to have it, or the system refused it by the log. If no error says which port, it's taken to be the one the service was told to use. This is weaker: a port that something else opens during the start counts too. Compose can't always say either: for `podman compose`, any Compose on Windows, one too old for `ps --orphans`, and a command only a shell can read (`cd infra && …`, `-f $DIR/…`), staying up for 2 s has to do.
+
+What needs a rule of its own:
+
+- A command that keeps running while a daemon it started has the port: `log` or `delay`.
+- A service that opens its own port more than 10 s after one for metrics: `port`.
+- A job whose log says that a port is "already in use" although that's fine: `exit`.
 
 ## 2. Files and storage
 
