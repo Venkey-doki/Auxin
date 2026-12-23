@@ -325,10 +325,13 @@ function isSameCall(n: Node, p: Node): boolean {
     return !!pathOf(n.read("url.full", "http.url", "url.path", "http.target"))?.endsWith(`/${method}`);
   }
   if (n.kind !== "sent" || n.target?.tech !== p.target?.tech || n.target?.label !== p.target?.label) return false;
-  // One library names all its messages to a queue alike, so a name that's there already is another message's.
-  for (let at: Node | undefined = p; at; at = at.into) if (at.span.name === n.span.name) return false;
+  // A library tells of a message once, so when it's there already this is another message.
+  for (let at: Node | undefined = p; at; at = at.into) if (isSameLibrary(at.span, n.span)) return false;
   return true;
 }
+
+/** Without a scope, as while a span is open, by name: one library names all its messages to a queue alike. */
+const isSameLibrary = (a: Span, b: Span) => (a.scope && b.scope ? a.scope === b.scope : a.name === b.name);
 
 /**
  * Whether `n` is how the call `p` was made (its HTTP request, the driver under an ORM, the

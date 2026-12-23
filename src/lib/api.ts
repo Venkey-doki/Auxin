@@ -53,6 +53,8 @@ export interface Span {
   name: string;
   kind: "unspecified" | "internal" | "server" | "client" | "producer" | "consumer";
   service: string;
+  /** The library that made it (its OpenTelemetry scope), if it says. */
+  scope?: string;
   startMs: number;
   durationMs: number;
   status: "unset" | "ok" | "error";

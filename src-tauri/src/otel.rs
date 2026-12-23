@@ -65,6 +65,9 @@ pub struct Span {
     pub kind: &'static str,
     /// Resource `service.name`, else "unknown".
     pub service: String,
+    /// The library that made the span, by its OpenTelemetry scope. Empty if it doesn't say, as in a start.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub scope: String,
     /// Milliseconds since the epoch, with a sub-millisecond fraction.
     pub start_ms: f64,
     pub duration_ms: f64,
@@ -165,7 +168,13 @@ impl Span {
     fn bytes(&self) -> usize {
         let len = |s: &Option<String>| s.as_ref().map_or(0, String::len);
         let attrs = |a: &[(String, String)]| size_of_val(a) + a.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>();
-        let texts = self.trace_id.len() + self.span_id.len() + len(&self.parent_span_id) + self.name.len() + self.service.len() + len(&self.status_message);
+        let texts = self.trace_id.len()
+            + self.span_id.len()
+            + len(&self.parent_span_id)
+            + self.name.len()
+            + self.service.len()
+            + self.scope.len()
+            + len(&self.status_message);
         let links: usize = self.links.iter().map(|l| size_of_val(l) + l.trace_id.len() + l.span_id.len()).sum();
         let events: usize = self.events.iter().map(|e| size_of_val(e) + e.name.len() + attrs(&e.attributes)).sum();
         // Links count twice, for their entries in `linked_from`.
@@ -469,25 +478,29 @@ fn flatten(req: ExportTraceServiceRequest) -> Vec<Span> {
     for rs in req.resource_spans {
         let service = rs.resource.iter().flat_map(|r| &r.attributes).find(|kv| kv.key == "service.name").map(|kv| text(kv.value.as_ref()));
         let service = service.filter(|s| !s.is_empty()).unwrap_or_else(|| "unknown".into());
-        for s in rs.scope_spans.into_iter().flat_map(|ss| ss.spans) {
-            let status = s.status.unwrap_or_default();
-            out.push(Span {
-                trace_id: hex(&s.trace_id),
-                span_id: hex(&s.span_id),
-                parent_span_id: Some(hex(&s.parent_span_id)).filter(|p| !p.is_empty()),
-                name: s.name,
-                kind: KINDS.get(s.kind as usize).unwrap_or(&KINDS[0]),
-                service: service.clone(),
-                start_ms: millis(s.start_time_unix_nano),
-                duration_ms: s.end_time_unix_nano.saturating_sub(s.start_time_unix_nano) as f64 / 1e6,
-                status: STATUSES.get(status.code as usize).unwrap_or(&STATUSES[0]),
-                status_message: Some(cut(redact(&status.message))).filter(|m| !m.is_empty()),
-                attributes: attributes(&s.attributes),
-                links: s.links.iter().map(|l| Link { trace_id: hex(&l.trace_id), span_id: hex(&l.span_id) }).collect(),
-                events: events(&s.events),
-                in_progress: false,
-                pid: None,
-            });
+        for ss in rs.scope_spans {
+            let scope = ss.scope.map(|s| s.name).unwrap_or_default();
+            for s in ss.spans {
+                let status = s.status.unwrap_or_default();
+                out.push(Span {
+                    trace_id: hex(&s.trace_id),
+                    span_id: hex(&s.span_id),
+                    parent_span_id: Some(hex(&s.parent_span_id)).filter(|p| !p.is_empty()),
+                    name: s.name,
+                    kind: KINDS.get(s.kind as usize).unwrap_or(&KINDS[0]),
+                    service: service.clone(),
+                    scope: scope.clone(),
+                    start_ms: millis(s.start_time_unix_nano),
+                    duration_ms: s.end_time_unix_nano.saturating_sub(s.start_time_unix_nano) as f64 / 1e6,
+                    status: STATUSES.get(status.code as usize).unwrap_or(&STATUSES[0]),
+                    status_message: Some(cut(redact(&status.message))).filter(|m| !m.is_empty()),
+                    attributes: attributes(&s.attributes),
+                    links: s.links.iter().map(|l| Link { trace_id: hex(&l.trace_id), span_id: hex(&l.span_id) }).collect(),
+                    events: events(&s.events),
+                    in_progress: false,
+                    pid: None,
+                });
+            }
         }
     }
     out
@@ -508,6 +521,7 @@ fn begun(s: Start) -> Option<Span> {
         name: s.name,
         kind: KINDS.iter().find(|k| k.eq_ignore_ascii_case(&s.kind)).unwrap_or(&KINDS[0]),
         service: Some(s.service).filter(|n| !n.is_empty()).unwrap_or_else(|| "unknown".into()),
+        scope: String::new(),
         start_ms: s.start_ms,
         duration_ms: 0.0,
         status: STATUSES[0],
@@ -787,6 +801,7 @@ pub(crate) mod tests {
             (T1, "eee19b7ec3c1b174", None, "server", "ok", "web")
         );
         assert_eq!((s.start_ms, s.duration_ms), (1_729_958_400_123.456_8, 50.0));
+        assert_eq!(serde_json::to_value(s).unwrap()["scope"], "@opentelemetry/instrumentation-http");
         assert_eq!(s.events.iter().map(|e| (e.name.as_str(), e.time_ms)).collect::<Vec<_>>(), [("handled", 1_729_958_400_133.456_8)]);
         let attrs: Vec<(&str, &str)> = s.attributes.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(
@@ -861,6 +876,7 @@ pub(crate) mod tests {
             name: String::new(),
             kind: "internal",
             service: "s".into(),
+            scope: String::new(),
             start_ms: trace as f64,
             duration_ms: 0.0,
             status: "unset",
@@ -1496,6 +1512,7 @@ pub(crate) mod tests {
 
         let api_server = spans.iter().find(|s| s.trace_id == trace && s.service == "api" && s.kind == "server").expect("api's server span");
         assert_eq!(api_server.parent_span_id.as_deref(), Some("00f067aa0ba902b7"), "continues the trace Auxin started");
+        assert_eq!(api_server.scope, "@opentelemetry/instrumentation-http");
         let work = spans.iter().find(|s| s.service == "worker" && s.kind == "server" && s.trace_id == trace).expect("worker's server span in the same trace");
         let parent = spans.iter().find(|s| Some(&s.span_id) == work.parent_span_id.as_ref()).expect("its parent arrived too");
         assert_eq!(parent.service, "api", "the worker's span is a child of an api span");

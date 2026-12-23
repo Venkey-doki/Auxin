@@ -996,6 +996,36 @@ describe("journey shape", () => {
     }
   });
 
+  it("tells a message told twice from two messages by the library, whatever the spans are called", () => {
+    const send = (spanId: string, parentSpanId: string, startMs: number, scope: string, name = "emails publish") =>
+      child({
+        name,
+        kind: "producer",
+        spanId,
+        parentSpanId,
+        startMs,
+        durationMs: 9,
+        scope,
+        attributes: { "messaging.system": "rabbitmq", "messaging.destination.name": "emails" },
+      });
+    const reader = span({ kind: "consumer", service: "email-worker", parentSpanId: "inner", startMs: 31, attributes: { "messaging.system": "rabbitmq" } });
+    const shown = (spans: Span[]) => buildJourney([server, ...spans], [T1]).map((s) => [s.depth, s.kind, s.spans.length]);
+    const [outer, inner] = [send("outer", "server", 5, "bus"), send("inner", "outer", 6, "rabbitmq-client")];
+    expect(shown([outer, inner, reader]).slice(1)).toEqual([
+      [1, "sent", 2],
+      [2, "wait", 0],
+      [2, "picked-up", 1],
+    ]);
+    // Sent when the first was confirmed, by the same library under a name of its own.
+    const next = [send("outer 2", "inner", 8, "bus", "welcome publish"), send("inner 2", "outer 2", 9, "rabbitmq-client", "welcome")];
+    expect(shown([outer, inner, ...next]).slice(1)).toEqual([
+      [1, "sent", 2],
+      [2, "sent", 2],
+      [2, "wait", 0],
+      [3, "wait", 0],
+    ]);
+  });
+
   it("the queue's own server taking a message in isn't a reader", () => {
     const localstack = (p: Part) => span({ service: "localstack", parentSpanId: "http", startMs: 22, ...p });
     const steps = buildJourney(
