@@ -823,10 +823,10 @@ fn flatten(req: ExportTraceServiceRequest) -> Vec<Span> {
                 let mut status_message = Some(cut(redact(&given.message))).filter(|m| !m.is_empty());
                 let events = events(&s.events);
                 // BullMQ says that a job failed in an event only, and leaves the span's status alone.
-                if let Some(failed) = events.iter().find(|e| e.name == "job failed") {
+                // It's known by the reason: any code may name an event "job failed", and the scope can be set.
+                if let Some((_, reason)) = events.iter().flat_map(|e| &e.attributes).find(|(k, _)| k == "bullmq.job.failed.reason") {
                     status = "error";
-                    let reason = || failed.attributes.iter().find(|(k, _)| k == "bullmq.job.failed.reason").map(|(_, v)| v.clone());
-                    status_message = status_message.or_else(reason);
+                    status_message = status_message.or_else(|| Some(reason.clone()));
                 }
                 out.push(Span {
                     trace_id: hex(&s.trace_id),
@@ -2161,6 +2161,12 @@ pub(crate) mod tests {
             let s = received(job(outcome));
             assert_eq!((s.status, s.status_message), ("unset", None));
         }
+
+        // Nor is a request whose own code notes that some job failed.
+        let mut request = pspan(T1, "1111111111111111", "", "GET /reports/:id", span::SpanKind::Server, 0, 1, vec![num("http.response.status_code", 200)]);
+        request.events = vec![event("job failed", vec![num("job.id", 42)])];
+        let s = received(request);
+        assert_eq!((s.status, s.status_message), ("unset", None));
     }
 
     /// Checks the running totals against a count from scratch, and returns the memory in use.
