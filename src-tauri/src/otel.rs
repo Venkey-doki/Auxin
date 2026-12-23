@@ -20,14 +20,17 @@ use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
 use std::convert::Infallible;
-use std::io::Read as _;
-use std::net::Ipv4Addr;
+use std::io::{self, Read as _};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 use tokio::net::{TcpListener, TcpSocket};
 
 /// Standard OTLP/HTTP port, then a fallback for when the user's own collector holds it.
 pub const PORTS: [u16; 2] = [4318, 4319];
+/// How long a program has to answer on one of them. All are on this machine.
+#[cfg(unix)]
+const ANSWER_LIMIT: Duration = Duration::from_millis(300);
 /// What the Langfuse SDKs add to their base URL.
 const LANGFUSE_TRACES: &str = "/api/public/otel/v1/traces";
 /// Where the start helpers send spans that have begun.
@@ -672,21 +675,16 @@ fn title(s: &Span) -> String {
 
 /// Serves on the first free port of `PORTS` until the app exits; failure only shows in `otel_status`.
 pub async fn run(state: Arc<OtelState>) {
-    if let Some(listener) = bind(&state, &PORTS) {
+    if let Some(listener) = bind(&state, &PORTS).await {
         serve(listener, state).await;
     }
 }
 
 /// Binds loopback on the first free port and records the outcome. Must run inside the tokio runtime.
-fn bind(state: &OtelState, ports: &[u16]) -> Option<TcpListener> {
+async fn bind(state: &OtelState, ports: &[u16]) -> Option<TcpListener> {
     let mut errors = Vec::new();
     for (i, &port) in ports.iter().enumerate() {
-        // No SO_REUSEADDR: on macOS it would let us shadow a collector listening on 0.0.0.0 at this port.
-        let bound = TcpSocket::new_v4().and_then(|s| {
-            s.bind((Ipv4Addr::LOCALHOST, port).into())?;
-            s.listen(128)
-        });
-        match bound {
+        match listen(port).await {
             Ok(listener) => {
                 let status = &mut state.0.lock().unwrap().status;
                 status.port = listener.local_addr().ok().map(|a| a.port());
@@ -698,6 +696,22 @@ fn bind(state: &OtelState, ports: &[u16]) -> Option<TcpListener> {
     }
     state.0.lock().unwrap().status.error = Some(format!("OTLP receiver is off: {}", errors.join("; ")));
     None
+}
+
+/// Listens on loopback at `port`, unless another program does.
+async fn listen(port: u16) -> io::Result<TcpListener> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let socket = TcpSocket::new_v4()?;
+    // Connections to an Auxin that has just been closed keep the port busy for up to a minute, unless SO_REUSEADDR is
+    // set. On macOS that would also let us shadow a collector listening on 0.0.0.0, so only if nobody answers.
+    #[cfg(unix)]
+    if let Ok(Err(e)) = tokio::time::timeout(ANSWER_LIMIT, tokio::net::TcpStream::connect(address)).await
+        && e.kind() == io::ErrorKind::ConnectionRefused
+    {
+        socket.set_reuseaddr(true)?;
+    }
+    socket.bind(address)?;
+    socket.listen(128)
 }
 
 async fn serve(listener: TcpListener, state: Arc<OtelState>) {
@@ -976,7 +990,7 @@ pub(crate) mod tests {
 
     pub(crate) fn start(ports: &[u16]) -> (Arc<OtelState>, Option<u16>) {
         let state = Arc::new(OtelState::default());
-        let listener = tauri::async_runtime::block_on(async { bind(&state, ports) });
+        let listener = tauri::async_runtime::block_on(bind(&state, ports));
         if let Some(l) = listener {
             tauri::async_runtime::spawn(serve(l, state.clone()));
         }
@@ -1187,6 +1201,30 @@ pub(crate) mod tests {
         let (state, port) = start(&[busy]);
         let error = state.status().error.unwrap_or_default();
         assert!(port.is_none() && error.contains(&format!("127.0.0.1:{busy}")), "{error}");
+    }
+
+    #[test]
+    fn a_collector_on_every_address_keeps_its_port() {
+        // macOS would let the receiver share its port, and get what is meant for the collector.
+        let collector = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let busy = collector.local_addr().unwrap().port();
+        let (state, port) = start(&[busy, 0]);
+        assert!(port.is_some_and(|p| p != busy) && state.status().fallback, "{:?}", state.status());
+    }
+
+    #[test]
+    fn takes_the_port_back_while_old_connections_are_still_closing() {
+        // As when Auxin is opened again soon, and a service of `auxin run` was sending to the one before.
+        let (_before, port) = tauri::async_runtime::block_on(async {
+            let listener = bind(&OtelState::default(), &[0]).await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let client = tokio::net::TcpStream::connect(address).await.unwrap();
+            // The server's end closes first, which keeps the address busy for up to a minute.
+            drop(listener.accept().await.unwrap());
+            (client, address.port())
+        });
+        let (state, taken) = start(&[port, 0]);
+        assert_eq!((taken, state.status().fallback), (Some(port), false));
     }
 
     fn tid(n: usize) -> String {
