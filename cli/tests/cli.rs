@@ -73,7 +73,6 @@ mod with_the_app {
     use std::fs::{File, OpenOptions};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::fd::FromRawFd;
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::{Arc, Mutex, mpsc};
     use std::thread;
@@ -407,6 +406,11 @@ mod with_the_app {
         let dir = Dir::new();
         let socket = dir.0.join("s");
         drop(UnixListener::bind(&socket).unwrap());
+        // A process that another test is starting right now can hold a copy of the listener for
+        // a moment, and connections still succeed until that is gone too.
+        while UnixStream::connect(&socket).is_ok() {
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
         let output = auxin(&socket, &["status"]).output().unwrap();
         assert_eq!(output.status.code(), Some(2));
         assert!(stderr(&output).contains("Auxin isn't running"), "{}", stderr(&output));
@@ -512,13 +516,18 @@ mod with_the_app {
     /// A copy of the CLI in a folder where opening the app only leaves a note: `open` stands in
     /// for macOS's own, and `auxin` for the app that other systems install next to the CLI.
     /// Copied once: macOS kills a program whose file was rewritten after it ran.
+    ///
+    /// A shell writes the files, not this process: Linux won't run a program that is still open
+    /// for writing, and a process that another test is starting could hold a copy of our handle.
     fn install_with_a_fake_app(dir: &Path) {
-        for name in ["open", "auxin"] {
-            let script = dir.join(name);
-            std::fs::write(&script, "#!/bin/sh\necho \"$@\" > \"$OPENED\"\n").unwrap();
-            std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
-        }
-        std::fs::copy(env!("CARGO_BIN_EXE_auxin-cli"), dir.join("auxin-cli")).unwrap();
+        const WRITE: &str = r#"
+            printf '#!/bin/sh\necho "$@" > "$OPENED"\n' > open
+            chmod 755 open
+            cp open auxin
+            cp "$1" auxin-cli
+        "#;
+        let written = Command::new("sh").args(["-ec", WRITE, "sh", env!("CARGO_BIN_EXE_auxin-cli")]).current_dir(dir).status().unwrap();
+        assert!(written.success());
     }
 
     fn installed(dir: &Path, args: &[&str]) -> Command {

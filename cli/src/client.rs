@@ -128,8 +128,11 @@ mod tests {
     }
 
     #[test]
-    fn a_place_that_is_no_socket_is_not_reported_as_closed() {
-        let result = request_at(&std::env::temp_dir(), "status", json!({}), |_, _| Ok(()));
+    fn an_address_that_cannot_work_is_not_reported_as_closed() {
+        // Longer than any system allows. A path that isn't a socket won't do here:
+        // Linux refuses the connection, just as it does for a socket left behind by a crash.
+        let too_long = Path::new("/tmp").join("s".repeat(200));
+        let result = request_at(&too_long, "status", json!({}), |_, _| Ok(()));
         assert!(matches!(result, Err(Error::Broken(message)) if message.starts_with("Can't reach Auxin: ")));
     }
 }
