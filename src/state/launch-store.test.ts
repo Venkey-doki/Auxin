@@ -27,6 +27,8 @@ const rust = vi.hoisted(() => ({
   onStart: async (_id: string) => undefined as void,
   /** How much later than the start's reply the "running" event arrives. */
   eventLag: 0,
+  /** How long a service takes to shut down. Null if the test says when it's gone. */
+  stopTakes: null as number | null,
 }));
 
 vi.mock("../lib/api", () => ({
@@ -63,9 +65,11 @@ vi.mock("../lib/api", () => ({
     }),
     stop: vi.fn(async (id: string) => {
       // As in Rust: there is nothing to stop until the process exists.
-      if (!rust.started.includes(id)) throw "not running";
+      if (!rust.pids[id]) throw "not running";
       rust.stopped.push(id);
       emit(id, "stopping");
+      const pid = rust.pids[id];
+      if (rust.stopTakes != null) setTimeout(() => rust.pids[id] === pid && emit(id, "stopped"), rust.stopTakes);
     }),
   },
 }));
@@ -162,6 +166,7 @@ beforeEach(() => {
   rust.stopped = [];
   rust.onStart = async () => undefined;
   rust.eventLag = 0;
+  rust.stopTakes = null;
   vi.mocked(api.checkPort).mockClear();
   useStore.setState({ runtime: {}, toasts: [], detected: [], view: { type: "overview" } });
 });
@@ -2721,6 +2726,94 @@ describe("a service restarted while its group starts", () => {
     void restartService("db");
     await pass(8_300);
     expect(hangs.result).toMatchObject({ serviceId: "db", why: "db was stopped" });
+  });
+});
+
+describe("a service stopped or restarted at an awkward moment", () => {
+  /** A start first lists the open ports, then has the process created. Either can take a while. */
+  const slow: [string, () => void][] = [
+    [
+      "while the open ports are listed",
+      () => {
+        const listed = vi.mocked(api.openPorts).getMockImplementation()!;
+        vi.mocked(api.openPorts).mockImplementation(async () => (await new Promise((r) => setTimeout(r, 100)), listed()));
+        onTestFinished(() => void vi.mocked(api.openPorts).mockImplementation(listed));
+      },
+    ],
+    ["while its process is created", () => creating(() => undefined)],
+  ];
+  /** Its process takes 100 ms to create, and `then` can still make that fail. */
+  const creating = (then: () => void) => {
+    const refuse = rust.onStart;
+    rust.onStart = async (id) => (await new Promise((r) => setTimeout(r, 100)), then(), refuse(id));
+  };
+  const web = () => useStore.getState().runtime.web;
+
+  beforeEach(async () => {
+    rust.stopTakes = 200;
+    rust.onStart = async (id) => {
+      if (rust.pids[id]) throw `already running (pid ${rust.pids[id]})`;
+    };
+    await setup([service("web"), service("api")]);
+  });
+
+  it.each(slow)("a restart %s ends with one process, shown as running", async (_when, delay) => {
+    delay();
+    void startService("web");
+    await pass(50);
+    void restartService("web");
+    await pass(3_000);
+    expect(rust.pids.web).toBeDefined();
+    expect(web()).toMatchObject({ status: "running", pid: rust.pids.web });
+    expect(toasts()).toEqual([]);
+
+    void stopService("web");
+    await pass(300);
+    expect(rust.pids.web).toBeUndefined();
+    expect(web().status).toBe("stopped");
+  });
+
+  it.each(slow)("a stop %s is under way until no process can come of it", async (_when, delay) => {
+    delay();
+    const started = startService("web");
+    await pass(50);
+    void stopService("web");
+    await pass(0);
+    expect(web().status).toBe("stopping");
+    // Nothing offers this now, and it changes nothing.
+    void startService("web");
+    await pass(3_000);
+    expect(await started).toBe(false);
+    expect(rust.pids.web).toBeUndefined();
+    expect(web().status).toBe("stopped");
+    expect(toasts()).toEqual([]);
+
+    void startService("web");
+    await pass(200);
+    expect(rust.pids.web).toBeDefined();
+    expect(web()).toMatchObject({ status: "running", pid: rust.pids.web });
+  });
+
+  it("one that couldn't have been started anyway is stopped, not crashed", async () => {
+    creating(() => {
+      throw "folder not found: /w/web";
+    });
+    void startService("web");
+    await pass(50);
+    void stopService("web");
+    await pass(100);
+    expect(web()).toMatchObject({ status: "stopped", error: undefined });
+    expect(toasts()).toEqual([]);
+  });
+
+  it("isn't asked to stop twice: some take that as an order to quit at once", async () => {
+    creating(() => undefined);
+    void startService("web");
+    await pass(50);
+    void stopService("web");
+    void stopService("web");
+    await pass(3_000);
+    expect(rust.stopped).toEqual(["web"]);
   });
 });
 

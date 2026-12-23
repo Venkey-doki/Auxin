@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { api, type Containers, type OtelStatus } from "../lib/api";
-import type { Config, DetectedService, Group, GroupLayout, ReadyRule, Runtime, Service, ServiceOverride, View, Workspace } from "../lib/types";
+import type { Config, DetectedService, Group, GroupLayout, ProcStatus, ReadyRule, Runtime, Service, ServiceOverride, View, Workspace } from "../lib/types";
 import { basename, detectPorts, hashColor, refusedPort, takenPorts, uid } from "../lib/util";
 import { launchStages, normalizeStages, type LaunchResult } from "./launch";
 import { appendLogs, getLogs, systemLog, type LogEntry } from "./logs";
@@ -499,6 +499,8 @@ interface Run {
   found?: boolean;
   /** Whether `lookAgain` has it. */
   again?: boolean;
+  /** While it has no process yet, so nothing to stop: whether it was stopped all the same. */
+  creation?: { stopped: boolean };
   /** Ports that were open before it began. */
   before?: Set<number>;
   /** Whether a start went on with it without knowing that it's up. */
@@ -521,8 +523,6 @@ function beginRun(id: string): Run {
 
 /** Services being stopped only to start again. */
 const restarting = new Set<string>();
-/** Services stopped while their process was still being created, when there is nothing to stop yet. */
-const stopOnceStarted = new Set<string>();
 
 export async function startService(id: string): Promise<boolean> {
   const svc = serviceById(id);
@@ -539,7 +539,7 @@ export async function startService(id: string): Promise<boolean> {
     runtime: { ...s.runtime, [id]: { ...s.runtime[id], status: "starting", startedAt: Date.now(), code: undefined, error: undefined, port: undefined } },
   }));
   const run = beginRun(id);
-  stopOnceStarted.delete(id);
+  const creation = (run.creation = { stopped: false });
   try {
     let env = tracedEnv(svc);
     if (svc.langfuse === "proxy") env = await withLangfuseProxy(env, svc);
@@ -547,19 +547,22 @@ export async function startService(id: string): Promise<boolean> {
     run.before = new Set(await openPorts());
     // What the run before left running is its own.
     finished?.named.forEach((p) => !finished.before?.has(p) && run.before?.delete(p));
-    await api.start({ id, command: svc.command, cwd: svc.cwd, env, venv: svc.useVenv ? svc.venv : null, liveHelper });
-    if (stopOnceStarted.delete(id)) {
-      await api.stop(id).catch(() => undefined);
+    if (!creation.stopped) await api.start({ id, command: svc.command, cwd: svc.cwd, env, venv: svc.useVenv ? svc.venv : null, liveHelper });
+  } catch (e) {
+    if (!creation.stopped) {
+      const msg = String(e);
+      systemLog(id, `Could not start: ${msg}`);
+      set((s) => ({ runtime: { ...s.runtime, [id]: { ...s.runtime[id], status: "crashed", error: msg } } }));
+      toast("error", `Couldn't start ${svc.name}`, msg);
       return false;
     }
-    return true;
-  } catch (e) {
-    const msg = String(e);
-    systemLog(id, `Could not start: ${msg}`);
-    set((s) => ({ runtime: { ...s.runtime, [id]: { ...s.runtime[id], status: "crashed", error: msg } } }));
-    toast("error", `Couldn't start ${svc.name}`, msg);
-    return false;
+  } finally {
+    run.creation = undefined;
   }
+  if (!creation.stopped) return true;
+  // Now there is a process to stop, or it's certain that there won't be one.
+  await stopService(id);
+  return false;
 }
 
 /** The service's own variables, and those that send its traces to Auxin as its settings say. */
@@ -690,15 +693,16 @@ export function serviceForSpan(services: Service[], name: string): Service | und
 }
 
 export async function stopService(id: string) {
-  const r = get().runtime[id];
-  if (!r || !canStop(r)) return;
-  try {
-    await api.stop(id);
-  } catch {
-    if (r.status === "starting") stopOnceStarted.add(id);
-    // Already gone: settle the UI.
-    set((s) => ({ runtime: { ...s.runtime, [id]: { ...s.runtime[id], status: "stopped" } } }));
+  if (!canStop(get().runtime[id])) return;
+  const settle = (status: ProcStatus) => set((s) => ({ runtime: { ...s.runtime, [id]: { ...s.runtime[id], status } } }));
+  const creation = latestRun.get(id)?.creation;
+  if (creation) {
+    // Its start stops it. Until then it isn't "stopped", as another start would get in the way of this one.
+    creation.stopped = true;
+    return settle("stopping");
   }
+  // Already gone: settle the UI.
+  await api.stop(id).catch(() => settle("stopped"));
 }
 
 export async function restartService(id: string) {
