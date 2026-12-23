@@ -178,6 +178,40 @@ describe("what runs showed", () => {
     expect(infra(withDiscovery(none, [used("api", emails), used("api", orders)]))).toEqual(["sqs@emails", "sqs@orders"]);
   });
 
+  describe("servers with addresses of their own", () => {
+    const postgres = (at: string) => ({ key: `postgres@${at}`, kind: "database" as const, label: "postgres", tech: "postgres" });
+    const users = postgres("users-db.example.com:5432");
+    const orders = postgres("orders-db.example.com:5432");
+    const none = { nodes: [], edges: [] };
+
+    it("each has its node and its links, in whatever order they were seen", () => {
+      const seen = [used("api", users), used("worker", orders), used("web", postgres("localhost:5432")), used("api", postgres("db:5432"))];
+      const r = withDiscovery(none, seen);
+      expect(infra(r)).toEqual(["postgres@db:5432", "postgres@localhost:5432", orders.key, users.key]);
+      expect(Object.keys(conf(r))).toContain(`worker→${orders.key}`);
+      expect(withDiscovery(none, [...seen].reverse())).toEqual(r);
+    });
+
+    it("removing one leaves the other", () => {
+      const r = withDiscovery(none, [used("api", users), used("worker", orders)], removeNode(emptyTopology(), users.key));
+      expect(infra(r)).toEqual([orders.key]);
+    });
+
+    it("one that was taken for the only server of its kind gets its own node once a file names it", () => {
+      const seen = [used("api", { ...redis, key: "redis@10.0.0.7:6379" })];
+      expect(conf(withDiscovery(composeRedis, seen))).toEqual({ "api→cache": "observed" });
+      const lan = {
+        key: "redis@10.0.0.7:6379",
+        kind: "cache" as const,
+        label: "redis",
+        tech: "redis",
+        endpoint: "10.0.0.7:6379",
+        evidence: ev("env", "inferred"),
+      };
+      expect(conf(withDiscovery({ ...composeRedis, nodes: [...composeRedis.nodes, lan] }, seen))).toEqual({ "api→redis@10.0.0.7:6379": "observed" });
+    });
+  });
+
   it("fades after a week, and with the service that used it", () => {
     expect(infra(merge(emptyTopology(), [used("api", redis, { lastSeen: "2026-10-01T12:00:00Z" })]))).toEqual(["postgres"]);
     expect(infra(merge(emptyTopology(), [used("left-the-project", redis)]))).toEqual(["postgres"]);

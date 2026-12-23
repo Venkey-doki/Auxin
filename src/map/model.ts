@@ -10,7 +10,7 @@
  *   added or kept, things you removed, nodes you added, and positions.
  * Your edits always win: a removed link stays removed however often it's found again.
  */
-import { endpointOf, sameNode } from "../flows/targets";
+import { endpointOf, isSeenOnly, sameNode } from "../flows/targets";
 import type { Service } from "../lib/types";
 
 export type NodeKind = "service" | "frontend" | "database" | "cache" | "queue" | "external";
@@ -234,9 +234,9 @@ export function kindTo(kind: NodeKind | undefined): EdgeKind {
  */
 export function keepEdge(t: TopologyFile, from: string, to: string, kind: EdgeKind, nodes: MapNode[] = []): TopologyFile {
   const k = edgeKey({ from, to });
-  for (const { key, kind, label, endpoint, evidence } of nodes) {
-    const isSeenOnly = evidence.length > 0 && evidence.every((e) => e.confidence === "observed");
-    if ((key === from || key === to) && isSeenOnly) t = addNode(t, { key, kind, label, ...(endpoint ? { endpoint } : {}) });
+  for (const n of nodes) {
+    const { key, kind, label, endpoint } = n;
+    if ((key === from || key === to) && isSeenOnly(n)) t = addNode(t, { key, kind, label, ...(endpoint ? { endpoint } : {}) });
   }
   return {
     ...t,

@@ -44,14 +44,29 @@ function parseAddress(endpoint: string | undefined, tech: string | undefined): A
   return address(host, Number(port), tech);
 }
 
-/** As in topology.rs: a name that only means something on the internet, unlike a container's name or an IP address. */
-const isPublic = (host: string) => host.includes(".") && !/^[\d.]+$|\.(local|internal|localhost|svc|lan|test)$/.test(host);
+const isIp = (host: string) => /^[\d.]+$|:/.test(host);
 
-/** Whether two addresses can't be the same server. A local one and a container's name can. */
-function isElsewhere(a: Address | undefined, b: Address | undefined): boolean {
-  if (!a || !b) return false;
-  if (a.host === b.host) return !!a.port && !!b.port && a.port !== b.port;
-  return [a, b].some((x) => x.host === "localhost") && [a, b].some((x) => isPublic(x.host));
+/** As in topology.rs: a name that only means something on the internet, unlike a container's name or an IP address. */
+const isPublic = (host: string) => host.includes(".") && !isIp(host) && !/\.(local|internal|localhost|svc|lan|test)$/.test(host);
+
+/** Whether two names are one host: the full name of a Kubernetes service starts with its short one. */
+function isSameHost(a: string, b: string): boolean {
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  return a === b || (long.startsWith(`${short}.`) && /\.svc(\.cluster\.local)?$/.test(long));
+}
+
+/** The domain of a MongoDB Atlas cluster. Its servers, which spans name, share only that with the name you connect to. */
+const atlasDomain = (host: string) => /\.[^.]+\.mongodb\.net$/.exec(host)?.[0];
+
+/**
+ * Whether two addresses can't be the same server. Only one on this machine has several: other containers
+ * know it by its container's name, where the port can differ from the published one, or by an IP address.
+ */
+function isElsewhere(a: Address, b: Address): boolean {
+  const otherPort = !!a.port && !!b.port && a.port !== b.port;
+  if (isSameHost(a.host, b.host)) return otherPort;
+  if (a.host !== "localhost" && b.host !== "localhost") return !atlasDomain(a.host) || atlasDomain(a.host) !== atlasDomain(b.host);
+  return [a, b].some((x) => isPublic(x.host) || (isIp(x.host) && otherPort));
 }
 
 /** The target as a node of its own, with a key like the ones discovery makes. */
@@ -70,36 +85,64 @@ export function endpointOf({ key, label }: Pick<ObservedNode, "key" | "label">):
   return at === label ? undefined : at;
 }
 
-function find(node: ObservedNode, at: Address | undefined, nodes: MapNode[]): MapNode | undefined {
+/** Nodes that can be a server. One named after its queue is that queue, never the server of another one. */
+const serversIn = (nodes: MapNode[]) => nodes.filter((n) => !n.service && !n.key.endsWith(`@${n.label}`));
+
+/** The node itself, or the one with its address. */
+function findKnown(node: ObservedNode, at: Address | undefined, nodes: MapNode[]): MapNode | undefined {
   const exact = nodes.find((n) => n.key === node.key);
-  if (exact) return exact;
-  // A node named after its queue is that queue, never the server of another one.
-  const servers = nodes.filter((n) => !n.service && !n.key.endsWith(`@${n.label}`));
-  const byAddress = servers.find((n) => {
-    const its = parseAddress(n.endpoint, n.tech);
-    return at && at.host === its?.host && at.port === its.port;
-  });
-  // Containers reach each other by their compose or Kubernetes name.
-  const server = byAddress ?? servers.find((n) => n.key.toLowerCase() === at?.host);
-  if (server) return server;
-  const alike = servers.filter((n) => {
+  if (exact || !at) return exact;
+  const servers = serversIn(nodes);
+  return (
+    servers.find((n) => {
+      const its = parseAddress(n.endpoint, n.tech);
+      return at.host === its?.host && at.port === its.port;
+    }) ??
+    // Containers reach each other by their compose or Kubernetes name.
+    servers.find((n) => isSameHost(n.key.toLowerCase(), at.host))
+  );
+}
+
+/** Whether only runs showed this node: no file has it, and you didn't add it. */
+export const isSeenOnly = ({ evidence }: MapNode) => evidence.length > 0 && evidence.every((e) => e.confidence === "observed");
+
+function canBe(n: MapNode, at: Address): boolean {
+  // Otherwise the order in which runs showed two servers would decide whether they are one.
+  if (isSeenOnly(n)) return false;
+  const its = parseAddress(n.endpoint, n.tech);
+  // One without an address is a container that publishes no port, unless you added it.
+  return its ? !isElsewhere(at, its) : n.manual || !isPublic(at.host);
+}
+
+/** The only node with that technology that it can be. */
+function guess(node: ObservedNode, at: Address | undefined, nodes: MapNode[]): MapNode | undefined {
+  const alike = serversIn(nodes).filter((n) => {
+    if (at && !canBe(n, at)) return false;
     if (n.tech) return n.tech === node.tech;
     // Nodes you added and images discovery doesn't know have only a name.
     const name = n.label.toLowerCase();
     return name === node.tech || (n.kind === node.kind && name === node.label.toLowerCase());
   });
-  return alike.length === 1 && !isElsewhere(at, parseAddress(alike[0].endpoint, alike[0].tech)) ? alike[0] : undefined;
+  return alike.length === 1 ? alike[0] : undefined;
 }
 
-/** The node a target is: the one that's there already, else a new one. */
+const find = (node: ObservedNode, at: Address | undefined, nodes: MapNode[]) => findKnown(node, at, nodes) ?? guess(node, at, nodes);
+
+/**
+ * What to record for a target: the node that has its address, else a new one. A guess isn't
+ * recorded, because it can turn out differently once the map has more nodes.
+ */
 export function targetNode(t: JourneyTarget, nodes: MapNode[]): ObservedNode {
   const made = newNode(t);
-  const { key, kind, label, tech } = find(made, address(t.host, t.port, t.tech), nodes) ?? made;
+  const { key, kind, label, tech } = findKnown(made, address(t.host, t.port, t.tech), nodes) ?? made;
   return { key, kind, label, tech };
 }
 
 /** The key of the node a target is, whether it's among `nodes` or not. */
-export const resolveTarget = (t: JourneyTarget, nodes: MapNode[]): string => targetNode(t, nodes).key;
+export function resolveTarget(t: JourneyTarget, nodes: MapNode[]): string {
+  const made = newNode(t);
+  return (find(made, address(t.host, t.port, t.tech), nodes) ?? made).key;
+}
 
 /** The node an observed one turned out to be, now that `nodes` are known. */
 export const sameNode = (node: ObservedNode, nodes: MapNode[]): MapNode | undefined => find(node, parseAddress(endpointOf(node), node.tech), nodes);

@@ -33,10 +33,10 @@ When a service sends OpenTelemetry spans, the databases, caches and queues in th
 The same server goes by several names, so Auxin first looks for a node that is on the map already, in this order:
 
 1. the same address. All names of this machine count as one (`localhost`, `127.0.0.1`, `host.docker.internal`, a socket), and a missing port is the technology's usual one. A host name that is a compose or Kubernetes name is that node;
-2. the only node with that technology, unless the addresses can't be the same server: two ports on one host, or this machine and a public address;
+2. the only node with that technology that it can be. Two different addresses are two servers, with these exceptions: a server on this machine can also be known by a container's name, or by an IP address with the same port; and a MongoDB Atlas cluster is known by the domain of its servers;
 3. otherwise a new node.
 
-This is done again whenever the map changes, so a node seen in a trace becomes the one discovery finds for it later. A server whose address no span tells is taken for the one another service named, if there is only one.
+Step 2 is a guess, so it's made anew whenever the map changes and never saved: `observed.json` keeps the address a run showed. It only looks at nodes from files and those you added, so it makes no difference in which order runs showed two servers. A server whose address no span tells is the exception: it's also taken for the one another service named, if there is only one.
 
 A node only traces showed goes away when it wasn't seen for 7 days. Keeping a link to it saves the node in `topology.json` too, so both stay. If you remove a node, it stays removed, also when a trace shows it under another name.
 

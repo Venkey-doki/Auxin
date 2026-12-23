@@ -35,10 +35,10 @@ vi.mock("../lib/api", () => ({
 }));
 
 import { api } from "../lib/api";
-import { emptyTopology } from "../map/model";
+import { edgeKey, emptyTopology, mergeTopology } from "../map/model";
 import { editTopology, knownNodes, loadTopology, useMap } from "../map/store";
 import { appendLogs } from "../state/logs";
-import { useStore } from "../state/store";
+import { selectServices, useStore } from "../state/store";
 import {
   blankBlock,
   blankStep,
@@ -762,6 +762,42 @@ describe("following a request's trace", () => {
     expect(useMap.getState().observed).toEqual([expect.objectContaining({ from: "gw", to: "cache" })]);
     expect(knownNodes().filter((n) => !n.service)).toHaveLength(1);
     useMap.setState({ file: emptyTopology(), discovery: null });
+  });
+
+  describe("what the spans of a request put on the map", () => {
+    const uses = (service: string, attributes: Record<string, string>, kind: Span["kind"] = "client") =>
+      span("", `${service} ${Object.values(attributes).join(" ")}`, { kind, service, attributes: Object.entries(attributes) });
+    const postgres = (host: string) => ({ "db.system": "postgresql", "server.address": host, "server.port": "5432" });
+    /** The links there are after sending the request once for each batch of spans. */
+    const linksAfter = async (...batches: Span[][]) => {
+      const doc = setup([step({ id: "a", url: "{{gw}}/users" })], { services: SERVICES, graceMs: 100 });
+      useMap.setState({ observed: [] });
+      for (const batch of batches) {
+        await sendStep(doc.path, first(doc));
+        add(...batch.map((s) => ({ ...s, traceId: out("a").traceId! })));
+        await pass(300);
+      }
+      const { root, file, observed, discovery } = useMap.getState();
+      return mergeTopology({ root: root!, services: selectServices(useStore.getState()), discovery, observed, file }).edges.map(edgeKey);
+    };
+
+    beforeEach(() => useMap.setState({ file: emptyTopology(), discovery: { nodes: [], edges: [] } }));
+    afterEach(() => useMap.setState({ file: emptyTopology(), discovery: null }));
+
+    it.each([
+      ["on the internet", "users-db.example.com", "orders-db.example.com"],
+      ["in the office", "10.0.0.5", "10.0.0.6"],
+      // Nothing says that these two are one.
+      ["here and in a container", "localhost", "db"],
+    ])("two servers are two nodes, whether they are seen at once or one after the other: %s", async (_, one, other) => {
+      const [a, b] = [uses("gw", postgres(one)), uses("model", postgres(other))];
+      const both = [`gw→postgres@${one}:5432`, `model→postgres@${other}:5432`];
+      expect(await linksAfter([a, b])).toEqual(both);
+      expect(await linksAfter([a], [b])).toEqual(both);
+      expect(await linksAfter([b], [a])).toEqual(both);
+      useMap.setState({ file: { ...emptyTopology(), removed: [`postgres@${one}:5432`] } });
+      expect(await linksAfter([a], [b])).toEqual([both[1]]);
+    });
   });
 
   it("ends waiting when a message is never picked up", async () => {

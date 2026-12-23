@@ -235,6 +235,18 @@ describe("what a request used, on the map", () => {
     expect(cards()).toEqual(["gw", "worker"]);
   });
 
+  it("is the node the project map links to, also when that is a guess", () => {
+    const cache = { ...redis("cache", "localhost:6379"), evidence: [{ source: "compose" as const, confidence: "declared" as const, detail: "" }] };
+    const own = "redis@my-redis:6379";
+    act(() => {
+      useMap.setState({ observed: [], discovery: { nodes: [cache], edges: [] } });
+      recordObserved("/w", [seen("gw", own, "cache", "redis"), seen("worker", "redis@localhost:6380", "cache", "redis")]);
+    });
+    used("a", { spans: [server, { ...get, attributes: Object.entries({ "db.system": "redis", "server.address": "my-redis" }) }], journeyState: "done" });
+    expect(cards()).toEqual(["gw", "worker", "cache"]);
+    expect(links()).toContain("gw to cache");
+  });
+
   it("shows where the request is while it's still going: the queue its message waits in, then the service that has it", () => {
     used("a", { spans: [server, get, send], journeyState: "live" });
     expect(play().pop()).toBe("gw: Passed, redis: Passed, emails: In progress");

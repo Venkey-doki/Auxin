@@ -74,6 +74,62 @@ describe("resolveTarget", () => {
     expect(resolveTarget(postgres("localhost", 5432), [remote])).toBe("postgres@localhost:5432");
   });
 
+  it.each([
+    ["two names on the internet", "users-db.example.com", "orders-db.example.com"],
+    ["two IP addresses", "10.0.0.5", "10.0.0.6"],
+    ["two IP addresses, by IPv6", "fd00::5", "fd00::6"],
+    ["two containers", "users-db", "orders-db"],
+    ["a container and a name on the internet", "users-db", "orders-db.example.com"],
+    ["an IP address and a name on the internet", "10.0.0.5", "orders-db.example.com"],
+  ])("servers with different addresses stay separate: %s", (_, one, other) => {
+    const known = found(`postgres@${one}:5432`, "database", "postgres", `${one}:5432`, "postgres");
+    for (const port of [5432, 5433]) expect(resolveTarget(postgres(other, port), [known])).toBe(`postgres@${other}:${port}`);
+    expect(resolveTarget(postgres(one, 5432), [known])).toBe(known.key);
+  });
+
+  it("a container's port on this machine may differ from its own, an IP address has the same one", () => {
+    const db = found("db", "database", "postgres", "localhost:5433");
+    expect(resolveTarget(postgres("my-db", 5432), [db])).toBe("db");
+    expect(resolveTarget(postgres("10.0.0.5", 5433), [db])).toBe("db");
+    expect(resolveTarget(postgres("10.0.0.5", 5432), [db])).toBe("postgres@10.0.0.5:5432");
+  });
+
+  it("a container that publishes no port isn't a server on the internet", () => {
+    for (const tech of ["postgres", null])
+      expect(resolveTarget(postgres("db.example.com"), [found("postgres", "database", tech)])).toBe("postgres@db.example.com:5432");
+    // You didn't say where the one you added is.
+    expect(resolveTarget(postgres("db.example.com"), [added("Postgres", "database")])).toBe("postgres");
+  });
+
+  it("knows a Kubernetes service by its short and its full name", () => {
+    const full = "cache.default.svc.cluster.local";
+    expect(resolveTarget(redis(full), [found("cache", "cache", "redis"), found("sessions", "cache", "redis")])).toBe("cache");
+    expect(resolveTarget(redis(full), [found("redis@cache:6379", "cache", "redis", "cache:6379", "redis")])).toBe("redis@cache:6379");
+    expect(resolveTarget(redis("cache.example.com"), [found("cache", "cache", "redis", "localhost:6379")])).toBe("redis@cache.example.com:6379");
+  });
+
+  it("knows an Atlas cluster by the servers that answer for it, which have other names in the same domain", () => {
+    const mongo = (host: string): JourneyTarget => ({ kind: "database", tech: "mongodb", label: "mongodb", host, port: 27017 });
+    const atlas = found("mongodb@cluster0.ab1cd.mongodb.net", "database", "mongodb", "cluster0.ab1cd.mongodb.net", "mongodb");
+    const local = found("mongo", "database", "mongodb", "localhost:27017");
+    expect(resolveTarget(mongo("atlas-x1-shard-00-01.ab1cd.mongodb.net"), [atlas, local])).toBe(atlas.key);
+    expect(resolveTarget(mongo("cluster0-shard-00-01.zz9zz.mongodb.net"), [atlas, local])).toBe("mongodb@cluster0-shard-00-01.zz9zz.mongodb.net:27017");
+    // With two clusters in the domain, nothing says whose server it is.
+    const orders = found("mongodb@orders.ab1cd.mongodb.net", "database", "mongodb", "orders.ab1cd.mongodb.net", "mongodb");
+    const server = "atlas-x1-shard-00-01.ab1cd.mongodb.net";
+    expect(resolveTarget(mongo(server), [atlas, orders])).toBe(`mongodb@${server}:27017`);
+  });
+
+  it("isn't taken for a server that only runs showed, unless its own address isn't known", () => {
+    const seen: MapNode = {
+      ...found("redis@localhost:6380", "cache", "redis", "localhost:6380", "redis"),
+      evidence: [{ source: "otel", confidence: "observed", detail: "" }],
+    };
+    expect(resolveTarget(redis("cache", 6379), [seen])).toBe("redis@cache:6379");
+    expect(resolveTarget(redis("my-redis", 6379), [seen, compose])).toBe("cache");
+    expect(resolveTarget(redis(), [seen])).toBe(seen.key);
+  });
+
   it("recognises nodes you added by hand, which name no technology", () => {
     expect(resolveTarget(redis("localhost", 6379), [added("Redis", "cache")])).toBe("redis");
     expect(resolveTarget(redis("localhost", 6379), [added("Redis", "cache", "localhost")])).toBe("redis");
@@ -123,6 +179,13 @@ describe("targetNode", () => {
 
   it("describes the node that's there already", () => {
     expect(targetNode(redis("localhost", 6379), [compose])).toEqual({ key: "cache", kind: "cache", label: "cache", tech: "redis" });
+  });
+});
+
+describe("targetNode, for what a run showed", () => {
+  it("is what was seen, not a guess, because the guess can change", () => {
+    expect(targetNode(redis("10.0.0.7", 6379), [compose]).key).toBe("redis@10.0.0.7:6379");
+    expect(targetNode(redis(), [compose]).key).toBe("redis@redis");
   });
 });
 
