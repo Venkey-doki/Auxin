@@ -34,8 +34,9 @@ const MAX_ATTRS: usize = 128;
 const MAX_EVENTS: usize = 32;
 const MAX_VALUE: usize = 16 * 1024;
 const CUT: &str = "… (cut at 16 KB)";
-/// Kept before others when a span has more than `MAX_ATTRS`.
-const KEEP_FIRST: [&str; 7] = ["gen_ai.", "llm.", "langfuse.", "openinference.", "db.", "messaging.", "http."];
+/// Kept before others when a span has more than `MAX_ATTRS`. OpenInference puts the prompt and
+/// the answer in `input.value` and `output.value`.
+const KEEP_FIRST: [&str; 9] = ["gen_ai.", "llm.", "langfuse.", "openinference.", "input.value", "output.value", "db.", "messaging.", "http."];
 /// How far links are followed from the traces asked for: queues in a row, and traces in all.
 const MAX_LEVELS: usize = 8;
 const MAX_TRACES: usize = 200;
@@ -318,9 +319,10 @@ fn attributes(all: &[KeyValue]) -> Vec<(String, String)> {
     let mut kept: Vec<&KeyValue> = all.iter().collect();
     if kept.len() > MAX_ATTRS {
         kept.sort_by_cached_key(|kv| {
-            // One of many messages (`llm.input_messages.3.…`): the model and token counts matter more.
-            let numbered = kv.key.split('.').any(|part| part.parse::<u32>().is_ok());
-            if KEEP_FIRST.iter().any(|p| kv.key.starts_with(p)) { usize::from(numbered) } else { 2 }
+            // Then by the numbers in the name, none first: the model, the token counts and the answer
+            // (`llm.output_messages.0.…`) matter more than a long history (`llm.input_messages.57.…`).
+            let numbers: Vec<u32> = kv.key.split('.').filter_map(|part| part.parse().ok()).collect();
+            (!KEEP_FIRST.iter().any(|p| kv.key.starts_with(p)), numbers)
         });
         kept.truncate(MAX_ATTRS);
     }
@@ -827,6 +829,38 @@ mod tests {
         let s = received(with_attrs(messages.chain([kv("llm.model_name", "m"), num("llm.token_count.total", 9)]).collect()));
         assert_eq!((s.attributes.len(), attr(&s, "llm.model_name"), attr(&s, "llm.token_count.total")), (128, Some("m"), Some("9")));
         assert!(attr(&s, "llm.input_messages.0.message.content").is_some() && attr(&s, "llm.input_messages.299.message.content").is_none());
+    }
+
+    #[test]
+    fn a_long_conversation_keeps_its_answer() {
+        // A message of the history (its number goes in `#`), then the answer's text and tool call:
+        // OpenInference's names, then OpenLLMetry's.
+        let styles = [
+            ("llm.input_messages.#.message", "llm.output_messages.0.message.content", "llm.output_messages.0.message.tool_calls.0.tool_call.function.name"),
+            ("gen_ai.prompt.#", "gen_ai.completion.0.content", "gen_ai.completion.0.tool_calls.0.name"),
+        ];
+        for (message, text, tool) in styles {
+            let message = |i: usize, k: &str| format!("{}.{k}", message.replace('#', &i.to_string()));
+            for messages in [10, 61, 62, 70, 300] {
+                // In the order an SDK learns them: the answer comes last.
+                let mut all: Vec<_> = (0..messages).flat_map(|i| ["role", "content"].map(|k| kv(&message(i, k), "x"))).collect();
+                all.extend([kv("input.value", "question"), num("llm.token_count.total", 9), kv("output.value", "answer")]);
+                all.extend([kv(text, "answer"), kv(tool, "search_orders")]);
+                let total = all.len();
+                let s = received(with_attrs(all));
+                assert_eq!(s.attributes.len(), total.min(MAX_ATTRS));
+                assert_eq!((attr(&s, "input.value"), attr(&s, "output.value")), (Some("question"), Some("answer")), "{messages}");
+                assert_eq!((attr(&s, text), attr(&s, tool)), (Some("answer"), Some("search_orders")), "{messages}");
+                assert_eq!((attr(&s, "llm.token_count.total"), attr(&s, &message(0, "content"))), (Some("9"), Some("x")), "{messages}");
+            }
+        }
+    }
+
+    #[test]
+    fn one_message_of_many_parts_leaves_room_for_the_answer() {
+        let parts = (0..200).map(|i| kv(&format!("llm.input_messages.0.message.contents.{i}.message_content.text"), "part"));
+        let s = received(with_attrs(parts.chain([kv("llm.output_messages.0.message.content", "the answer")]).collect()));
+        assert_eq!((s.attributes.len(), attr(&s, "llm.output_messages.0.message.content")), (MAX_ATTRS, Some("the answer")));
     }
 
     #[test]
