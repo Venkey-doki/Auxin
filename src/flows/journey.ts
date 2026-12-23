@@ -74,7 +74,7 @@ const keyOf = (traceId: string, spanId: string) => `${traceId}:${spanId}`;
 const DATABASES: Record<string, string> = { postgresql: "postgres", "microsoft.sql_server": "mssql", "oracle.db": "oracle" };
 /** Compatible servers the project map files under one technology. */
 const SAME_TECH: Record<string, string> = { mariadb: "mysql", valkey: "redis", keydb: "redis", opensearch: "elasticsearch" };
-const QUEUES: Record<string, string> = {
+export const QUEUES: Record<string, string> = {
   sqs: "SQS",
   sns: "SNS",
   kafka: "Kafka",

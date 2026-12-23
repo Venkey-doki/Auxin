@@ -4,7 +4,7 @@
  * looked for before a new one is made up. Pure, so every rule is testable.
  */
 import type { MapNode, Observation } from "../map/model";
-import type { JourneyTarget } from "./journey";
+import { QUEUES, type JourneyTarget } from "./journey";
 
 type ObservedNode = NonNullable<Observation["node"]>;
 
@@ -148,3 +148,6 @@ export function resolveTarget(t: JourneyTarget, nodes: MapNode[]): string {
 
 /** The node an observed one turned out to be, now that `nodes` are known. */
 export const sameNode = (node: ObservedNode, nodes: MapNode[]): MapNode | undefined => find(node, parseAddress(endpointOf(node), node.tech), nodes);
+
+/** Whether it's a cloud service and not one of its queues: a call that lists them, or a message to a phone. */
+export const namesNoQueue = ({ tech, label }: JourneyTarget): boolean => CLOUD_QUEUES.has(tech) && label === (QUEUES[tech] ?? tech);

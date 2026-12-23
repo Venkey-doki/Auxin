@@ -798,6 +798,19 @@ describe("following a request's trace", () => {
       useMap.setState({ file: { ...emptyTopology(), removed: [`postgres@${one}:5432`] } });
       expect(await linksAfter([a], [b])).toEqual([both[1]]);
     });
+
+    it("a call to SQS or SNS that names no queue adds none", async () => {
+      const sqs = { "messaging.system": "aws_sqs", "rpc.system": "aws-api", "rpc.service": "SQS" };
+      const calls = [
+        uses("gw", { ...sqs, "rpc.method": "GetQueueUrl" }),
+        uses("gw", { ...sqs, "rpc.method": "SendMessage", "messaging.destination.name": "emails" }, "producer"),
+        uses("model", { ...sqs, "rpc.method": "ReceiveMessage", "messaging.destination.name": "emails" }, "consumer"),
+        uses("model", { ...sqs, "rpc.method": "ListQueues" }),
+        uses("model", { "rpc.system": "aws-api", "rpc.service": "SNS", "rpc.method": "ListTopics" }),
+      ];
+      expect(await linksAfter([calls[0], calls[3], calls[4]])).toEqual([]);
+      expect(await linksAfter(calls)).toEqual(["gw→sqs@emails", "model→sqs@emails"]);
+    });
   });
 
   it("ends waiting when a message is never picked up", async () => {

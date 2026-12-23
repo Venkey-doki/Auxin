@@ -13,7 +13,7 @@ import { serviceKey } from "../map/model";
 import { knownNodes, recordObserved } from "../map/store";
 import { buildJourney, type JourneyKind, type JourneyStep } from "./journey";
 import { spanHops, spanLinks } from "./spans";
-import { targetNode } from "./targets";
+import { namesNoQueue, targetNode } from "./targets";
 import { allSteps, DEFAULT_NETWORK, mapSteps, parseFlow, serializeFlow, slugify, type FlowDoc, type FlowStep, type KV } from "./model";
 import { activeEnvName, rk, serviceIdFor, servicePorts, sliceOf, updateSlice, useFlows, varSources, writeTo } from "./store";
 import type { VarSources } from "./vars";
@@ -405,7 +405,7 @@ function observeSpans(root: string, spans: Span[], { requestId = "a request", tr
   const used = journeyOf({ spans, traceId }).flatMap(({ service, target }) => {
     const from = key(service);
     // Not outside calls: until the rest of its spans arrive, one can be a call to a service here, or how a message was sent.
-    if (!from || !target || target.kind === "external") return [];
+    if (!from || !target || target.kind === "external" || namesNoQueue(target)) return [];
     const node = targetNode(target, nodes);
     const what = target.kind === "queue" ? `queue ${target.label}` : target.label;
     return [{ from, to: node.key, source: "otel" as const, detail: `${service} used ${what} in the spans of ${requestId}`, node }];
