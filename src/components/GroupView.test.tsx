@@ -9,6 +9,8 @@ vi.mock("../lib/api", () => ({
   api: {
     saveConfig: vi.fn(async () => undefined),
     checkPort: vi.fn(async (port: number) => rust.open.has(port)),
+    // As on Windows, where it can't be told what a service listens on.
+    listeningPorts: vi.fn(async () => ({ 1: null })),
     start: vi.fn(async ({ id }: { id: string }) => {
       rust.started.push(id);
       setStatus(id, "running");
@@ -32,7 +34,7 @@ let root: Root;
 let host: HTMLElement;
 
 const setStatus = (id: string, status: ProcStatus) =>
-  useStore.setState((s) => ({ runtime: { ...s.runtime, [id]: { ...s.runtime[id], status, startedAt: Date.now() } } }));
+  useStore.setState((s) => ({ runtime: { ...s.runtime, [id]: { ...s.runtime[id], status, pid: 1, startedAt: Date.now() } } }));
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const button = (text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
 const click = (text: string) => act(async () => button(text)!.click());
@@ -86,6 +88,7 @@ afterEach(() => {
   act(() => {
     stopAll();
     root.unmount();
+    vi.advanceTimersByTime(250); // the look that was still to come
   });
   host.remove();
   vi.useRealTimers();

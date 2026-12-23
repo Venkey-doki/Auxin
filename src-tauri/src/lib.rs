@@ -80,6 +80,20 @@ async fn sample_connections(groups: Vec<(String, u32)>, port_owner: std::collect
     tauri::async_runtime::spawn_blocking(move || conns::sample_connections(&groups, &port_owner)).await.unwrap_or_default()
 }
 
+/// The TCP ports that the services with these process ids listen on; null where that can't be told.
+#[tauri::command]
+async fn listening_ports(pids: Vec<u32>) -> std::collections::HashMap<u32, Option<Vec<u16>>> {
+    tauri::async_runtime::spawn_blocking(move || conns::listening_ports(&pids)).await.unwrap_or_default()
+}
+
+/// The running containers of the Compose project a command in `cwd` starts, each as the ports it publishes.
+#[tauri::command]
+async fn compose_containers(cwd: String, file: Option<String>, env: Vec<(String, String)>) -> Option<Vec<Vec<(u16, u16)>>> {
+    // The variables the service itself runs with: they can point at another Docker.
+    let look = move || conns::compose_containers(std::path::Path::new(&cwd), file.as_deref(), &[process::shell_env().clone(), env].concat());
+    tauri::async_runtime::spawn_blocking(look).await.ok().flatten()
+}
+
 fn scan_folder(path: &std::path::Path) -> Vec<scan::DetectedService> {
     let mut found = scan::scan(path);
     scan::add_shell_langfuse(&mut found, || process::shell_env());
@@ -232,6 +246,8 @@ pub fn run() {
             send_input,
             running_services,
             check_port,
+            listening_ports,
+            compose_containers,
             load_config,
             save_config,
             open_in_editor,
@@ -296,6 +312,22 @@ mod tests {
             drop(listener);
             assert!(!tauri::async_runtime::block_on(check_port(port)), "{host} is closed");
         }
+    }
+
+    #[test]
+    fn a_service_is_on_the_ports_its_own_process_listens_on() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let me = std::process::id();
+        let ports = tauri::async_runtime::block_on(listening_ports(vec![me])).remove(&me).unwrap();
+        // Windows has no lsof to ask.
+        assert_eq!(ports.map(|p| p.contains(&port)), cfg!(unix).then_some(true));
+    }
+
+    #[test]
+    fn a_folder_without_a_compose_file_has_no_containers_to_ask_about() {
+        let folder = tempfile::tempdir().unwrap().path().to_string_lossy().into_owned();
+        assert_eq!(tauri::async_runtime::block_on(compose_containers(folder, None, vec![])), None);
     }
 
     #[test]

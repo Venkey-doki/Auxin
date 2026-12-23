@@ -37,7 +37,7 @@ export interface DetectedService {
 
 /** How to tell that a service a group just started is ready for the ones after it. */
 export type ReadyRule =
-  /** Its port accepts connections; without a known port, it has stayed up for 2 s. */
+  /** It listens on its port; without a known port, it has stayed up for 2 s. */
   | { kind: "auto" }
   | { kind: "port"; port: number }
   /** It printed this text (plain text, any case). */

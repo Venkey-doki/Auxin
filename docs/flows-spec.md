@@ -19,17 +19,23 @@ It must work for any project:
 
 | Rule | Ready when |
 |---|---|
-| automatic (default) | its port accepts connections; without a known port, it has stayed up for 2 s or finished with code 0, and its log doesn't say that a port is taken |
-| `port` | that port accepts connections |
+| automatic (default) | it listens on its port; without a known port, it has stayed up for 2 s or finished with code 0 |
+| `port` | it listens on that port |
 | `log` | it printed this text since it was started |
 | `delay` | that much time has passed |
 | `exit` | it finished with code 0 |
 
 A start ends early, saying why and what never started, when a service crashes or is stopped, isn't ready within 60 s (except with `delay`), or would need a port another program holds. That goes for a service that was ready already, too, as long as others are still waited for. Services already started keep running. A service that has been up for over 60 s counts as ready, unless its rule is `exit`.
 
-- A service that finished cleanly but left its port open is up, not blocked by that port: `docker compose up -d` ends while its containers carry on. Auxin only knows this about runs since it was opened.
-- The port a service had last time is only a guess, as dev servers move on to the next free one. When it's in use, the service is started anyway, and is ready once it says which port it uses and that one accepts connections. A line like "Port 3000 is in use" never counts as saying so. If the service quits or runs out of time after such a line, the message quotes it.
-- `docker run -p 5433:5432` is on port 5433, whatever port its log gives. With `docker compose up`, which can publish a port as another one, a container announcing its port is enough.
+**Listening** is what the system says, not what the log says. While a group starts, Auxin asks `ps` which processes a service consists of (its process group and everything started from it) and `lsof` which ports those listen on: one look every 250 ms for all the services that wait, about 50 ms each. So someone else's port never counts, whoever has it. When that's what keeps a service from being ready, the message says so: "Port 3000 is already in use by web".
+
+- **Its port** is the one in its command, its `PORT` variable or its `.env`. A port its log names, or the one it had last time, will do too, if the service itself listens there.
+- **A dev server that moves on** because its port is taken is ready once it listens on the port its log names, or has stayed on a single other port for 2 s. Debugger ports don't count. As long as its own port is free, it's still waited for.
+- **A port in its log that something else has** is taken for one the service uses ("polling localhost:7233"), so it's no reason to wait. The exception is the system's own error, "address already in use": then the service isn't ready until it listens somewhere. A service that finishes with code 0 after naming a port that something else has counts as failed; give a job that does this the rule `exit`.
+- **`docker compose up`** is ready once Docker says that containers of that compose project are running, or, with a port rule, that they publish that port. Containers left running by an earlier session count. That's before the program inside accepts requests; a `log` rule can wait for that.
+- **`docker run -p 5433:5432`** is ready when port 5433 accepts connections, whatever port its log gives.
+- **When it can't be told**, only the port being open counts, unless another service is known to have it: its own port if it has one, else the one its log names. This is weaker: a port that something else opens during the start counts too, and so does one that the log names because the service uses it. It's used on Windows, without `lsof`, and for commands that leave the work to processes elsewhere: Docker or Podman inside a script, Gradle's daemon, `sudo`. For `podman compose up`, and any Compose on Windows, it means staying up for 2 s.
+- A command that starts a daemon in some other way needs a `log` or `delay` rule if its port is known, as that port is never its own. A service that finished cleanly but left its port open is up, though, and isn't started again.
 - A service restarted during a start has to be ready again before the next stage starts.
 - A start keeps the order and rules it began with; changes apply from the next one. A service runs with the command and variables it has when its turn comes.
 
@@ -179,7 +185,7 @@ Goal: when services are added to a flow, the canvas already shows plausible arro
 ### 4.1 Knowing each service's port
 
 Ports are taken from, in order:
-1. the port announced in its logs while running (existing `detectPort`)
+1. the port announced in its logs while running (existing `detectPorts`), corrected to one it really listens on when the log names another one first
 2. `PORT` in its `.env*` files (existing scanner)
 3. `--port`/`-p`/`PORT=` in its start command
 4. `port=` in a Python `__main__` block (existing scanner)
@@ -383,7 +389,7 @@ Each can come later without changing the file format; `version` is bumped if it 
 
 - **Rust module names:** `workspace_files.rs` (not `flows.rs`), plus `deps.rs` and `conns.rs`.
 - **JSON bodies with unquoted placeholders** (`{"n": {{count}}}`) are saved as `{"jsonText": "…"}` so they round-trip exactly.
-- **Remembered ports:** Auxin remembers the last port each service announced (`lastPort` in its settings), so `{{service}}` resolves while the service is stopped.
+- **Remembered ports:** Auxin remembers the last port each service announced, unless something else has that port (`lastPort` in its settings), so `{{service}}` resolves while the service is stopped.
 - **Default pass/fail:** a request with no checks passes when its status is below 400 (shown as an implicit "status < 400" check). A failed `extract` also fails the request, so later requests never run with a missing value.
 - **Single Send:** single Send reuses values extracted by earlier single sends, as well as by runs, so requests can be tried one by one.
 - **Excluded trace lines:** a log line tagged with a *different* `aux-…` request id is excluded from a trace, even if it shares a value (e.g. a job id) with this request.

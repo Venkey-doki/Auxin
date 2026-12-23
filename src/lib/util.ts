@@ -12,37 +12,29 @@ export function uid(prefix = ""): string {
 }
 
 const ANNOUNCE = /\b(listening|listen|running on|started|serving|server|ready|available)\b|\b(local|network):/i;
-const PORT_URL = /(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d{2,5})\b/;
-const PORT_WORD = /\bport\s*[:=]?\s*(\d{2,5})\b/i;
-/** The gaps are short, so a long line costs little. */
-const TAKEN = [
-  /\bEADDRINUSE\b|\blisten EACCES\b/,
-  /\b(port|address)\b.{0,40}\b(in use|being used|not available|already allocated)\b/i,
-  /\balready (running|listening|started)\b.{0,40}\bport\b/i,
-  /\bconnection in use:/i, // Gunicorn
-  /\bonly one usage of each socket address\b/i, // Windows
-  /\bidentify and stop the process\b/i, // Spring Boot
-];
-
-/**
- * Whether a line says that the service can't have the port it wants ("Something is already running
- * on port 3000"). A debugger's port doesn't count: the service runs on without it.
- */
-export function saysPortTaken(plain: string): boolean {
-  return TAKEN.some((r) => r.test(plain)) && !/\b(debugger|inspector|e-?mail)\b/i.test(plain);
-}
+/** Also as Node and Go write "any address": ":::3000" and " :3000". */
+const PORT_URL = /(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|::|\s):(\d{2,5})\b/g;
+const PORT_WORD = /\bport\s*[:=]?\s*(\d{2,5})\b/gi;
 
 /**
  * Pulls the port a dev server announces ("Listening on http://localhost:3000").
- * Only announcement lines count, so "Connected to Redis at :6379" is ignored; so are Node's
- * "Debugger listening on ws://127.0.0.1:9229" and a port that is taken.
+ * Only announcement lines count, so "Connected to Redis at :6379" is ignored; so is Node's
+ * "Debugger listening on ws://127.0.0.1:9229". They needn't be the service's own: "Port 3000 is in use,
+ * using available port 3001 instead" and "Worker started, polling localhost:7233" name others too.
  */
-export function detectPort(plain: string): number | undefined {
-  if (!ANNOUNCE.test(plain) || /\b(connect(ed|ing)?|to redis|database|db at|debugger)\b/i.test(plain) || saysPortTaken(plain)) return undefined;
-  const m = PORT_URL.exec(plain) || PORT_WORD.exec(plain);
-  if (!m) return undefined;
-  const n = Number(m[1]);
-  return n >= 80 && n <= 65535 ? n : undefined;
+export function detectPorts(plain: string): number[] {
+  if (!ANNOUNCE.test(plain) || /\b(connect(ed|ing)?|to redis|database|db at|debugger)\b/i.test(plain)) return [];
+  return [...plain.matchAll(PORT_URL), ...plain.matchAll(PORT_WORD)].map((m) => Number(m[1])).filter((n) => n >= 80 && n <= 65535);
+}
+
+/**
+ * The port that the system wouldn't give a service, 0 if the line doesn't say which. This goes by the system's
+ * own error, which reads the same whatever the service is written in.
+ */
+export function refusedPort(plain: string): number | undefined {
+  if (!/\bEADDRINUSE\b|\baddress already in use\b/i.test(plain)) return undefined;
+  const n = Number(/.*[:,]\s?(\d{2,5})\b/.exec(plain)?.[1]);
+  return n >= 80 && n <= 65535 ? n : 0;
 }
 
 export function formatUptime(ms: number): string {

@@ -103,6 +103,12 @@ export interface AuxinFile {
   text: string;
 }
 
+/** Ports by the process id of the service that listens on them; null where that can't be told. */
+export type Listening = Record<number, number[] | null>;
+
+/** A port a container publishes: on this machine, and the one inside the container it leads to. */
+export type Published = [outside: number, inside: number];
+
 export const api = {
   scanWorkspace: (root: string) => invoke<DetectedService[]>("scan_workspace", { root }),
   inspectFolder: (path: string) => invoke<DetectedService | null>("inspect_folder", { path }),
@@ -111,6 +117,10 @@ export const api = {
   sendInput: (id: string, text: string) => invoke<void>("send_input", { id, text }),
   running: () => invoke<[string, number][]>("running_services"),
   checkPort: (port: number) => invoke<boolean>("check_port", { port }),
+  /** What the services with these process ids listen on themselves. */
+  listeningPorts: (pids: number[]) => invoke<Listening>("listening_ports", { pids }),
+  /** The running containers of the Compose project in this folder, or of this file; null if Docker can't say. */
+  composeContainers: (cwd: string, file: string | null, env: [string, string][]) => invoke<Published[][] | null>("compose_containers", { cwd, file, env }),
   loadConfig: () => invoke<string | null>("load_config"),
   saveConfig: (json: string) => invoke<void>("save_config", { json }),
   openInEditor: (path: string) => invoke<void>("open_in_editor", { path }),
