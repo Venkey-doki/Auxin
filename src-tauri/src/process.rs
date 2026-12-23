@@ -64,6 +64,8 @@ struct Running {
 
 pub struct Manager<R: Runtime = Wry> {
     procs: Mutex<HashMap<String, Running>>,
+    /// Nothing may start any more: nobody would stop it.
+    closing: AtomicBool,
     log_tx: Sender<LogLine>,
     app: AppHandle<R>,
     /// Where the start helpers are written.
@@ -84,7 +86,7 @@ impl<R: Runtime> Manager<R> {
             shell_env();
         });
         let helpers = app.path().app_data_dir().ok().map(|d| d.join("helpers"));
-        Self { procs: Mutex::new(HashMap::new()), log_tx, app, helpers }
+        Self { procs: Mutex::new(HashMap::new()), closing: AtomicBool::new(false), log_tx, app, helpers }
     }
 
     /// What makes a service's programs load the start helpers. Nothing while the receiver is off. It gets both,
@@ -127,10 +129,6 @@ impl<R: Runtime> Manager<R> {
     }
 
     pub fn start(&self, spec: StartSpec) -> Result<u32, String> {
-        let mut procs = self.procs.lock().unwrap();
-        if let Some(r) = procs.get(&spec.id) {
-            return Err(format!("already running (pid {})", r.pid));
-        }
         if !std::path::Path::new(&spec.cwd).is_dir() {
             return Err(format!("folder not found: {}", spec.cwd));
         }
@@ -166,6 +164,14 @@ impl<R: Runtime> Manager<R> {
             cmd.process_group(0);
         }
 
+        // Only now, because reading files can take any time, and stopping and quitting wait for this.
+        let mut procs = self.procs.lock().unwrap();
+        if let Some(r) = procs.get(&spec.id) {
+            return Err(format!("already running (pid {})", r.pid));
+        }
+        if self.closing.load(Ordering::SeqCst) {
+            return Err("Auxin is closing".into());
+        }
         let mut child: Child = cmd.spawn().map_err(|e| format!("could not start: {e}"))?;
         let pid = child.id();
         let stop_requested = Arc::new(AtomicBool::new(false));
@@ -245,6 +251,7 @@ impl<R: Runtime> Manager<R> {
     pub fn shutdown_all(&self) {
         let pids: Vec<(u32, bool)> = {
             let procs = self.procs.lock().unwrap();
+            self.closing.store(true, Ordering::SeqCst);
             procs.values().map(|r| (r.pid, r.stop_requested.swap(true, Ordering::SeqCst))).collect()
         };
         if pids.is_empty() {
@@ -681,6 +688,53 @@ mod tests {
         // With a value of its own in Auxin, the file's never counted.
         assert_eq!(start("node", &[("NODE_OPTIONS", "")]), [true, shell[1]]);
         assert_eq!(start("python", &[("PYTHONPATH", "lib")]), [shell[0], true]);
+    }
+
+    fn named_pipe(path: &Path) {
+        let path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    }
+
+    /// Starts a service with the helper on another thread. Returns what gets the outcome.
+    fn start_with_helper(manager: &Arc<Manager<tauri::test::MockRuntime>>, id: &str, cwd: &Path) -> Receiver<Result<u32, String>> {
+        let (tell, told) = mpsc::channel();
+        let (manager, spec) = (
+            manager.clone(),
+            StartSpec { id: id.into(), command: "sleep 30".into(), cwd: cwd.to_string_lossy().into(), live_helper: true, ..Default::default() },
+        );
+        thread::spawn(move || tell.send(manager.start(spec)));
+        told
+    }
+
+    #[test]
+    fn an_env_file_that_is_a_named_pipe_keeps_no_service_from_starting() {
+        // Tools that keep secrets off the disk provide it like that. Reading it waits until they write.
+        let (dir, manager, ..) = with_receiver();
+        named_pipe(&dir.path().join(".env"));
+        let told = start_with_helper(&manager, "api", dir.path());
+        assert!(told.recv_timeout(Duration::from_secs(5)).expect("it starts").is_ok());
+        manager.shutdown_all();
+    }
+
+    #[test]
+    fn a_start_that_waits_for_a_file_keeps_nothing_else_waiting() {
+        let (dir, manager, ..) = with_receiver();
+        let helper = dir.path().join("Application Support/helpers/node/auxin-live.cjs");
+        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        named_pipe(&helper);
+        let started = start_with_helper(&manager, "slow", dir.path());
+        thread::sleep(Duration::from_millis(200));
+        let (tell, told) = mpsc::channel();
+        let other = manager.clone();
+        thread::spawn(move || tell.send(other.running()));
+        let running = told.recv_timeout(Duration::from_secs(5));
+        // Lets the read end.
+        std::fs::write(&helper, "an older version").unwrap();
+        assert_eq!(running.expect("an answer"), []);
+        started.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        manager.shutdown_all();
+        // One that is only ready now would be left running.
+        assert!(manager.start(StartSpec { id: "late".into(), command: "sleep 30".into(), cwd: "/".into(), ..Default::default() }).is_err());
     }
 
     #[test]
