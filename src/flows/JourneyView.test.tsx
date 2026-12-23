@@ -13,6 +13,7 @@ import { appendLogs, clearLogs } from "../state/logs";
 import { useStore } from "../state/store";
 import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
 import openinference from "./fixtures/ai/openinference-0.1.json";
+import pydanticAi from "./fixtures/ai/pydantic-ai-2.json";
 import { buildJourney, type JourneyStep } from "./journey";
 import { JourneyView, type JourneyViewProps } from "./JourneyView";
 
@@ -414,6 +415,7 @@ describe("agents, models and tools", () => {
   it.each([
     ["GenAI", aiSdk7],
     ["OpenInference", openinference],
+    ["Pydantic AI", pydanticAi],
   ])("no prompt or answer is on screen until it's opened (%s)", async (_, fixture) => {
     const secret = /order 42|warehouse|shipped/;
     const steps = buildJourney(fixture as unknown as Span[], []);
@@ -810,6 +812,16 @@ describe("a long journey", () => {
     await show({ inFlight: true });
     expect(pane().scrollTop).toBe(0);
     expect(row("step 300.")).toBeUndefined();
+  });
+
+  it("goes there too when it was a step of an earlier request that had the focus", () => {
+    const focusRef = { current: `${"b".repeat(32)}:step 2.` };
+    mount({ steps: many, open: `${T1}:step 300.`, focusRef });
+    scrollTo(pane().scrollTop);
+    expect(topOf(row("step 300."))).toBe(HEAD);
+    // It never had the focus, and the next journey isn't to look for the old one either.
+    expect(document.activeElement).toBe(document.body);
+    expect(focusRef.current).toBeNull();
   });
 
   it("stays at the top when the opened step is in view, though not all of it", () => {

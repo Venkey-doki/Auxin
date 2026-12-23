@@ -14,6 +14,7 @@ PORTS = os.environ.get("AUXIN_LIVE_PORTS", "").split(",")
 AUXIN = tuple("http://%s:%s/" % (host, port) for host in ("127.0.0.1", "localhost") for port in PORTS)
 EVERY_S = 0.05
 TIMEOUT_S = 2
+FORK_WAIT_S = 0.2
 MAX_WAITING = 2048
 # Auxin keeps 16 KB of a text, once it has masked secrets in it, and takes 8 MB at a time.
 MAX_TEXT = 32 * 1024
@@ -25,6 +26,8 @@ REQUEST = (
 
 # Spans that have begun, on their way to the thread that reports them. That one starts with the first span.
 waiting = None
+# Ends that thread, once it has reported those.
+end_thread = None
 
 
 def quietly(run, *args):
@@ -50,7 +53,7 @@ def follow(sdk):
 
 
 def began(span):
-    global waiting
+    global waiting, end_thread
     # One that isn't sampled is never sent, so its end wouldn't come.
     if not span.get_span_context().trace_flags & 1:
         return
@@ -60,30 +63,50 @@ def began(span):
         # usual ones, and a mix of both kinds could stop the whole service.
         from _queue import SimpleQueue
 
-        spans, running = SimpleQueue(), SimpleQueue()
-        start_new_thread(report_all, (spans, running))
+        spans, running, ending = SimpleQueue(), SimpleQueue(), allocate_lock()
+        ending.acquire()
+        thread = start_thread(lambda: report_all(spans, running, ending))
         # Up to 3.9, Python crashes if it ends before a thread that it was asked for has begun.
         running.get(timeout=TIMEOUT_S)
-        waiting = spans
+
+        def end():
+            ending.release()
+            spans.put(None)
+            running.get(timeout=FORK_WAIT_S)
+            # Python is done with the thread, but the system may need a moment more.
+            thread.join(FORK_WAIT_S) if thread else sleep(0.001)
+
+        waiting, end_thread = spans, end
     if spans.qsize() < MAX_WAITING:
         spans.put(span)
 
 
+def before_fork():
+    """Ends the thread: what it holds at that moment would stay locked in the new process, and Python 3.12 and later
+    warn about that. The next span starts another one, in both processes."""
+    global waiting
+    if waiting is not None:
+        waiting = None
+        quietly(end_thread)
+
+
 def forked():
-    """A forked process doesn't have the thread, so its first span starts another."""
+    """Another thread can have started a span since, and with it a thread that this process doesn't have."""
     global waiting
     waiting = None
 
 
-def report_all(spans, running):
+def report_all(spans, running, ending):
     running.put(True)
-    while True:
+    ended = False
+    while not ended:
         batch = [spans.get()]
-        sleep(EVERY_S)
+        ended = ending.acquire(timeout=EVERY_S)
         while not spans.empty():
             batch.append(spans.get())
         quietly(report, batch)
         del batch
+    running.put(False)
 
 
 def report(spans):
@@ -247,12 +270,21 @@ def run_next():
 
 # SimpleQueue came with 3.7.
 if sys.version_info >= (3, 7):
-    from _thread import start_new_thread
+    from _thread import allocate_lock
     from time import sleep
+
+    try:
+        # Since 3.13, one can wait for the end of such a thread.
+        from _thread import start_joinable_thread as start_thread
+    except ImportError:
+        from _thread import start_new_thread
+
+        def start_thread(run):
+            start_new_thread(run, ())
 
     sys.meta_path.insert(0, Finder)
     if hasattr(os, "register_at_fork"):
-        os.register_at_fork(after_in_child=forked)
+        os.register_at_fork(before=before_fork, after_in_child=forked)
     for known in list(HOOKS):
         if known in sys.modules:
             loaded(known, sys.modules[known])

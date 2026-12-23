@@ -231,24 +231,44 @@ ${START}tracer.start_span("job"); time.sleep(0.2)`);
     expect(names()).toEqual(["job"]);
   });
 
-  it("reports from a forked process too", async () => {
-    // As gunicorn and Celery run their workers. New Pythons warn about a fork when there are threads, and
-    // the real SDK's batch processor always has one.
-    const result = await run(
-      `${START}
-tracer.start_span("parent"); time.sleep(0.2)
-if os.fork() == 0:
-    tracer.start_span("child"); time.sleep(0.2)
-    os._exit(0)
-print(os.wait()[0])`,
-      { options: ["-W", "ignore::DeprecationWarning"] },
-    );
+  it("reports from a forked process too, and before the fork what has begun by then", async () => {
+    // As gunicorn and Celery run their workers. New Pythons warn about a fork when there is another thread, so
+    // the helper's own has to be gone by then.
+    const result = await run(`${START}
+def fork(name):
+    tracer.start_span(name + " parent")
+    if os.fork() == 0:
+        tracer.start_span(name + " child"); time.sleep(0.2)
+        os._exit(0)
+    print(os.wait()[0])
+fork("first")
+time.sleep(0.2)
+fork("second")
+tracer.start_span("after"); time.sleep(0.2)`);
     expect(result).toMatchObject({ code: 0, err: "" });
-    // Each with its own process: a worker can crash while the others go on.
+    // Each once and with its own process: a worker can crash while the others go on.
+    const [first, second] = result.out.split("\n").map(Number);
     expect(starts.map((s) => [s.name, s.pid])).toEqual([
-      ["parent", result.pid],
-      ["child", Number(result.out)],
+      ["first parent", result.pid],
+      ["first child", first],
+      ["second parent", result.pid],
+      ["second child", second],
+      ["after", result.pid],
     ]);
+  });
+
+  it("reports from a forked process while another thread keeps starting spans", async () => {
+    await run(`${START}import threading
+def work():
+    while True: tracer.start_span("quick").end(); time.sleep(0.0001)
+threading.Thread(target=work, daemon=True).start()
+for i in range(5):
+    time.sleep(0.1)
+    if os.fork() == 0:
+        tracer.start_span("child"); time.sleep(0.3)
+        os._exit(0)
+for i in range(5): os.wait()`);
+    expect(names()).toEqual(Array(5).fill("child"));
   });
 
   it("shortens very long texts, and always sends valid JSON", async () => {
@@ -410,6 +430,15 @@ print("done")`;
     await run(`${START}tracer.start_span("one"); time.sleep(0.15); tracer.start_span("two"); time.sleep(2.5)`);
     expect(names()).toEqual(["one", "two"]);
     expect(requests[1].at - requests[0].at).toBeGreaterThan(1500);
+  });
+
+  it("when it forks while Auxin doesn't answer: that isn't held up for long", async () => {
+    answer = false;
+    const result = await run(`${START}tracer.start_span("job"); time.sleep(0.2)
+began = time.time()
+if os.fork() == 0: os._exit(0)
+os.wait(); print(time.time() - began < 1)`);
+    expect(result).toMatchObject({ code: 0, out: "True\n" });
   });
 
   it("when it is over at once: it doesn't stay for the helper", async () => {

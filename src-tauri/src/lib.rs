@@ -157,38 +157,39 @@ async fn langfuse_proxy(proxies: State<'_, langfuse_proxy::Proxies>, otel: State
     proxies.port_for(&upstream, otel.inner())
 }
 
-#[tauri::command]
+/// Like the other `otel_` commands, off the main thread: a full store takes a while to read, and they wait for each other.
+#[tauri::command(async)]
 fn otel_status(otel: State<'_, Arc<otel::OtelState>>) -> otel::Status {
     otel.status()
 }
 
 /// Spans of these traces plus the traces linked to or from them.
-#[tauri::command]
+#[tauri::command(async)]
 fn otel_spans(otel: State<'_, Arc<otel::OtelState>>, trace_ids: Vec<String>) -> Vec<otel::Span> {
     otel.spans_for(&trace_ids)
 }
 
 /// A number that changes when `otel_spans` has something new for these traces. They are read several times
 /// a second and can hold megabytes of prompts, so this is asked first.
-#[tauri::command]
+#[tauri::command(async)]
 fn otel_revision(otel: State<'_, Arc<otel::OtelState>>, trace_ids: Vec<String>) -> u64 {
     otel.revision(&trace_ids)
 }
 
 /// The newest traces, summed up. Work a message led to is part of its sender's.
-#[tauri::command]
+#[tauri::command(async)]
 fn otel_recent(otel: State<'_, Arc<otel::OtelState>>, limit: usize) -> Vec<otel::TraceSummary> {
     otel.recent(limit)
 }
 
 /// One trace summed up the same way, also when it isn't among the newest.
-#[tauri::command]
+#[tauri::command(async)]
 fn otel_trace(otel: State<'_, Arc<otel::OtelState>>, trace_id: String) -> Option<otel::OneTrace> {
     otel.trace(&trace_id)
 }
 
 /// When each service's last spans arrived, by the name in its spans.
-#[tauri::command]
+#[tauri::command(async)]
 fn otel_last_seen(otel: State<'_, Arc<otel::OtelState>>) -> std::collections::HashMap<String, f64> {
     otel.last_seen()
 }
@@ -492,12 +493,64 @@ mod tests {
         assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
     }
 
+    /// A command as the window sends it.
+    fn command(cmd: &str, args: serde_json::Value) -> tauri::webview::InvokeRequest {
+        tauri::webview::InvokeRequest {
+            cmd: cmd.into(),
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }.parse().unwrap(),
+            body: args.into(),
+            headers: Default::default(),
+            invoke_key: tauri::test::INVOKE_KEY.into(),
+        }
+    }
+
+    #[test]
+    fn the_window_does_not_wait_for_traces() {
+        use serde_json::json;
+        use std::sync::mpsc::channel;
+        use tauri::{ipc::InvokeResponse, test};
+
+        let otel = Arc::new(otel::OtelState::default());
+        let app = test::mock_builder()
+            .manage(otel.clone())
+            .invoke_handler(tauri::generate_handler![otel_status, otel_spans, otel_revision, otel_recent, otel_trace, otel_last_seen])
+            .build(test::mock_context(test::noop_assets()))
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        for (cmd, args) in [
+            ("otel_status", json!({})),
+            ("otel_spans", json!({ "traceIds": [] })),
+            ("otel_revision", json!({ "traceIds": [] })),
+            ("otel_recent", json!({ "limit": 100 })),
+            ("otel_trace", json!({ "traceId": "" })),
+            ("otel_last_seen", json!({})),
+        ] {
+            // Something else is reading or adding spans, for 2 s if the window waits for it.
+            let (otel, (held, is_held), (release, released)) = (otel.clone(), channel(), channel::<()>());
+            let busy = std::thread::spawn(move || {
+                let _held = otel.hold();
+                held.send(()).unwrap();
+                let _ = released.recv_timeout(Duration::from_secs(2));
+            });
+            is_held.recv().unwrap();
+            let (answer, answered) = channel();
+            let responder = move |_, _, response, _, _| answer.send(matches!(response, InvokeResponse::Ok(_))).unwrap();
+            window.as_ref().clone().on_message(command(cmd, args), Box::new(responder));
+            assert!(answered.try_recv().is_err(), "{cmd} kept the window waiting");
+            release.send(()).unwrap();
+            assert!(answered.recv_timeout(Duration::from_secs(10)).unwrap(), "{cmd}");
+            busy.join().unwrap();
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_window_gets_a_request_as_an_event_and_answers_with_commands() {
         use serde_json::{Value, json};
         use std::io::{BufRead, BufReader, Write};
-        use tauri::{Listener as _, test, webview::InvokeRequest};
+        use tauri::{Listener as _, test};
 
         let dir = tempfile::tempdir().unwrap();
         let address = dir.path().join("s");
@@ -507,18 +560,7 @@ mod tests {
             .unwrap();
         listen_for_commands(app.handle(), address.clone());
         let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
-        let invoke = |cmd: &str, args: Value| -> Value {
-            let request = InvokeRequest {
-                cmd: cmd.into(),
-                callback: tauri::ipc::CallbackFn(0),
-                error: tauri::ipc::CallbackFn(1),
-                url: "tauri://localhost".parse().unwrap(),
-                body: args.into(),
-                headers: Default::default(),
-                invoke_key: test::INVOKE_KEY.into(),
-            };
-            test::get_ipc_response(&window, request).unwrap().deserialize().unwrap()
-        };
+        let invoke = |cmd: &str, args: Value| -> Value { test::get_ipc_response(&window, command(cmd, args)).unwrap().deserialize().unwrap() };
         let (tell, told) = std::sync::mpsc::channel();
         app.listen(control::REQUEST, move |event| tell.send(event.payload().to_string()).unwrap());
         assert_eq!(invoke("control_ready", json!({})), Value::Null);

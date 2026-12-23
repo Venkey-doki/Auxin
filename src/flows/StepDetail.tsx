@@ -16,7 +16,7 @@ import { buildJourney } from "./journey";
 import { JourneyView, type JourneyViewProps } from "./JourneyView";
 import { allSteps, CHECK_OPS, outsideWorkspace, type BodyKind, type Check, type CheckOp, type FlowDoc, type FlowStep } from "./model";
 import { formatBytes, formatMs, Json, KVTable, METHOD_COLOR, METHODS, Tabs, VarInput } from "./parts";
-import { SpanWaterfall } from "./SpanWaterfall";
+import { AllSpans } from "./SpanWaterfall";
 import { cancelStep, sendStep, type StepOutcome } from "./runner";
 import { rk, serviceIdFor, updateStep, useFlows, varSources } from "./store";
 import type { TraceLine, TraceResult } from "./trace";
@@ -702,11 +702,7 @@ function Spans({ out, pane, openStep }: { out: StepOutcome; pane: HTMLElement | 
         scroller={pane}
         {...openStep}
       />
-      <div className="flex items-center gap-2 px-4 pt-2.5 pb-1 text-xs text-fg-3">
-        <span className="font-semibold tracking-wider uppercase">All spans</span>
-        <span>{spans.length} from OpenTelemetry · timings are measured</span>
-      </div>
-      <SpanWaterfall spans={spans} traceId={traceId} />
+      <AllSpans spans={spans} traceId={traceId} />
     </>
   );
 }

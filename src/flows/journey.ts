@@ -492,6 +492,7 @@ export function buildJourney(spans: Span[], ownTraceIds: string[]): JourneyStep[
     const self = owner(n);
     add(parts, self, n.span);
     if (self === n) add(children, above(n), n);
+    if (n.span.readElsewhere) read.add(self);
     for (const o of n.origins) {
       if (!hasRead(n, o)) continue;
       read.add(owner(o));

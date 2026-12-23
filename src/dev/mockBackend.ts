@@ -76,6 +76,8 @@ const SCRIPTS: Record<string, { port: number; lines: string[]; crash?: boolean }
 };
 
 const live = new Map<string, number>();
+/** Those started with "Show steps while they run" on. */
+const helped = new Set<string>();
 let pid = 48000;
 
 function log(id: string, text: string, stream = "stdout") {
@@ -259,8 +261,8 @@ const files = new Map<string, string>([
 const polls = new Map<string, number>();
 const downstream: Record<string, string[]> = { "api-gateway": ["auth-service"], "auth-service": ["billing-worker"], "billing-worker": [] };
 
-/** A span an instrumented stack would send, and when it gets here: SDKs send spans that ended, a little later. */
-const spans: { span: Span; arrives: number }[] = [];
+/** A span an instrumented stack would send, and when it gets here: SDKs send spans that ended, a little later. With the start helper, it shows earlier. */
+const spans: { span: Span; shows: number; arrives: number }[] = [];
 const hex = (n: number) => Array.from({ length: n }, () => Math.floor(Math.random() * 16).toString(16)).join("");
 
 /** One piece of work a service does for a request, and what it led to. */
@@ -298,27 +300,36 @@ function record(work: Work, traceId: string, parentSpanId: string | null, t0: nu
     attributes: Object.entries(work.attributes ?? {}),
     links: work.reads && parentSpanId ? [{ traceId, spanId: parentSpanId }] : [],
   };
-  spans.push({ span, arrives: span.startMs + span.durationMs + 200 });
+  const isLong = span.durationMs > 100;
+  spans.push({ span, shows: helped.has(id) && isLong ? span.startMs + 100 : Infinity, arrives: span.startMs + span.durationMs + 200 });
   if (spans.length > 5000) spans.shift();
   if (work.says) setTimeout(() => log(id, work.says!, work.error ? "stderr" : "stdout"), work.from + 1);
   for (const next of work.then ?? []) record(next, span.traceId, span.spanId, t0);
 }
 
+/** What has come in by now. */
+function received(): Span[] {
+  const now = Date.now();
+  return spans
+    .filter((s) => Math.min(s.shows, s.arrives) <= now)
+    .map(({ span, arrives }) => (arrives <= now ? span : { ...span, durationMs: 0, status: "unset", statusMessage: null, inProgress: true }));
+}
+
 /** Spans of these traces that have arrived, and those of the traces that link to them. */
 function arrivedSpans(traceIds: string[]): Span[] {
   const wanted = new Set(traceIds);
-  const here = spans.filter((s) => s.arrives <= Date.now()).map((s) => s.span);
+  const here = received();
   for (const s of here) if (s.links.some((l) => wanted.has(l.traceId))) wanted.add(s.traceId);
   return here.filter((s) => wanted.has(s.traceId));
 }
 
 /** Traces in the order they came in, without those that read another one's message: they are part of its line. */
 function recentTraces(limit: number) {
-  const here = spans.filter((s) => s.arrives <= Date.now()).map((s) => s.span);
-  const all = new Set(here.map((s) => s.traceId));
-  const readers = new Set(here.filter((s) => s.links.some((l) => all.has(l.traceId))).map((s) => s.traceId));
-  return [...all]
-    .filter((id) => !readers.has(id))
+  const here = received();
+  const known = new Set(here.map((s) => s.traceId));
+  const own = new Set(known);
+  for (const s of here) if (s.links.some((l) => known.has(l.traceId))) own.delete(s.traceId);
+  return [...own]
     .slice(-limit)
     .map((id) => sumUp(id)!)
     .sort((a, b) => b.startMs - a.startMs);
@@ -329,6 +340,7 @@ function sumUp(traceId: string): TraceSummary | null {
   const own = list.filter((s) => s.traceId === traceId);
   if (own.length === 0) return null;
   const root = own.find((s) => !own.some((o) => o.spanId === s.parentSpanId)) ?? own[0];
+  const running = list.filter((s) => s.inProgress).length;
   return {
     traceId,
     rootName: root.name,
@@ -336,7 +348,10 @@ function sumUp(traceId: string): TraceSummary | null {
     startMs: root.startMs,
     durationMs: Math.max(...list.map((s) => s.startMs + s.durationMs)) - root.startMs,
     spans: list.length,
+    running,
     error: list.some((s) => s.status === "error"),
+    // Goes up when a span begins, and again when it ends.
+    revision: 2 * list.length - running,
   };
 }
 
@@ -793,6 +808,8 @@ export function installMockBackend() {
         case "running_services":
           return [...live.entries()];
         case "start_service":
+          if (a.spec.liveHelper) helped.add(a.spec.id);
+          else helped.delete(a.spec.id);
           startFake(a.spec.id, a.spec.command);
           return live.get(a.spec.id);
         case "stop_service": {
