@@ -181,10 +181,11 @@ export function mergeTopology(input: {
   // Your edits name a server that a run showed by its address. Discovery can find the same one under another name.
   const found = [...nodes.values()];
   const rename = (key: string) => currentKey(key, found);
+  const renameEnds = (link: string) => link.split("→").map(rename).join("→");
   for (const n of file.nodes) {
     if (!nodes.has(rename(n.key))) nodes.set(n.key, { ...n, manual: true, evidence: [{ source: "manual", confidence: "manual", detail: "Added by you" }] });
   }
-  const removed = new Set(file.removed);
+  const removed = new Set(file.removed.flatMap((k) => [k, renameEnds(k)]));
   // Runs name a server by its address. Matched to the nodes above before removals, so that one you
   // removed is recognised instead of coming back under another name.
   const known = [...nodes.values()];
@@ -194,16 +195,21 @@ export function mergeTopology(input: {
     .filter((o) => nodes.has(o.from) && !(now - Date.parse(o.lastSeen) > OBSERVED_TTL_MS))
     .sort((a, b) => Number(isVague(a)) - Number(isVague(b)));
   const servers = recent.flatMap((o) => o.node ?? []);
-  const seen = recent.map((o) => {
+  const seen = recent.flatMap((o) => {
     const evidence: Evidence = { source: o.source, confidence: "observed", detail: o.detail, lastSeen: o.lastSeen };
     if (!o.node) return { from: o.from, to: o.to, evidence };
     const to = sameNode(o.node, isVague(o) ? [...nodes.values()] : known, servers)?.key ?? o.node.key;
     const { kind, label, tech } = o.node;
     if (!nodes.has(to)) nodes.set(to, { key: to, kind, label, tech, endpoint: endpointOf(o.node), manual: false, evidence: [] });
     nodes.get(to)!.evidence.push(evidence);
-    return { from: o.from, to, evidence };
+    // What you removed isn't back either when a guess now takes it for another server.
+    return removed.has(o.to) || removed.has(edgeKey(o)) ? [] : [{ from: o.from, to, evidence }];
   });
-  for (const k of removed) if (!file.nodes.some((n) => n.key === k)) nodes.delete(k);
+  for (const k of file.removed) {
+    const now = renameEnds(k);
+    // It stays if you kept it by another of its addresses.
+    if (!file.nodes.some((n) => n.key === k || (now !== k && rename(n.key) === now))) nodes.delete(now);
+  }
 
   const edges = new Map<string, MapEdge>();
   const add = (from: string, to: string, kind: EdgeKind, evidence: Evidence[]) => {
@@ -220,7 +226,7 @@ export function mergeTopology(input: {
   for (const e of file.edges) {
     const [from, to] = [rename(e.from), rename(e.to)];
     // One you removed since is only listed as removed by its new name; the file still has the old one.
-    if ((from !== e.from || to !== e.to) && removed.has(edgeKey({ from, to }))) continue;
+    if ((from !== e.from || to !== e.to) && file.removed.includes(edgeKey({ from, to }))) continue;
     add(from, to, e.kind, [{ source: "manual", confidence: "manual", detail: "Added or kept by you" }]);
   }
 

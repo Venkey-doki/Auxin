@@ -163,7 +163,7 @@ export function sameNode(node: ObservedNode, nodes: MapNode[], seen: ObservedNod
 }
 
 /**
- * The key that the server in `key` has among `nodes`. One you kept goes by its address until
+ * The key that the server in `key` has among `nodes`. One you kept or removed goes by its address until
  * discovery finds that address under a name. Never a guess, because these are your edits.
  */
 export function currentKey(key: string, nodes: MapNode[]): string {

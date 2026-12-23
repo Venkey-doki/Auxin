@@ -81,4 +81,15 @@ describe("a server seen in traces, on the Map screen", () => {
       expect(infrastructure()).toMatch(/10\.0\.0\.6:6379.*used by model.*localhost:6379.*used by api/);
     }
   });
+
+  it("stays removed when a compose file names it later, until you bring it back", () => {
+    click(host.querySelector('[aria-label^="api to redis@localhost:6379"]')!);
+    click(button("Remove"));
+    const cache = { key: "cache", kind: "cache" as const, label: "cache", tech: "redis", endpoint: "localhost:6379", evidence: [] };
+    act(() => useMap.setState({ discovery: { nodes: [cache], edges: [] } }));
+    expect(links()).toEqual([]);
+    expect(infrastructure()).toContain("Removed by youapi → redis@localhost:6379");
+    click(button("Bring back"));
+    expect(links()).toEqual(["api to cache"]);
+  });
 });

@@ -299,6 +299,59 @@ describe("what runs showed", () => {
   });
 });
 
+describe("what you removed, once discovery finds it under another name", () => {
+  const NOW = "2026-10-26T11:00:00Z";
+  const node = (at: string) => ({ key: `redis@${at}`, kind: "cache" as const, label: "redis", tech: "redis" });
+  const used = (from: string, n = node("localhost:6379")): Observation => ({ from, to: n.key, source: "otel", detail: "", lastSeen: NOW, node: n });
+  const cache = { ...node("localhost:6379"), key: "cache", label: "cache", endpoint: "localhost:6379", evidence: ev("compose", "declared") };
+  /** Discovery links services to it too, as it does for a .env file. */
+  const found: Discovery = { nodes: [cache], edges: ["api", "worker"].map((from) => ({ from, to: "cache", kind: "cache", evidence: ev("env", "inferred") })) };
+  const on = (file: ReturnType<typeof emptyTopology>, observed: Observation[] = [], discovery = found) => {
+    const r = mergeTopology({ root: ROOT, services, discovery, observed, file, now: Date.parse(NOW) });
+    return { infra: r.nodes.filter((n) => !n.service).map((n) => n.key), links: r.edges.map(edgeKey) };
+  };
+  const none = emptyTopology();
+
+  it("a link stays removed, and so does a node", () => {
+    for (const seen of [[], [used("api")]]) {
+      expect(on(removeEdge(none, "api", "redis@localhost:6379"), seen)).toEqual({ infra: ["cache"], links: ["worker→cache"] });
+      // Containers use its name.
+      expect(on(removeEdge(none, "api", "redis@cache:6379"), seen)).toEqual({ infra: ["cache"], links: ["worker→cache"] });
+      expect(on(removeNode(none, "redis@localhost:6379"), seen)).toEqual({ infra: [], links: [] });
+    }
+  });
+
+  it("nothing else goes with it: not another server, nor a container named like a queue", () => {
+    const all = { infra: ["cache"], links: ["api→cache", "worker→cache"] };
+    for (const key of ["redis@localhost:6380", "redis@10.0.0.6:6379", "redis@my-redis:6379", "sqs@cache", "kafka@cache", "redis@redis"])
+      expect(on(removeEdge(removeNode(none, key), "api", key))).toEqual(all);
+  });
+
+  it("isn't back when a run's server is only taken for it", () => {
+    const only: Discovery = { nodes: [cache], edges: [] };
+    for (const n of [node("my-redis:6379"), node("redis")]) {
+      expect(on(none, [used("api", n)], only).links).toEqual(["api→cache"]);
+      expect(on(removeEdge(none, "api", n.key), [used("api", n), used("worker")], only)).toEqual({ infra: ["cache"], links: ["worker→cache"] });
+      expect(on(removeNode(none, n.key), [used("api", n)], only)).toEqual({ infra: ["cache"], links: [] });
+    }
+  });
+
+  it("is back once you add it under its new name, or kept it under another", () => {
+    const removed = removeEdge(none, "api", "redis@localhost:6379");
+    expect(on(keepEdge(removed, "api", "cache", "cache")).links).toEqual(["api→cache", "worker→cache"]);
+    const { nodes } = mergeTopology({
+      root: ROOT,
+      services,
+      discovery: null,
+      observed: [used("worker", node("cache:6379"))],
+      file: none,
+      now: Date.parse(NOW),
+    });
+    const kept = keepEdge(removeNode(none, "redis@localhost:6379"), "worker", "redis@cache:6379", "cache", nodes);
+    expect(on(kept, [used("api")])).toEqual({ infra: ["cache"], links: expect.arrayContaining(["worker→cache"]) });
+  });
+});
+
 describe("observed.json", () => {
   const old = { from: "api", to: "worker", source: "traffic", detail: "trace", lastSeen: "2026-10-26T11:00:00Z" } as const;
   const node = { key: "sqs@emails", kind: "queue", label: "emails", tech: "sqs" } as const;
