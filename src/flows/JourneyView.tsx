@@ -4,7 +4,7 @@
  * Once it's over, a note stands where the trail ends although the work went on (gaps.ts).
  */
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowUp, Check, ChevronRight, Ellipsis } from "lucide-react";
+import { Check, ChevronRight, Ellipsis } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { StatusMark, useNow } from "../components/status";
 import { cx } from "../components/ui";
@@ -15,7 +15,7 @@ import { tokenCounts } from "./ai";
 import { AiDetail, rowText, tokensIn, USAGE_HELP, usageOf } from "./AiDetail";
 import { GapNote, useGaps } from "./GapNote";
 import type { JourneyStep } from "./journey";
-import { formatMs } from "./parts";
+import { formatMs, NewAbove } from "./parts";
 import { SpanWaterfall } from "./SpanWaterfall";
 import { useSteady } from "./steady";
 import { levelOf } from "./trace";
@@ -151,14 +151,7 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
         {/* What doesn't fit beside the title goes on a line of its own. */}
         <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-1">
           <span className="min-w-0 flex-auto truncate font-mono text-xs text-fg-2">{title}</span>
-          {above > 0 && (
-            <button
-              onClick={() => scroller?.scrollTo({ top: 0 })}
-              className="flex h-5 flex-none animate-pop items-center gap-1 rounded-full bg-paper px-2 text-xs font-semibold text-ink hover:bg-paper-hi"
-            >
-              <ArrowUp className="size-3" aria-hidden /> {above} new {above > 1 ? "steps" : "step"} above
-            </button>
-          )}
+          <NewAbove count={above} what="step" scroller={scroller} />
           <Progress steps={steps} state={state} inFlight={inFlight} />
         </div>
         {note && <p className="px-4 pb-2 text-sm text-warm">{note}</p>}

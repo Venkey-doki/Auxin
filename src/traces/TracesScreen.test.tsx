@@ -328,6 +328,78 @@ describe("recent traces", () => {
     expect(text()).toContain("Shows 2 of 301 spans. Failed work is the last to be left out.");
   });
 
+  describe("while more come in", () => {
+    const HEAD = 32;
+    const ROW = 30;
+    const list = () => host.querySelector<HTMLElement>('[aria-label="Recent traces"]')!;
+    const line = (label: string) => [...list().querySelectorAll<HTMLElement>("[aria-expanded]")].find((b) => b.textContent?.includes(label))!;
+    const topOf = (el: HTMLElement) => HEAD + [...list().querySelectorAll("[aria-expanded]")].indexOf(el) * ROW - list().scrollTop;
+    const named = (names: string[]) => names.map((rootName, i) => summary({ traceId: rootName, rootName, startMs: NOW - i * 1000 }));
+    /** Newest first: "0." and later ones began before all of these. */
+    const old = Array.from({ length: 40 }, (_, i) => summary({ traceId: `${i}`, rootName: `job ${i}.`, startMs: NOW - (i + 9) * 1000 }));
+    let under: Element | null;
+
+    beforeEach(() => {
+      under = null;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        const [top, height] =
+          this === list() ? [0, 600] : this.tagName === "HEADER" ? [0, HEAD] : this.closest("[aria-expanded]") ? [topOf(this), ROW] : [0, 0];
+        return { top, height, bottom: top + height } as DOMRect;
+      });
+      document.elementFromPoint = () => under;
+      api.otelRecent.mockResolvedValue(old);
+    });
+    const point = (label: string) =>
+      act(() => {
+        under = line(label);
+        list().dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 5, clientY: 5 }));
+      });
+    const scrollTo = (top: number) =>
+      act(() => {
+        list().scrollTop = top;
+        list().dispatchEvent(new Event("scroll"));
+      });
+
+    it.each<[string, () => unknown]>([
+      ["under the pointer", () => point("job 3.")],
+      ["with the focus", () => act(() => line("job 3.").focus())],
+    ])("the line %s stays where it is, also when scrolled down", async (_, choose) => {
+      await mount(<TracesScreen />);
+      for (const top of [0, 60]) {
+        scrollTo(top);
+        await choose();
+        const before = topOf(line("job 3."));
+        api.otelRecent.mockResolvedValue([...named([`a${top}`, `b${top}`]), ...old]);
+        await pass(2000);
+        expect(text()).toContain(`a${top}`);
+        expect(topOf(line("job 3."))).toBe(before);
+        expect(button("2 new traces")).toBeDefined();
+        api.otelRecent.mockResolvedValue(old);
+        await pass(2000);
+      }
+    });
+
+    it("says how many came in out of sight, until they are looked at", async () => {
+      await mount(<TracesScreen />);
+      await point("job 3.");
+      api.otelRecent.mockResolvedValue([...named(["newer"]), ...old]);
+      await pass(2000);
+      expect(button("1 new trace")).toBeDefined();
+      list().scrollTo = (({ top }: { top: number }) => scrollTo(top)) as typeof scrollTo & Element["scrollTo"];
+      await click("1 new trace");
+      expect(list().scrollTop).toBe(0);
+      expect(text()).not.toContain("new trace");
+    });
+
+    it("shows new ones at once when nobody is on a line", async () => {
+      await mount(<TracesScreen />);
+      api.otelRecent.mockResolvedValue([...named(["newer"]), ...old]);
+      await pass(2000);
+      expect(topOf(line("newer"))).toBe(HEAD);
+      expect(text()).not.toContain("new trace");
+    });
+  });
+
   describe("an opened trace", () => {
     const journey = () => [...host.querySelectorAll('[aria-label="Journey"] [role="listitem"]')].map((r) => r.textContent ?? "");
     const headerOf = () => host.querySelector('[aria-label="Journey"] header')?.textContent ?? "";

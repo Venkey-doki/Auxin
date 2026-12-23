@@ -3,10 +3,11 @@
  * scheduled job, a script. Flows show their own requests; this lists every trace that came in.
  */
 import { CircleAlert, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { StatusMark } from "../components/status";
 import { cx, IconButton, Seg, SegButton, TopBar } from "../components/ui";
-import { formatMs } from "../flows/parts";
+import { formatMs, NewAbove } from "../flows/parts";
+import { useSteady } from "../flows/steady";
 import { mergeSpans } from "../flows/watch";
 import { api, type Span, type TraceSummary } from "../lib/api";
 import { formatClock, SERVICE_COLORS } from "../lib/util";
@@ -53,7 +54,6 @@ export function TracesScreen() {
 }
 
 function Recent({ port }: { port: number }) {
-  const services = useStore(selectServices);
   const [opened, setOpened] = useState<TraceSummary | null>(null);
   const openId = opened?.traceId;
   // The opened trace is asked for as well, because its line can go: newer traces take its place, or it
@@ -79,53 +79,87 @@ function Recent({ port }: { port: number }) {
     <div className="@container min-h-0 flex-1">
       {/* Side by side when there's room, else the opened trace goes below the list. */}
       <div className={cx("grid h-full", opened && "grid-rows-[minmax(0,2fr)_minmax(0,3fr)] @[860px]:grid-cols-2 @[860px]:grid-rows-[minmax(0,1fr)]")}>
-        <div className="@container min-h-0 overflow-y-auto py-1.5" aria-label="Recent traces">
-          {recent.map((t) => {
-            const service = serviceForSpan(services, t.service);
-            const isOpen = t.traceId === openLine;
-            return (
-              <button
-                key={t.traceId}
-                onClick={() => setOpened(isOpen ? null : t)}
-                aria-expanded={isOpen}
-                title={new Date(t.startMs).toLocaleString()}
-                className={cx(
-                  "grid w-full grid-cols-[60px_minmax(0,3fr)_minmax(0,2fr)_60px_64px] items-center gap-3 px-5 py-1.5 text-left text-sm hover:bg-surface-2",
-                  isOpen && "bg-surface-3 hover:bg-surface-3",
-                )}
-              >
-                <span className="font-mono text-xs text-fg-3">{formatClock(t.startMs).slice(0, 8)}</span>
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="truncate text-fg">{t.rootName || "unnamed"}</span>
-                  {t.error && (
-                    <span className="flex flex-none items-center gap-1 text-xs text-bad-soft" title="Has errors">
-                      <CircleAlert className="size-3" aria-hidden />
-                      {/* Beside an opened trace the name needs the room. */}
-                      <span className="@max-[600px]:sr-only">Has errors</span>
-                    </span>
-                  )}
-                </span>
-                <span className="flex min-w-0 items-center gap-1.5 text-fg-2">
-                  <span aria-hidden className="h-3 w-[3px] flex-none rounded-full" style={{ background: SERVICE_COLORS[service?.color ?? 9] }} />
-                  <span className="truncate">{service?.name ?? t.service}</span>
-                </span>
-                <span className="text-right text-xs text-fg-3">
-                  {t.spans} span{t.spans === 1 ? "" : "s"}
-                </span>
-                {t.running > 0 ? (
-                  <span className="flex items-center justify-end gap-1.5 text-xs text-warm">
-                    <StatusMark status="starting" size={10} /> Running
-                  </span>
-                ) : (
-                  <span className="text-right font-mono text-xs text-fg-2">{formatMs(Math.round(t.durationMs))}</span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+        <TraceList traces={recent} open={openLine} onOpen={setOpened} />
         {opened && <OpenedTrace key={openId} trace={latest ?? opened} onClose={() => setOpened(null)} />}
       </div>
     </div>
+  );
+}
+
+interface TraceListProps {
+  traces: TraceSummary[];
+  /** The line that is open. */
+  open?: string;
+  onOpen: (trace: TraceSummary | null) => void;
+}
+
+/** The line that somebody is on stays where it is while new ones come in on top. */
+function TraceList({ traces, open, onOpen }: TraceListProps) {
+  const services = useStore(selectServices);
+  const [box, setBox] = useState<HTMLElement | null>(null);
+  const held = useRef<Element>(null);
+  const newest = traces[0]?.startMs ?? 0;
+  /** The newest one when the top was last in view. */
+  const seen = useRef(newest);
+  const [above, setAbove] = useState(0);
+  const look = () => {
+    if (box!.scrollTop < 1) seen.current = newest;
+    setAbove(traces.filter((t) => t.startMs > seen.current).length);
+  };
+  useSteady(box, held, look);
+
+  return (
+    <section ref={setBox} onScroll={look} className="@container relative min-h-0 overflow-y-auto" aria-label="Recent traces">
+      <div className="pb-1.5">
+        {/* Always there, so that nothing moves when it says that there are new ones. */}
+        <header className="sticky top-0 z-10 flex h-8 items-center justify-between border-b border-line bg-bg px-5 text-xs text-fg-3">
+          Newest first
+          <NewAbove count={above} what="trace" scroller={box} />
+        </header>
+        {traces.map((t) => {
+          const service = serviceForSpan(services, t.service);
+          const isOpen = t.traceId === open;
+          return (
+            <button
+              key={t.traceId}
+              onClick={() => onOpen(isOpen ? null : t)}
+              aria-expanded={isOpen}
+              title={new Date(t.startMs).toLocaleString()}
+              className={cx(
+                "grid w-full scroll-mt-8 grid-cols-[60px_minmax(0,3fr)_minmax(0,2fr)_60px_64px] items-center gap-3 px-5 py-1.5 text-left text-sm hover:bg-surface-2",
+                isOpen && "bg-surface-3 hover:bg-surface-3",
+              )}
+            >
+              <span className="font-mono text-xs text-fg-3">{formatClock(t.startMs).slice(0, 8)}</span>
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="truncate text-fg">{t.rootName || "unnamed"}</span>
+                {t.error && (
+                  <span className="flex flex-none items-center gap-1 text-xs text-bad-soft" title="Has errors">
+                    <CircleAlert className="size-3" aria-hidden />
+                    {/* Beside an opened trace the name needs the room. */}
+                    <span className="@max-[600px]:sr-only">Has errors</span>
+                  </span>
+                )}
+              </span>
+              <span className="flex min-w-0 items-center gap-1.5 text-fg-2">
+                <span aria-hidden className="h-3 w-[3px] flex-none rounded-full" style={{ background: SERVICE_COLORS[service?.color ?? 9] }} />
+                <span className="truncate">{service?.name ?? t.service}</span>
+              </span>
+              <span className="text-right text-xs text-fg-3">
+                {t.spans} span{t.spans === 1 ? "" : "s"}
+              </span>
+              {t.running > 0 ? (
+                <span className="flex items-center justify-end gap-1.5 text-xs text-warm">
+                  <StatusMark status="starting" size={10} /> Running
+                </span>
+              ) : (
+                <span className="text-right font-mono text-xs text-fg-2">{formatMs(Math.round(t.durationMs))}</span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
