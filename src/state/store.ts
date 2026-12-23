@@ -311,7 +311,8 @@ export async function boot() {
         const runtime = { ...s.runtime };
         for (const [id, p] of Object.entries(patch)) {
           const prev = runtime[id] ?? { status: "stopped" };
-          runtime[id] = { ...prev, ...p, port: prev.port ?? p.port };
+          // The last lines of one that has ended can still arrive.
+          runtime[id] = { ...prev, ...p, port: prev.port ?? (isLive(prev) ? p.port : undefined) };
         }
         return { runtime };
       });
@@ -411,12 +412,16 @@ export function setOverride(id: string, patch: Partial<ServiceOverride>) {
  * Shows the port a service really listens on, and remembers it, so {{service}} resolves even while it's stopped.
  * What its log names first may be a port that's taken, or where something it uses runs. `ready`: it's up there.
  */
-async function checkShownPort(id: string, ready = false) {
+async function checkShownPort(id: string, ready = false): Promise<void> {
   const svc = serviceById(id);
-  if (!svc) return;
+  const status = get().runtime[id]?.status;
+  // One that has finished may have left something running, but no other that has ended is on any port.
+  if (!svc || !status || status === "crashed" || status === "stopped") return;
   const run = latestRun.get(id);
   const ruled = ruledPort(svc.command, readyRule(id));
   const look = await lookAt(svc, ruled ? { kind: "port", port: ruled } : { kind: "auto" });
+  if (latestRun.get(id) !== run) return;
+  if (get().runtime[id]?.status !== status) return checkShownPort(id, ready); // what was seen may no longer be so
   const { told, last, open, own, certain, containers, outside } = look;
   const shown = get().runtime[id]?.port;
   const named = [...(run?.named ?? [])];
@@ -430,7 +435,7 @@ async function checkShownPort(id: string, ready = false) {
   // The one it was told to use comes first, even if it has only just said that it's about to open it.
   const main = told.find((p) => (own.includes(p) ? isIts(p) : named.includes(p) && !open.includes(p)));
   const port = main ?? candidates.find((p) => own.includes(p)) ?? shown;
-  if (!port) return;
+  if (!port || (status === "exited" && !own.includes(port))) return;
   if (port !== shown) set((s) => ({ runtime: { ...s.runtime, [id]: { ...s.runtime[id], port } } }));
   const elsewhere = !told.includes(port) && onItsWay(look);
   if (run && elsewhere) void lookAgain(id, run);

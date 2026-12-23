@@ -874,6 +874,86 @@ describe("the port shown for a running service", () => {
   });
 });
 
+describe("the port shown for a service that has ended", () => {
+  const web = () => useStore.getState().runtime.web;
+
+  beforeEach(async () => {
+    // A look at the ports takes a moment.
+    const listed = vi.mocked(api.listeningPorts).getMockImplementation()!;
+    vi.mocked(api.listeningPorts).mockImplementation(async (pids) => {
+      const seen = await listed(pids);
+      await new Promise((r) => setTimeout(r, 60));
+      return seen;
+    });
+    onTestFinished(() => void vi.mocked(api.listeningPorts).mockImplementation(listed));
+    await setup([service("web", { portHint: 3000 })]);
+  });
+
+  it("is none, also when it ends while Auxin looks where it is", async () => {
+    const ends: [string, () => void][] = [
+      ["crashed", () => emit("web", "crashed", 1)],
+      ["stopped", () => emit("web", "stopped")],
+      ["exited", () => emit("web", "exited", 0)],
+    ];
+    for (const [status, end] of ends) {
+      await startService("web");
+      print("web", "Listening on http://localhost:3000"); // it's about to
+      await pass(20);
+      expect(web()).toMatchObject({ status: "running", port: 3000 });
+      end();
+      await pass(3_000);
+      expect(web().status).toBe(status);
+      expect(web().port, status).toBeUndefined();
+    }
+  });
+
+  it("is none, also when that was outside Auxin", async () => {
+    startedOutside("web", 7, "npm start");
+    rust.pids.web = 7;
+    opens("web", 3000);
+    setOverride("web", { ready: { kind: "auto" } }); // has it looked at
+    await pass(20);
+    rust.ports.clear();
+    endedOutside("web", 0);
+    await pass(3_000);
+    expect(web().status).toBe("exited");
+    expect(web().port).toBeUndefined();
+  });
+
+  it("is none, also when its last lines come after the news of its end", async () => {
+    await startService("web");
+    await pass(10);
+    const before = Date.now();
+    emit("web", "crashed", 1);
+    print("web", "Listening on http://localhost:3000", before);
+    print("web", "Error: no database", before);
+    await pass(3_000);
+    expect(web()).toMatchObject({ status: "crashed", lastLine: "Error: no database" });
+    expect(web().port).toBeUndefined();
+  });
+
+  it("isn't handed to its next run", async () => {
+    await startService("web");
+    print("web", "Listening on http://localhost:3000");
+    await pass(20);
+    emit("web", "crashed", 1);
+    setOverride("web", { command: "serve --port 4000" });
+    void startService("web");
+    await pass(200);
+    expect(web().status).toBe("running");
+    expect(web().port).toBeUndefined();
+  });
+
+  it("is the one it left open, if it finished and what it started runs on", async () => {
+    await startService("web");
+    print("web", "Started in the background on http://localhost:3000");
+    emit("web", "exited", 0);
+    taken(3000);
+    await pass(200);
+    expect(web()).toMatchObject({ status: "exited", port: 3000 });
+  });
+});
+
 describe("a service that logs its clients' ports, each one new", () => {
   const request = (id: string, i: number) => print(id, `INFO:     127.0.0.1:${50_000 + i} - "GET /ready HTTP/1.1" 200 OK`);
   const asked = () => [api.listeningPorts, api.checkPort, api.composeContainers].map((f) => vi.mocked(f).mock.calls.length);
