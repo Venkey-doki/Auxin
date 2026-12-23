@@ -33,6 +33,8 @@ pub struct DetectedService {
     /// Its own `.env` points the exporter somewhere (`OTEL_EXPORTER_OTLP_[TRACES_]ENDPOINT`):
     /// Auxin leaves that alone unless told otherwise.
     pub otel_endpoint: bool,
+    /// `OTEL_BSP_SCHEDULE_DELAY` from its own `.env`: how long it holds finished spans, in ms.
+    pub otel_schedule_delay: Option<String>,
     /// `OTEL_SERVICE_NAME` from its own `.env`; its spans carry this name.
     pub otel_service_name: Option<String>,
 }
@@ -151,6 +153,7 @@ fn detect(dir: &Path) -> Option<DetectedService> {
         port_hint: port_from_env_file(dir).or(python_port),
         otel: uses_otel(dir),
         otel_endpoint: ["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"].iter().any(|k| env_var(dir, k).is_some()),
+        otel_schedule_delay: env_var(dir, "OTEL_BSP_SCHEDULE_DELAY"),
         otel_service_name: env_var(dir, "OTEL_SERVICE_NAME"),
     })
 }
@@ -424,17 +427,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for (path, text) in [
             ("api/package.json", r#"{"scripts":{"dev":"node ."},"dependencies":{"@opentelemetry/sdk-node":"1"}}"#),
-            ("api/.env", "PORT=4000\nexport OTEL_SERVICE_NAME=\"orders-api\"\nOTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318\n"),
+            (
+                "api/.env",
+                "PORT=4000\nexport OTEL_SERVICE_NAME=\"orders-api\"\nOTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318\nOTEL_BSP_SCHEDULE_DELAY=1000\n",
+            ),
             ("web/package.json", r#"{"scripts":{"dev":"node ."}}"#),
             ("web/.env", "OTEL_SERVICE_NAME=\nOTEL_EXPORTER_OTLP_TRACES_ENDPOINT_X=1\n"),
         ] {
             std::fs::create_dir_all(dir.path().join(path).parent().unwrap()).unwrap();
             std::fs::write(dir.path().join(path), text).unwrap();
         }
-        let found: Vec<(String, bool, Option<String>)> = scan(dir.path()).into_iter().map(|s| (s.name, s.otel_endpoint, s.otel_service_name)).collect();
-        assert!(found.contains(&("api".into(), true, Some("orders-api".into()))), "{found:?}");
+        let found: Vec<(String, bool, Option<String>, Option<String>)> =
+            scan(dir.path()).into_iter().map(|s| (s.name, s.otel_endpoint, s.otel_schedule_delay, s.otel_service_name)).collect();
+        assert!(found.contains(&("api".into(), true, Some("1000".into()), Some("orders-api".into()))), "{found:?}");
         // Empty values and keys that only start with the name don't count.
-        assert!(found.contains(&("web".into(), false, None)), "{found:?}");
+        assert!(found.contains(&("web".into(), false, None, None)), "{found:?}");
     }
 
     #[test]

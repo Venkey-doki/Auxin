@@ -21,6 +21,8 @@ export interface DetectedService {
   otel?: boolean;
   /** Its own `.env` points the OTel exporter somewhere. */
   otelEndpoint?: boolean;
+  /** `OTEL_BSP_SCHEDULE_DELAY` from its own `.env`. */
+  otelScheduleDelay?: string | null;
   /** `OTEL_SERVICE_NAME` from its own `.env`. */
   otelServiceName?: string | null;
 }
@@ -111,6 +113,8 @@ export interface Service {
   otel: boolean;
   /** Its own `.env` already points its exporter somewhere, so Auxin leaves it alone unless told to. */
   otelEndpoint: boolean;
+  /** How long it holds finished spans, in ms, when its own `.env` says so. */
+  spanDelay?: string;
   /** The name its spans carry: its own `OTEL_SERVICE_NAME`, else its name in Auxin. */
   spanName: string;
   /** Started with its trace exporter pointed at Auxin. */

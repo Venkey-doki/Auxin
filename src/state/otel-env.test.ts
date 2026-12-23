@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../lib/api", () => ({ api: {} }));
+vi.mock("../lib/api", () => ({ api: { start: vi.fn(async () => undefined) } }));
 
+import { api } from "../lib/api";
 import type { DetectedService } from "../lib/types";
-import { selectServices, serviceForSpan, withOtelEnv } from "./store";
+import { selectServices, serviceForSpan, startService, useStore, withOtelEnv } from "./store";
 
 describe("withOtelEnv", () => {
   it("points the exporter at Auxin, and leaves the service's own settings alone", () => {
@@ -63,6 +64,29 @@ describe("a service's own OpenTelemetry settings", () => {
       ["billing", false],
     ]);
     expect(services({ billing: { otel: true } })[1].sendTraces).toBe(true);
+  });
+
+  it("starts it with the span delay from its .env, unless one is set in Auxin", async () => {
+    const delays = async (env: [string, string][]) => {
+      useStore.setState({
+        detected: [detected("api", { defaultCommand: "npm start", otelScheduleDelay: "1000" })],
+        config: {
+          version: 1,
+          activeWorkspaceId: "w",
+          workspaces: [{ id: "w", root: "/w", name: "w", overrides: { api: { env } }, manual: [], hidden: [], groups: [] }],
+        },
+        otel: { port: 4318, fallback: false, error: null, spans: 0 },
+        runtime: {},
+      });
+      vi.mocked(api.start).mockClear();
+      await startService("api");
+      return vi
+        .mocked(api.start)
+        .mock.calls[0][0].env.filter(([k]) => k === "OTEL_BSP_SCHEDULE_DELAY")
+        .map(([, v]) => v);
+    };
+    expect(await delays([])).toEqual(["1000"]);
+    expect(await delays([["OTEL_BSP_SCHEDULE_DELAY", "50"]])).toEqual(["50"]);
   });
 
   it("matches spans by the name the service gives itself", () => {
