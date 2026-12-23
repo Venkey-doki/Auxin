@@ -376,7 +376,7 @@ fn env_var(dir: &Path, key: &str) -> Option<String> {
         for line in text.lines() {
             let line = line.trim().trim_start_matches("export ");
             if let Some(v) = line.strip_prefix(key).and_then(|r| r.strip_prefix('=')) {
-                let v = v.trim().trim_matches('"').trim_matches('\'');
+                let v = env_value(v);
                 if !v.is_empty() {
                     return Some(v.to_string());
                 }
@@ -384,6 +384,18 @@ fn env_var(dir: &Path, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The value as an env loader reads it: without its quotes and without the comment after it.
+fn env_value(raw: &str) -> &str {
+    let v = raw.trim();
+    if let Some(q @ ('"' | '\'')) = v.chars().next()
+        && let Some((quoted, _)) = v[1..].split_once(q)
+    {
+        return quoted;
+    }
+    let comment = v.match_indices('#').map(|(i, _)| i).find(|&i| v[..i].chars().next_back().is_none_or(char::is_whitespace));
+    v[..comment.unwrap_or(v.len())].trim().trim_matches('"').trim_matches('\'')
 }
 
 fn port_from_env_file(dir: &Path) -> Option<u16> {
@@ -442,6 +454,27 @@ mod tests {
         assert!(found.contains(&("api".into(), true, Some("1000".into()), Some("orders-api".into()))), "{found:?}");
         // Empty values and keys that only start with the name don't count.
         assert!(found.contains(&("web".into(), false, None, None)), "{found:?}");
+    }
+
+    #[test]
+    fn env_values_come_without_quotes_or_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        for (line, value) in [
+            ("K=1000", Some("1000")),
+            ("K=1000 # ms", Some("1000")),
+            ("K=1000\t# ms", Some("1000")),
+            ("K=\"1000\" # ms", Some("1000")),
+            ("export K='orders #1' # the api", Some("orders #1")),
+            // Only a # after a space starts a comment.
+            ("K=orders#1", Some("orders#1")),
+            ("K=\"unclosed # here", Some("unclosed")),
+            ("K= # not set", None),
+            ("K=# not set", None),
+            ("K=\"\"", None),
+        ] {
+            fs::write(dir.path().join(".env"), line).unwrap();
+            assert_eq!(env_var(dir.path(), "K").as_deref(), value, "{line}");
+        }
     }
 
     #[test]
