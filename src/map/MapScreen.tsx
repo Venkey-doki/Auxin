@@ -132,7 +132,7 @@ export function MapScreen() {
                   edge={e}
                   fromLabel={label(e.from)}
                   toLabel={label(e.to)}
-                  onKeep={() => editTopology((t) => keepEdge(t, e.from, e.to, e.kind))}
+                  onKeep={() => editTopology((t) => keepEdge(t, e.from, e.to, e.kind, nodes))}
                   onRemove={() => editTopology((t) => removeEdge(t, e.from, e.to))}
                   onClose={close}
                 />
@@ -143,7 +143,8 @@ export function MapScreen() {
               <div className="max-w-[440px] text-center">
                 <p className="font-semibold text-fg">{discovering ? "Scanning the project…" : "Nothing on the map yet"}</p>
                 <p className="mt-1 text-sm text-fg-3">
-                  Services appear once the workspace has them. Databases, caches and queues come from docker-compose, .env, Kubernetes and config files.
+                  Services appear once the workspace has them. Databases, caches and queues come from docker-compose, .env, Kubernetes and config files, and
+                  from the traces of your requests.
                 </p>
               </div>
             }
@@ -346,7 +347,7 @@ function MapToolbar({ nodes }: { nodes: MapNode[] }) {
             variant="primary"
             disabled={!f || !t || f === t}
             onClick={() => {
-              editTopology((tp) => keepEdge(tp, f, t, kindTo(nodes.find((n) => n.key === t)?.kind)));
+              editTopology((tp) => keepEdge(tp, f, t, kindTo(nodes.find((n) => n.key === t)?.kind), nodes));
               setMenu(null);
             }}
           >

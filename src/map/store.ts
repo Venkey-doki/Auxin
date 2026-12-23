@@ -9,14 +9,17 @@ import { api } from "../lib/api";
 import { activeWorkspace, selectServices, toast, updateActiveWorkspace, useStore } from "../state/store";
 import { updateFlow, useFlows, writeTo } from "../flows/store";
 import {
+  addObserved,
   emptyTopology,
   keepEdge,
   mergeTopology,
   removeEdge,
+  parseObserved,
   parseTopology,
   serializeTopology,
   serviceKey,
   type Discovery,
+  type MapNode,
   type Observation,
   type TopologyFile,
 } from "./model";
@@ -94,13 +97,8 @@ export async function loadTopology(root: string) {
       set({ broken: String(e) });
     }
   }
-  if (obs != null && observedTimer === undefined) {
-    try {
-      set({ observed: JSON.parse(obs) as Observation[] });
-    } catch {
-      /* a broken observations file is just dropped; runs refill it */
-    }
-  }
+  // Added to what's here, because runs may have shown more since the file was written.
+  if (obs != null) set({ observed: addObserved(get().observed, parseObserved(obs)) });
   adoptFlowLinks();
   if (!get().discovery) void discover();
 }
@@ -179,24 +177,29 @@ export function editTopology(fn: (t: TopologyFile) => TopologyFile) {
 }
 
 /**
- * Records links a run in `root` showed (a traced request, an open connection).
- * Kept for a week after last seen. Ignored if the map now shows another workspace.
+ * Records links a run in `root` showed (a traced request, an open connection), with the
+ * databases, caches and queues they lead to. Kept for a week after last seen. Ignored if the map now shows another workspace.
  */
 export function recordObserved(root: string, found: Omit<Observation, "lastSeen">[]) {
   if (!found.length || get().root !== root) return;
-  const now = new Date().toISOString();
-  const next = [...get().observed];
-  for (const f of found) {
-    const i = next.findIndex((o) => o.from === f.from && o.to === f.to && o.source === f.source);
-    if (i >= 0) next[i] = { ...f, lastSeen: now };
-    else next.push({ ...f, lastSeen: now });
-  }
-  set({ observed: next });
+  const lastSeen = new Date().toISOString();
+  const observed = addObserved(
+    get().observed,
+    found.map((f) => ({ ...f, lastSeen })),
+  );
+  set({ observed });
   window.clearTimeout(observedTimer);
   observedTimer = window.setTimeout(() => {
     observedTimer = undefined;
     void writeTo(root, OBSERVED, JSON.stringify(get().observed, null, 2) + "\n");
   }, 1000);
+}
+
+/** Every node the map has, and those you removed: what a run shows is matched to these, so it isn't added twice. */
+export function knownNodes(): MapNode[] {
+  const { root, file, observed, discovery } = get();
+  if (!root) return [];
+  return mergeTopology({ root, services: selectServices(useStore.getState()), discovery, observed, file: { ...file, removed: [] } }).nodes;
 }
 
 /** The merged map for the active workspace. */

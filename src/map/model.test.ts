@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { Service } from "../lib/types";
 import {
   addNode,
+  addObserved,
   edgeKey,
   emptyTopology,
   keepEdge,
   mergeTopology,
+  parseObserved,
   parseTopology,
   removeEdge,
   removeNode,
@@ -87,6 +89,146 @@ describe("mergeTopology", () => {
   it("never draws a link to something that isn't on the map", () => {
     const r = mergeTopology({ root: ROOT, services: [svc("api")], discovery, observed: [], file: emptyTopology() });
     expect(r.edges.map(edgeKey)).toEqual(["api→postgres"]);
+  });
+});
+
+describe("what runs showed", () => {
+  const NOW = "2026-10-26T11:00:00Z";
+  const redis = { key: "redis@localhost:6379", kind: "cache" as const, label: "redis", tech: "redis" };
+  const emails = { key: "sqs@emails", kind: "queue" as const, label: "emails", tech: "sqs" };
+  const used = (from: string, node: NonNullable<Observation["node"]>, p: Partial<Observation> = {}): Observation => ({
+    from,
+    to: node.key,
+    source: "otel",
+    detail: `${from} used ${node.label}`,
+    lastSeen: NOW,
+    node,
+    ...p,
+  });
+  const infra = (r: ReturnType<typeof merge>) => r.nodes.filter((n) => !n.service).map((n) => n.key);
+  const withDiscovery = (found: Discovery, observed: Observation[], file = emptyTopology()) =>
+    mergeTopology({ root: ROOT, services, discovery: found, observed, file, now: Date.parse(NOW) });
+  const composeRedis: Discovery = {
+    nodes: [{ key: "cache", kind: "cache", label: "cache", tech: "redis", endpoint: "localhost:6379", evidence: ev("compose", "declared") }],
+    edges: [],
+  };
+
+  it("observed_infrastructure_appears", () => {
+    const r = merge(emptyTopology(), [used("api", redis), used("worker", redis), used("api", emails), used("worker", emails)]);
+    expect(infra(r)).toEqual(["postgres", "redis@localhost:6379", "sqs@emails"]);
+    expect(r.nodes.find((n) => n.key === redis.key)).toMatchObject({ kind: "cache", label: "redis", tech: "redis", endpoint: "localhost:6379", manual: false });
+    // A cloud queue's name says it all; it isn't an address.
+    expect(r.nodes.find((n) => n.key === emails.key)).toMatchObject({ kind: "queue", label: "emails", tech: "sqs", endpoint: undefined });
+    expect(r.edges.filter((e) => e.confidence === "observed").map((e) => [edgeKey(e), e.kind])).toEqual([
+      ["api→redis@localhost:6379", "cache"],
+      ["api→sqs@emails", "queue"],
+      ["worker→redis@localhost:6379", "cache"],
+      ["worker→sqs@emails", "queue"],
+    ]);
+  });
+
+  it("a removed node stays removed however often it's seen, until you bring it back", () => {
+    const removed = removeNode(emptyTopology(), redis.key);
+    const r = merge(removed, [used("api", redis)]);
+    expect(infra(r)).toEqual(["postgres"]);
+    expect(r.edges.map(edgeKey)).not.toContain("api→redis@localhost:6379");
+    expect(infra(merge({ ...removed, removed: [] }, [used("api", redis)]))).toContain(redis.key);
+  });
+
+  it("a node you removed doesn't come back under the name a run gave it", () => {
+    expect(infra(withDiscovery(composeRedis, [used("api", redis)], removeNode(emptyTopology(), "cache")))).toEqual([]);
+  });
+
+  it("a removed link to it stays removed, and the node stays", () => {
+    const r = merge(removeEdge(emptyTopology(), "api", redis.key), [used("api", redis)]);
+    expect(infra(r)).toContain(redis.key);
+    expect(r.edges.map(edgeKey)).not.toContain("api→redis@localhost:6379");
+  });
+
+  it("becomes the node that discovery finds for it later, instead of a second one", () => {
+    const seen = [used("api", redis)];
+    expect(infra(withDiscovery({ nodes: [], edges: [] }, seen))).toEqual([redis.key]);
+    const r = withDiscovery(composeRedis, seen);
+    expect(infra(r)).toEqual(["cache"]);
+    expect(conf(r)).toEqual({ "api→cache": "observed" });
+    // Merging again shows the same, and leaves what discovery found alone.
+    expect(withDiscovery(composeRedis, seen)).toEqual(r);
+    expect(composeRedis.nodes[0].evidence).toHaveLength(1);
+  });
+
+  it("two servers seen on different ports are two nodes", () => {
+    const other = { ...redis, key: "redis@localhost:6380" };
+    expect(infra(withDiscovery(composeRedis, [used("api", redis), used("api", other)]))).toEqual(["cache", other.key]);
+  });
+
+  it("a server whose address one service doesn't tell is the one another service names, if there is only one", () => {
+    const none = { nodes: [], edges: [] };
+    const noAddress = { ...redis, key: "redis@redis" };
+    const first = used("api", noAddress);
+    expect(withDiscovery(none, [first]).nodes.find((n) => !n.service)).toMatchObject({ key: noAddress.key, label: "redis", endpoint: undefined });
+    for (const seen of [
+      [first, used("worker", redis)],
+      [used("worker", redis), first],
+    ])
+      expect(Object.keys(conf(withDiscovery(none, seen)))).toEqual(["api→redis@localhost:6379", "worker→redis@localhost:6379"]);
+    const two = withDiscovery(none, [first, used("worker", redis), used("web", { ...redis, key: "redis@localhost:6380" })]);
+    expect(Object.keys(conf(two))).toEqual(["api→redis@redis", "web→redis@localhost:6380", "worker→redis@localhost:6379"]);
+    // A queue in the cloud is known by its name, so another one never stands for it.
+    const orders = { ...emails, key: "sqs@orders", label: "orders" };
+    expect(infra(withDiscovery(none, [used("api", emails), used("api", orders)]))).toEqual(["sqs@emails", "sqs@orders"]);
+  });
+
+  it("fades after a week, and with the service that used it", () => {
+    expect(infra(merge(emptyTopology(), [used("api", redis, { lastSeen: "2026-10-01T12:00:00Z" })]))).toEqual(["postgres"]);
+    expect(infra(merge(emptyTopology(), [used("left-the-project", redis)]))).toEqual(["postgres"]);
+  });
+
+  it("keeping a link to it keeps the node too, once runs no longer show it", () => {
+    const { nodes } = merge(emptyTopology(), [used("api", redis), used("api", emails)]);
+    const kept = keepEdge(keepEdge(emptyTopology(), "api", redis.key, "cache", nodes), "api", "postgres", "database", nodes);
+    // Discovery finds postgres by itself, so only the link is saved.
+    expect(kept.nodes).toEqual([{ key: redis.key, kind: "cache", label: "redis", endpoint: "localhost:6379" }]);
+    expect(conf(merge(parseTopology(serializeTopology(kept))))).toMatchObject({ "api→redis@localhost:6379": "manual" });
+    // And when it's seen again it is still one node.
+    expect(infra(merge(kept, [used("api", redis)]))).toEqual(["postgres", redis.key]);
+  });
+});
+
+describe("observed.json", () => {
+  const old = { from: "api", to: "worker", source: "traffic", detail: "trace", lastSeen: "2026-10-26T11:00:00Z" } as const;
+  const node = { key: "sqs@emails", kind: "queue", label: "emails", tech: "sqs" } as const;
+
+  it("a file from before nodes were saved still loads, and shows the same links", () => {
+    const observed = parseObserved(JSON.stringify([old]));
+    expect(observed).toEqual([old]);
+    expect(conf(merge(emptyTopology(), observed))).toEqual({ "api→postgres": "declared", "api→worker": "observed" });
+  });
+
+  it.each(["", "[{", "{}", "null", '"text"'])("nothing is read from a broken file: %s", (text) => {
+    expect(parseObserved(text)).toEqual([]);
+  });
+
+  it("leaves out entries that aren't observations, and keeps the rest", () => {
+    const good = { ...old, to: node.key, node };
+    const bad = [
+      null,
+      1,
+      {},
+      { ...old, to: 1 },
+      { ...old, lastSeen: "yesterday" },
+      { ...old, node: { key: 1 } },
+      { ...old, node: { ...node, kind: "stream" } },
+    ];
+    expect(parseObserved(JSON.stringify([...bad, good]))).toEqual([good]);
+  });
+
+  it("the latest sighting of a link wins, and the list stays the same when there's none", () => {
+    const list: Observation[] = [old];
+    const later = { ...old, detail: "again", lastSeen: "2026-10-26T12:00:00Z" };
+    const other: Observation = { ...old, source: "otel" };
+    expect(addObserved(list, [later, other])).toEqual([later, other]);
+    expect(addObserved([later], list)).toEqual([later]);
+    expect(addObserved(list, [{ ...old }])).toBe(list);
   });
 });
 

@@ -409,7 +409,12 @@ function connect(spans: Span[], own: Set<string>): Node[] {
     }
   }
   // Inner spans first, so what they say reaches the outermost one.
-  for (const n of [...nodes].reverse()) if (n.ai && n.into?.ai) fillIn(n.into, n.ai);
+  for (const n of [...nodes].reverse()) {
+    if (n.ai && n.into?.ai) fillIn(n.into, n.ai);
+    // An ORM may not say where its server is; its driver does.
+    const outer = n.into?.target;
+    if (outer && !outer.host && n.target?.host && n.target.tech === outer.tech) n.into!.target = { ...outer, host: n.target.host, port: n.target.port };
+  }
   return nodes;
 }
 

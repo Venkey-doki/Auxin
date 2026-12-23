@@ -35,7 +35,8 @@ vi.mock("../lib/api", () => ({
 }));
 
 import { api } from "../lib/api";
-import { editTopology, loadTopology, useMap } from "../map/store";
+import { emptyTopology } from "../map/model";
+import { editTopology, knownNodes, loadTopology, useMap } from "../map/store";
 import { appendLogs } from "../state/logs";
 import { useStore } from "../state/store";
 import {
@@ -701,6 +702,66 @@ describe("following a request's trace", () => {
       ["model", 30],
     ]);
     expect(useMap.getState().observed).toEqual([expect.objectContaining({ from: "gw", to: "model", source: "otel" })]);
+  });
+
+  it("puts the caches, databases and queues in the spans on the map, once each, as the spans arrive", async () => {
+    const client = (spanId: string, service: string, attributes: Record<string, string>, p: Partial<Span> = {}) =>
+      span(out("a").traceId!, spanId, { kind: "client", service, attributes: Object.entries(attributes), ...p });
+    const redis = { "db.system": "redis", "db.statement": "GET user:42", "net.peer.name": "localhost", "net.peer.port": "6379" };
+    const sqs = { "messaging.system": "aws_sqs", "messaging.destination.name": "emails", "url.full": "https://sqs.us-east-1.amazonaws.com/1/emails" };
+    useMap.setState({ file: emptyTopology(), discovery: { nodes: [], edges: [] } });
+    const nodes = () =>
+      knownNodes()
+        .filter((n) => !n.service)
+        .map((n) => n.key);
+    /** Every set of nodes the map showed. */
+    const shown: string[][] = [];
+    const unsub = useMap.subscribe(() => shown.push(nodes()));
+    const doc = setup([step({ id: "a", url: "{{gw}}/users" })], { services: SERVICES, graceMs: 100 });
+    await sendStep(doc.path, first(doc));
+
+    add(client("get", "gw", redis, { parentSpanId: "server", startMs: 2 }));
+    await pass(300);
+    add(span(out("a").traceId!, "server", { durationMs: 40 }), client("send", "gw", sqs, { parentSpanId: "server", kind: "producer", startMs: 5 }));
+    await pass(300);
+    // From here on the same places are seen again, by another name for this machine or from the other side.
+    add(client("get-2", "model", { ...redis, "net.peer.name": "127.0.0.1" }, { startMs: 60 }));
+    add(client("read", "model", sqs, { parentSpanId: "send", kind: "consumer", startMs: 50 }));
+    // An outside call isn't one of these, and a service that isn't in the workspace has no place on the map.
+    add(client("call", "gw", { "http.request.method": "POST", "url.full": "https://api.stripe.com/v1/charges" }, { startMs: 6 }));
+    add(client("else", "elsewhere", { ...redis, "net.peer.port": "7000" }, { startMs: 7 }));
+    await pass(300);
+    unsub();
+
+    expect(nodes()).toEqual(["redis@localhost:6379", "sqs@emails"]);
+    // Nothing that appeared went away again.
+    expect(shown.every((now, i) => i === 0 || shown[i - 1].every((key) => now.includes(key)))).toBe(true);
+    const links = useMap.getState().observed.filter((o) => o.node);
+    expect(links.map((o) => [o.from, o.to, o.source]).sort()).toEqual([
+      ["gw", "redis@localhost:6379", "otel"],
+      ["gw", "sqs@emails", "otel"],
+      ["model", "redis@localhost:6379", "otel"],
+      ["model", "sqs@emails", "otel"],
+    ]);
+    // Which key was read is the request's business, not the map's.
+    expect(links[0].detail).toBe(`gw used redis in the spans of ${out("a").requestId}`);
+    expect(JSON.stringify(links)).not.toContain("user:42");
+  });
+
+  it("links a server in the spans to the node discovery found for it, also one you removed", async () => {
+    const cache = { key: "cache", kind: "cache" as const, label: "cache", tech: "redis", endpoint: "localhost:6379", evidence: [] };
+    useMap.setState({ file: { ...emptyTopology(), removed: ["cache"] }, discovery: { nodes: [cache], edges: [] } });
+    const doc = setup([step({ id: "a", url: "{{gw}}/users" })], { services: SERVICES, graceMs: 100 });
+    await sendStep(doc.path, first(doc));
+    const attributes: [string, string][] = [
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+    ];
+    add(span(out("a").traceId!, "get", { kind: "client", attributes }));
+    await pass(300);
+    expect(useMap.getState().observed).toEqual([expect.objectContaining({ from: "gw", to: "cache" })]);
+    expect(knownNodes().filter((n) => !n.service)).toHaveLength(1);
+    useMap.setState({ file: emptyTopology(), discovery: null });
   });
 
   it("ends waiting when a message is never picked up", async () => {

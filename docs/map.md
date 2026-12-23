@@ -7,10 +7,12 @@ The **Map** screen (sidebar, under Running now) shows every service in the works
 | Input | Where it comes from | Stored in | In git? |
 |---|---|---|---|
 | **Discovered** | Project files, read by the backend (`discover_topology`, `src-tauri/src/topology.rs`) | recomputed on open and on Scan | — |
-| **Observed** | What runs showed: a request traced through two services' logs, or an open TCP connection between them | `.auxin/runs/observed.json` | no |
+| **Observed** | What runs showed: a request traced through two services' logs, an open TCP connection between them, or OpenTelemetry spans, which also show databases, caches and queues | `.auxin/runs/observed.json` | no |
 | **Your edits** | Links you added or kept, links and nodes you removed, nodes you added, positions | `.auxin/topology.json` | yes |
 
 Your edits win: a removed link or node stays removed however often it's found again, until you bring it back from the list on the Map screen.
+
+`observed.json` only holds what the next run would show again, so if it can't be read, it is ignored and written anew.
 
 If `topology.json` can't be read (often a git merge conflict), the Map screen says so and edits aren't saved until it's fixed, so the file is never overwritten with a partial map. Old flow files keep their links until then, too.
 
@@ -24,12 +26,28 @@ If `topology.json` can't be read (often a git merge conflict), the Map screen sa
 
 Passwords never reach the map: URL credentials become `••••`, and values of keys like `PASSWORD`, `SECRET`, `TOKEN`, `API_KEY` and `Authorization` become `••••••`, before evidence leaves the backend. An unquoted value is hidden to the end of the line (`Authorization: Bearer …`, `PASSWORD=two words`), stopping earlier only at the next `key=` or a separator such as `,`, `;` or `&`.
 
+## What traces add
+
+When a service sends OpenTelemetry spans, the databases, caches and queues in them go on the map as they arrive, linked to the service that used them. Both the service that sends a message and the one that reads it link to the queue. Calls to outside APIs in spans don't add anything.
+
+The same server goes by several names, so Auxin first looks for a node that is on the map already, in this order:
+
+1. the same address. All names of this machine count as one (`localhost`, `127.0.0.1`, `host.docker.internal`, a socket), and a missing port is the technology's usual one. A host name that is a compose or Kubernetes name is that node;
+2. the only node with that technology, unless the addresses can't be the same server: two ports on one host, or this machine and a public address;
+3. otherwise a new node.
+
+This is done again whenever the map changes, so a node seen in a trace becomes the one discovery finds for it later. A server whose address no span tells is taken for the one another service named, if there is only one.
+
+A node only traces showed goes away when it wasn't seen for 7 days. Keeping a link to it saves the node in `topology.json` too, so both stay. If you remove a node, it stays removed, also when a trace shows it under another name.
+
+A broker (RabbitMQ, Kafka) is one node, whatever its queues are called. Cloud queues (SQS, SNS, Pub/Sub) share one address, so each is a node of its own; with a local emulator that is on the map, such as LocalStack, they are the emulator's node.
+
 ## How links are drawn
 
 Each link shows its strongest evidence:
 
 - **Added or kept by you** and **declared** (compose `depends_on`): solid.
-- **Seen at runtime** (traces, connections in the last 7 days): solid.
+- **Seen at runtime** (traces, spans, connections in the last 7 days): solid.
 - **Inferred from files** (a URL in .env or config): dashed, marked `?`. *Keep link* makes it yours.
 
 Selecting a link lists every piece of evidence (`file:line  snippet`, or when it was last seen) with Keep and Remove.
@@ -46,4 +64,4 @@ Selecting a link lists every piece of evidence (`file:line  snippet`, or when it
 }
 ```
 
-Node keys: a service's folder relative to the workspace (`apps/web`), a compose/k8s name (`postgres`), `<tech>@<host>:<port>` for infrastructure only found in a URL, or `ext:<host>` for outside APIs.
+Node keys: a service's folder relative to the workspace (`apps/web`), a compose/k8s name (`postgres`), `<tech>@<host>:<port>` for infrastructure only found in a URL or a trace, `<tech>@<queue>` for a queue known by its name (`sqs@emails`), or `ext:<host>` for outside APIs.

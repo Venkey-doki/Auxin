@@ -10,8 +10,10 @@ import { selectServices, serviceForSpan, toast, useStore } from "../state/store"
 import { mask, prepareRequest, redactBody, redactHeaders, runHttpStep, runItems, validateFlow, type Issue } from "./engine";
 import type { CheckResult } from "./eval";
 import { serviceKey } from "../map/model";
-import { recordObserved } from "../map/store";
+import { knownNodes, recordObserved } from "../map/store";
+import { buildJourney } from "./journey";
 import { spanHops, spanLinks } from "./spans";
+import { targetNode } from "./targets";
 import { allSteps, DEFAULT_NETWORK, mapSteps, parseFlow, serializeFlow, slugify, type FlowDoc, type FlowStep, type KV } from "./model";
 import { activeEnvName, rk, serviceIdFor, servicePorts, sliceOf, updateSlice, useFlows, varSources, writeTo } from "./store";
 import type { VarSources } from "./vars";
@@ -299,7 +301,7 @@ function addSpans(f: Follow, root: string, doc: FlowDoc, key: string, o: StepOut
   f.spans = spans;
   if (f.trace) f.trace = withSpanHops(f.trace, doc, spans);
   patchOutcome(root, key, o.reqId, { spans, journeyState: f.state, ...(f.trace ? { trace: f.trace } : {}) });
-  observeSpans(root, spans, o.requestId);
+  observeSpans(root, spans, o);
 }
 
 /** Spans, when the services send them, replace the log hops with measured ones. The same hops keep the same trace, so nothing drawn from it is redrawn. */
@@ -377,20 +379,27 @@ function flowServiceNamed(doc: FlowDoc, name: string): { id: string; alias: stri
   return { id: svc.id, alias: fs?.alias ?? svc.name };
 }
 
-/** Links between services the spans prove go to the project map, by service folder. */
-function observeSpans(root: string, spans: Span[], requestId?: string) {
+/** What the spans prove goes to the project map, by service folder: links between services, and the databases, caches and queues each one used. */
+function observeSpans(root: string, spans: Span[], { requestId = "a request", traceId }: StepOutcome) {
   if (!spans.length || get().root !== root) return;
   const services = selectServices(useStore.getState());
   const key = (name: string) => {
     const svc = serviceForSpan(services, name);
     return svc ? serviceKey(svc, root) : undefined;
   };
-  recordObserved(
-    root,
-    spanLinks(spans).flatMap(([a, b]) =>
-      key(a) && key(b) ? [{ from: key(a)!, to: key(b)!, source: "otel" as const, detail: `${a} called ${b} in the spans of ${requestId ?? "a request"}` }] : [],
-    ),
+  const calls = spanLinks(spans).flatMap(([a, b]) =>
+    key(a) && key(b) ? [{ from: key(a)!, to: key(b)!, source: "otel" as const, detail: `${a} called ${b} in the spans of ${requestId}` }] : [],
   );
+  const nodes = knownNodes();
+  const used = buildJourney(spans, traceId ? [traceId] : []).flatMap(({ service, target }) => {
+    const from = key(service);
+    // Not outside calls: until the rest of its spans arrive, one can be a call to a service here, or how a message was sent.
+    if (!from || !target || target.kind === "external") return [];
+    const node = targetNode(target, nodes);
+    const what = target.kind === "queue" ? `queue ${target.label}` : target.label;
+    return [{ from, to: node.key, source: "otel" as const, detail: `${service} used ${what} in the spans of ${requestId}`, node }];
+  });
+  recordObserved(root, [...calls, ...used]);
 }
 
 /** Hands links a run showed (by alias) to the project map (by service folder). */
