@@ -1244,7 +1244,7 @@ describe("following a request's trace", () => {
         { service: "gw", kind: "database", text: "saved in postgres (INSERT users)", ms: 1, ok: false },
         { service: "gw", kind: "model", text: "asked gpt-4o", ms: 20, ok: true },
         { service: "gw", kind: "sent", text: 'sent a message to "emails" (SQS)', ms: 1, ok: true },
-        { service: "gw", kind: "wait", text: "nobody has picked it up yet", ms: null, ok: true },
+        { service: "gw", kind: "wait", text: "nobody seen picking it up yet", ms: null, ok: true },
       ]);
       expect([...files.values()][0]).not.toMatch(/classified|jo@|Jo\b|duplicate|db\.|gen_ai/);
     });
@@ -1257,7 +1257,7 @@ describe("following a request's trace", () => {
       add(span(trace, "server"), client(trace, "send", emails, { kind: "producer" }));
       await pass(400);
       await p;
-      expect(journey()!.map((l) => l.text)).toEqual(["server", 'sent a message to "emails" (SQS)', "nobody has picked it up yet"]);
+      expect(journey()!.map((l) => l.text)).toEqual(["server", 'sent a message to "emails" (SQS)', "nobody seen picking it up yet"]);
       const savedAt = run().historySavedAt!;
       // From the service that has the hop already, with the same time, so only the journey is news.
       add(client(trace, "work", emails, { kind: "consumer", parentSpanId: "send", startMs: 306, durationMs: 9 }));

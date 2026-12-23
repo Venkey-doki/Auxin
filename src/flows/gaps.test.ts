@@ -430,7 +430,27 @@ describe("a message nobody was seen picking up", () => {
     expect(gapsOf([unread()], { api: "receiving", mailer: "receiving" }, { servicesAt: () => ["api", "mailer"] })).toEqual([]);
     // One that is set up and never sent anything may just have had nothing to do.
     expect(gapsOf([unread()], { mailer: "set-up" }, { servicesAt: () => ["mailer"] })).toEqual([]);
-    expect(gapsIn("bullmq-otel-queue-only")).toEqual([]);
+  });
+
+  it("unless a BullMQ worker without the telemetry option may have taken it", () => {
+    const [gap, ...more] = gapsIn("bullmq-otel-queue-only", { api: "receiving", worker: "receiving" });
+    expect(more).toEqual([]);
+    expect(gap).toMatchObject({
+      reason: "bullmq",
+      under: "nobody seen picking it up yet",
+      text: "Auxin sees who takes a BullMQ job only if the Worker has the telemetry option too. One without it may have taken this.",
+    });
+    expect(gap.snippet).toBe(
+      `// npm install bullmq-otel
+import { BullMQOtel } from "bullmq-otel";
+const telemetry = new BullMQOtel();
+new Worker("emails-half-traced", handleJob, { connection, telemetry });`,
+    );
+    // What the map knows of the queue says more.
+    const known = { servicesAt: () => ["mailer"] };
+    expect(gapsIn("bullmq-otel-queue-only", { mailer: "none" }, known)).toMatchObject([
+      { reason: "unread", text: expect.stringMatching(/^mailer uses BullMQ too/) },
+    ]);
   });
 
   it("unless a service that uses the queue sends no traces", () => {
@@ -545,9 +565,9 @@ it("shows only lines that were run against the real libraries", () => {
     .split("\n")
     .map((line) => line.trim().replace("emails-traced", "emails").replace("python-jobs", "jobs"));
   const shown = [
-    ...["redis-list", "bullmq", "sqs"].flatMap((name) => gapsIn(name)),
+    ...["redis-list", "bullmq", "bullmq-otel-queue-only", "sqs"].flatMap((name) => gapsIn(name)),
     ...gapsIn("python-redis-list", {}, { taken: recorded("list-readers") }),
-  ].flatMap((gap) => gap.snippet!.split("\n").map((line) => line.trim()));
+  ].flatMap((gap) => gap.snippet!.split("\n").map((line) => line.trim().replace("emails-half-traced", "emails")));
   // Comments, and the imports: the fixture's Node files use require.
   const code = shown.filter((line) => line && !/^(#|\/\/|import .* from |from .* import )/.test(line));
   expect(code.length).toBeGreaterThan(15);

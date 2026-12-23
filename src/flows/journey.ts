@@ -599,10 +599,11 @@ function waitBefore(step: JourneyStep, sent: JourneyStep): JourneyStep[] {
   return [{ ...waiting(sent), id: `${step.id}:wait`, text, endMs: step.startMs, state: "ok" }];
 }
 
+/** Only what was seen: a reader that sends no traces, or whose library leaves the message's out, reads it all the same. */
 const nobodyYet = (sent: JourneyStep): JourneyStep => ({
   ...waiting(sent),
   id: `${sent.id}:unread`,
-  text: "nobody has picked it up yet",
+  text: "nobody seen picking it up yet",
   endMs: null,
   state: "running",
 });

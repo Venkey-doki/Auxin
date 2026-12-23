@@ -219,7 +219,7 @@ describe("hasUnreadMessages", () => {
     for (const [name, spans, unread] of cases) {
       expect(hasUnreadMessages(spans), name).toBe(unread);
       expect(
-        buildJourney(spans, [T1]).some((s) => s.text === "nobody has picked it up yet"),
+        buildJourney(spans, [T1]).some((s) => s.text === "nobody seen picking it up yet"),
         name,
       ).toBe(unread);
     }

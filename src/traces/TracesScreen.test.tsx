@@ -414,14 +414,14 @@ describe("recent traces", () => {
       spansFrom({ [B]: [request, sent, mails, read] });
       await mount(<TracesScreen />);
       await click("invoices process");
-      expect(journey().filter((step) => step.includes("nobody"))).toEqual(['"emails": nobody has picked it up yet']);
+      expect(journey().filter((step) => step.includes("nobody"))).toEqual(['"emails": nobody seen picking it up yet']);
 
       // Its reader isn't part of this trace, so nothing else about it changes.
       kept([worker]);
       spansFrom({ [B]: [request, sent, { ...mails, readElsewhere: true }, read] });
       await pass(3000);
       expect(journey().join()).toContain('sent a message to "emails" (Kafka)');
-      expect(journey().join()).not.toContain("nobody has picked it up");
+      expect(journey().join()).not.toContain("nobody seen picking it up");
     });
 
     it("doesn't wait for a message that nobody reads", async () => {
@@ -429,7 +429,7 @@ describe("recent traces", () => {
       api.otelSpans.mockResolvedValue([request, sent]);
       await mount(<TracesScreen />);
       await click("POST /orders");
-      expect(journey()[2]).toContain("nobody has picked it up yet");
+      expect(journey()[2]).toContain("nobody seen picking it up yet");
       expect(headerOf()).not.toMatch(/Still|Finished/);
     });
   });

@@ -106,7 +106,7 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
     return {
       reason: "bullmq",
       text: "BullMQ passes the trace on only with its telemetry option, so what the worker does isn't shown.",
-      snippet: BULLMQ(queue),
+      snippet: BULLMQ(["Queue", "Worker"], queue),
     };
   }
 
@@ -140,6 +140,13 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
         snippet: "pip install opentelemetry-instrumentation-boto3sqs",
       };
     const silent = servicesAt(sent.target).filter((name) => ["none", "off", "elsewhere"].includes(health[name]));
+    // The Queue has the option, or its message wouldn't be here.
+    if (!silent.length && tech === "bullmq")
+      return {
+        reason: "bullmq",
+        text: "Auxin sees who takes a BullMQ job only if the Worker has the telemetry option too. One without it may have taken this.",
+        snippet: BULLMQ(["Worker"], sent.target.label),
+      };
     if (!silent.length) return;
     const [use, send, one] = silent.length > 1 ? ["use", "send", "one of them"] : ["uses", "sends", "it"];
     return {
@@ -240,11 +247,10 @@ finally:
     context.detach(token)`,
 };
 
-const BULLMQ = (queue: string) => `// npm install bullmq-otel
+const BULLMQ = (missingOn: ("Queue" | "Worker")[], queue: string) => `// npm install bullmq-otel
 import { BullMQOtel } from "bullmq-otel";
 const telemetry = new BullMQOtel();
-new Queue(${JSON.stringify(queue)}, { connection, telemetry });
-new Worker(${JSON.stringify(queue)}, handleJob, { connection, telemetry });`;
+${missingOn.map((what) => `new ${what}(${JSON.stringify(queue)}, ${what === "Worker" ? "handleJob, " : ""}{ connection, telemetry });`).join("\n")}`;
 
 const SQS = `// for each message
 import { context, propagation } from "@opentelemetry/api";

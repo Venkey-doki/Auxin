@@ -595,7 +595,7 @@ describe("journey shape", () => {
       state: "running",
       startMs: 26,
       endMs: null,
-      text: "nobody has picked it up yet",
+      text: "nobody seen picking it up yet",
       target: { label: "emails" },
       spans: [],
     });
@@ -641,7 +641,7 @@ describe("journey shape", () => {
     expect(texts(publish("arn:aws:sns:us-east-1:000000000000:signups"))).toEqual([
       "user-service: received POST /users",
       'user-service: sent a message to "signups" (SNS)',
-      "user-service: nobody has picked it up yet",
+      "user-service: nobody seen picking it up yet",
     ]);
   });
 
@@ -895,7 +895,7 @@ describe("journey shape", () => {
       ],
       [T1],
     );
-    expect(steps.map((s) => s.text)).toEqual(['sent a message to "emails" (BullMQ)', "nobody has picked it up yet"]);
+    expect(steps.map((s) => s.text)).toEqual(['sent a message to "emails" (BullMQ)', "nobody seen picking it up yet"]);
     expect(steps[0].spans).toHaveLength(2);
   });
 
@@ -943,7 +943,7 @@ describe("journey shape", () => {
     );
     expect(job.map((s) => [s.text, s.spans.length])).toEqual([
       ['sent a message to "emails" (BullMQ)', 2],
-      ["nobody has picked it up yet", 0],
+      ["nobody seen picking it up yet", 0],
     ]);
     const orm = { "db.system.name": "mongodb", "db.operation.name": "save", "db.collection.name": "users" };
     const saved = inside({ attributes: orm }, { attributes: { ...orm, "db.operation.name": "insert" } });
@@ -1009,7 +1009,7 @@ describe("journey shape", () => {
       [0, "user-service", "received POST /users", 1],
       [1, "user-service", 'sent a message to "emails" (RabbitMQ)', 1],
     ];
-    const unread = [2, "user-service", "nobody has picked it up yet", 0];
+    const unread = [2, "user-service", "nobody seen picking it up yet", 0];
 
     // In the callback, on the edge of a clock tick, and after the callback waited for something else.
     for (const startMs of [8, 15, 36]) {
@@ -1065,7 +1065,7 @@ describe("journey shape", () => {
     });
     const shown = (spans: Span[]) => buildJourney([server, ...spans], [T1]).map((s) => [s.depth, s.service, s.text]);
     const sent = [1, "user-service", 'sent a message to "emails" (RabbitMQ)'];
-    expect(shown([outer, inner]).slice(1)).toEqual([sent, [2, "user-service", "nobody has picked it up yet"]]);
+    expect(shown([outer, inner]).slice(1)).toEqual([sent, [2, "user-service", "nobody seen picking it up yet"]]);
     for (const parentSpanId of ["outer", "inner"]) {
       const reader = span({ kind: "consumer", service: "email-worker", parentSpanId, startMs: 31, attributes: emails });
       expect(shown([outer, inner, reader]).slice(1)).toEqual([
@@ -1085,7 +1085,7 @@ describe("journey shape", () => {
       { ...outer, spanId: "outer 2", parentSpanId: "inner", startMs: 7 },
       { ...inner, spanId: "inner 2", parentSpanId: "outer 2", startMs: 8 },
     ];
-    const both = [sent, [2, ...sent.slice(1)], [2, "user-service", "nobody has picked it up yet"], [3, "user-service", "nobody has picked it up yet"]];
+    const both = [sent, [2, ...sent.slice(1)], [2, "user-service", "nobody seen picking it up yet"], [3, "user-service", "nobody seen picking it up yet"]];
     expect(shown([outer, inner, ...next]).slice(1)).toEqual(both);
     expect(shown([outer, { ...outer, spanId: "outer 2", parentSpanId: "outer", startMs: 8 }]).slice(1)).toEqual(both);
     // The same goes for a message to elsewhere, whatever library sends it.
@@ -1309,7 +1309,7 @@ describe("journey shape", () => {
       'sent a message to "emails" (SQS)',
       'waited 100 ms in "emails"',
       'sent a message to "invoices" (Kafka)',
-      "nobody has picked it up yet",
+      "nobody seen picking it up yet",
     ]);
     expect(new Set(steps.map((s) => s.id)).size).toBe(4);
   });
@@ -1627,7 +1627,7 @@ describe("AI steps", () => {
     const stream: Part = { attributes: { "rpc.system": "grpc", "rpc.service": "chat.Chat", "rpc.method": "Stream" } };
     expect(during(stream)).toEqual([[0, "called chat.Chat (Stream)", 1], [1, "called models.example (POST)", 1], ...sent]);
     // Nor does it mean that somebody read the message being sent.
-    expect(during(sqsSend)).toEqual([[0, 'sent a message to "emails" (SQS)', 2], ...sent, [1, "nobody has picked it up yet", 0]]);
+    expect(during(sqsSend)).toEqual([[0, 'sent a message to "emails" (SQS)', 2], ...sent, [1, "nobody seen picking it up yet", 0]]);
   });
 
   it("one model call reported by two libraries counts once", () => {

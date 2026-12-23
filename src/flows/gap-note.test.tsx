@@ -274,7 +274,7 @@ describe("a service without OpenTelemetry", () => {
     };
     await act(async () => useMap.setState({ discovery }));
     expect(notes()[0].textContent).toContain("mailer uses RabbitMQ too and sends no traces to Auxin. If it picked this up, that isn't shown.");
-    expect(notes()[0].closest('[role="listitem"]')!.textContent).toContain('"emails": nobody has picked it up yet');
+    expect(notes()[0].closest('[role="listitem"]')!.textContent).toContain('"emails": nobody seen picking it up yet');
     // One that isn't running picked nothing up.
     await act(async () => useStore.setState({ runtime: onlyApi }));
     expect(notes()).toEqual([]);

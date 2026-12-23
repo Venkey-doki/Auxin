@@ -83,7 +83,7 @@ describe("BullMQ", () => {
   it("shows no worker without that option on the worker, and not even a message without it on the queue", () => {
     expect(told("bullmq-otel-queue-only")).toEqual({
       unread: true,
-      steps: ['api: sent a message to "emails-half-traced" (BullMQ)', "  api: nobody has picked it up yet"],
+      steps: ['api: sent a message to "emails-half-traced" (BullMQ)', "  api: nobody seen picking it up yet"],
     });
     expect(told("bullmq")).toEqual({ unread: false, steps: ["api: used redis (EVALSHA)"] });
   });
@@ -99,7 +99,7 @@ describe("work that joins the request only with lines of your own", () => {
   it("SQS in Python, when only botocore's instrumentation is there to send it: the message has no trace", () => {
     expect(told("python-sqs-botocore-only")).toEqual({
       unread: true,
-      steps: ['api: sent a message to "python-emails" (SQS)', "  api: nobody has picked it up yet"],
+      steps: ['api: sent a message to "python-emails" (SQS)', "  api: nobody seen picking it up yet"],
     });
   });
 

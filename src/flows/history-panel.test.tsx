@@ -76,7 +76,7 @@ describe("a request's journey in run history", () => {
           { service: "gw", kind: "cache", text: "stored user:42 in redis", ms: 1, ok: false },
           { service: "gw", kind: "wait", text: 'waited 340 ms in "emails"', ms: 340, ok: true },
           { service: "worker", kind: "work", text: "resize", ms: null, ok: true },
-          { service: "gw", kind: "wait", text: "nobody has picked it up yet", ms: null, ok: true },
+          { service: "gw", kind: "wait", text: "nobody seen picking it up yet", ms: null, ok: true },
         ],
       }),
     );
@@ -87,7 +87,7 @@ describe("a request's journey in run history", () => {
       "Failed: gw stored user:42 in redis · failed1ms",
       'Done: gw waited 340 ms in "emails"',
       "Not finished: worker resizenot finished",
-      "Not finished: gw nobody has picked it up yet",
+      "Not finished: gw nobody seen picking it up yet",
     ]);
   });
 

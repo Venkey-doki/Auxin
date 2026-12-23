@@ -120,7 +120,7 @@ describe("a response whose trace is still being collected", () => {
   it("says why it stopped when the work wasn't seen to end", () => {
     const sent = span({ spanId: "emails", kind: "producer" });
     mount({ res, tracing: false, trace, journeyState: "waiting", spans: [sent] });
-    expect(text()).toContain("Stopped listening after 2 minutes. Nobody has picked up a message this request sent.");
+    expect(text()).toContain("Stopped listening after 2 minutes. Nobody was seen picking up a message this request sent.");
     show({ res, tracing: false, trace, journeyState: "waiting", spans: [span({ spanId: "tick" })] });
     expect(text()).toContain("Stopped listening after 2 minutes. Spans were still arriving.");
     show({ res, tracing: false, trace, journeyState: "waiting", spans: [sent, span({ spanId: "job", inProgress: true, durationMs: 0 })] });
@@ -175,7 +175,7 @@ describe("a request without a response", () => {
     const sent = span({ spanId: "emails", kind: "producer" });
     mount({ state: "error", error: "Request to localhost:4000 timed out", journeyState: "waiting", spans: [sent] });
     expect(text()).toContain("timed out");
-    expect(text()).toContain("Stopped listening after 2 minutes. Nobody has picked up a message this request sent.");
+    expect(text()).toContain("Stopped listening after 2 minutes. Nobody was seen picking up a message this request sent.");
     show({ state: "cancelled", error: "Cancelled.", journeyState: "stopped", spans: [sent] });
     expect(text()).toContain("Stopped listening early, so later spans may be missing.");
     show({ state: "error", error: "timed out", journeyState: "done", spans: [sent] });
