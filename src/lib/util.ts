@@ -41,7 +41,8 @@ export function refusedPort(plain: string): number | undefined {
   return portsIn(plain, /['"], (\d{2,5})\b/g, PORT_WORD, PORT_URL).pop() ?? 0;
 }
 
-const TAKEN = /\b(in use|already (running|listening))\b|\bport\W*\d*( (is|was|has|been|already))* (taken|occupied|allocated)\b/i;
+const TAKEN =
+  /\b(in use|already (running|listening))\b|(\bport\W*\d*|:\d+)( (is|was|has|been|already))* (taken(?! from)|occupied|allocated|already (being )?used|being used by)\b/i;
 
 /**
  * The ports a line says are taken: "Something is already running on port 3000", but not "Queue already exists: ...:4566".

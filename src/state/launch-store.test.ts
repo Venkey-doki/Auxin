@@ -1920,6 +1920,7 @@ describe("when a service doesn't become ready", () => {
     const logs = [
       ["LocalStack is ready at http://localhost:4566", "Queue already exists: http://localhost:4566/000000000000/emails"],
       ["Schema server at localhost:4566 is already up to date"],
+      ["Server already started on port 4566"],
       ["wait-for-it.sh: localhost:4566 is available after 0 seconds", "Migrated localhost:4566, time taken: 1.2 s"],
     ];
     for (const lines of logs) {
