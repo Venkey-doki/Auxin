@@ -101,6 +101,11 @@ const kafka = (op: "send" | "process" | "poll", topic = "orders"): Part => ({
     "messaging.operation.name": op,
   },
 });
+const socket = (kind: "producer" | "consumer", event: string): Part => ({
+  name: `${kind === "producer" ? "send" : "receive"} /`,
+  kind,
+  attributes: { "messaging.system": "socket.io", "messaging.destination": "/", "messaging.socket.io.event_name": event },
+});
 const httpServer = (route = "/users", status = "201"): Part => ({
   name: `POST ${route}`,
   kind: "server",
@@ -323,6 +328,9 @@ describe("journey wording", () => {
       { name: "x", kind: "consumer", attributes: { "messaging.system": "activemq", "messaging.destination.name": "a" } },
       'picked up a message from "a" (activemq)',
     ],
+    ["socket.io", socket("producer", "news"), 'sent "news" over socket.io'],
+    ["socket.io, from a browser", socket("consumer", "chat"), 'received "chat" over socket.io'],
+    ["socket.io without the event's name", socket("producer", ""), "sent an event over socket.io"],
 
     ["express", httpServer(), "received POST /users"],
     [
@@ -511,6 +519,24 @@ describe("journey shape", () => {
     // A message that was never accepted isn't waiting for anyone.
     const failed = buildJourney([server, { ...send, status: "error", statusMessage: "AccessDenied" }], [T1]);
     expect(failed[failed.length - 1]).toMatchObject({ kind: "sent", state: "error", error: "AccessDenied" });
+  });
+
+  it("an event to connected browsers isn't a message that waits in a queue", () => {
+    const steps = buildJourney(
+      [
+        server,
+        child({ ...socket("producer", "news"), spanId: "emit", startMs: 5 }),
+        // What the code did once the browsers had answered.
+        child({ ...pg("UPDATE deliveries SET seen = true"), parentSpanId: "emit", startMs: 30 }),
+      ],
+      [T1],
+    );
+    expect(steps.map((s) => [s.depth, s.text, s.target?.kind])).toEqual([
+      [0, "received POST /users", undefined],
+      [1, 'sent "news" over socket.io', undefined],
+      [2, "saved in postgres (UPDATE deliveries)", "database"],
+    ]);
+    expect(only(socket("consumer", "chat")).target).toBeUndefined();
   });
 
   it("client_and_server_of_one_call_are_one_stop", () => {

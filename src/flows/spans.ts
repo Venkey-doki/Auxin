@@ -18,6 +18,12 @@ export function reader(s: Span): Read {
   return (...names) => names.map((n) => attributes.get(n)).find(Boolean);
 }
 
+/**
+ * An event between a service and the browsers connected to it. Its spans have the kinds of a
+ * queue's, but the event waits in no queue and no span ever says that it was read.
+ */
+export const isSocketEvent = (read: Read) => read("messaging.system") === "socket.io";
+
 export interface SpanRow {
   span: Span;
   /** Nesting under its parent, for indentation. */

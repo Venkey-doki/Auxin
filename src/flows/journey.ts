@@ -15,7 +15,7 @@
  */
 import type { Span } from "../lib/api";
 import { aiInfo, isAgentRound, type AiInfo } from "./ai";
-import { reader, type Read } from "./spans";
+import { isSocketEvent, reader, type Read } from "./spans";
 
 export type JourneyKind = "received" | "called" | "database" | "cache" | "sent" | "wait" | "picked-up" | "work" | "agent" | "model" | "tool";
 
@@ -137,6 +137,11 @@ function describeAi(ai: AiInfo): About {
 }
 
 function describeMessage(s: Span, read: Read, name: string): About | null {
+  if (isSocketEvent(read)) {
+    const event = read("messaging.socket.io.event_name");
+    const what = `${event ? `"${event}"` : "an event"} over socket.io`;
+    return s.kind === "consumer" ? { kind: "received", text: `received ${what}` } : { kind: "called", text: `sent ${what}` };
+  }
   const system =
     read("messaging.system") ??
     /^(SQS|SNS)$/i.exec(read("rpc.service") ?? "")?.[0] ??
