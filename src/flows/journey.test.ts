@@ -933,6 +933,69 @@ describe("journey shape", () => {
     }
   });
 
+  it("a gRPC call and the HTTP request it is made of are one step", () => {
+    // .NET's gRPC client runs on its HTTP client, and both have spans of their own.
+    const names: Attrs[] = [
+      { "rpc.system": "grpc", "rpc.service": "users.Users", "rpc.method": "Get" },
+      { "rpc.system.name": "grpc", "rpc.method": "users.Users/Get" },
+    ];
+    for (const rpc of names) {
+      const call = child({ spanId: "grpc", startMs: 5, durationMs: 9, attributes: rpc });
+      const request = child({ ...httpClient("http://localhost:4001/users.Users/Get"), spanId: "http", parentSpanId: "grpc", startMs: 6, durationMs: 7 });
+      const answer = span({ ...httpServer("/users.Users/Get"), service: "users", parentSpanId: "http", startMs: 7 });
+      const shown = (spans: Span[]) => buildJourney([server, ...spans], [T1]).map((s) => [s.depth, s.service, s.text, s.spans.length]);
+      expect(shown([call, request]).slice(1)).toEqual([[1, "user-service", "called users.Users (Get)", 2]]);
+      expect(shown([call, request, answer]).slice(1)).toEqual([[1, "users", "received POST /users.Users/Get", 3]]);
+    }
+  });
+
+  it("a RabbitMQ message that a framework and its library both tell of is one message", () => {
+    const emails = { "messaging.system": "rabbitmq", "messaging.destination.name": "emails" };
+    const outer = child({ name: "emails publish", kind: "producer", spanId: "outer", startMs: 5, durationMs: 6, attributes: emails });
+    const inner = child({
+      name: "publish emails",
+      kind: "producer",
+      spanId: "inner",
+      parentSpanId: "outer",
+      startMs: 6,
+      durationMs: 3,
+      attributes: { "messaging.system": "rabbitmq", "messaging.destination": "", "messaging.rabbitmq.routing_key": "emails" },
+    });
+    const shown = (spans: Span[]) => buildJourney([server, ...spans], [T1]).map((s) => [s.depth, s.service, s.text]);
+    const sent = [1, "user-service", 'sent a message to "emails" (RabbitMQ)'];
+    expect(shown([outer, inner]).slice(1)).toEqual([sent, [2, "user-service", "nobody has picked it up yet"]]);
+    for (const parentSpanId of ["outer", "inner"]) {
+      const reader = span({ kind: "consumer", service: "email-worker", parentSpanId, startMs: 31, attributes: emails });
+      expect(shown([outer, inner, reader]).slice(1)).toEqual([
+        sent,
+        [2, "user-service", 'waited 20 ms in "emails"'],
+        [2, "email-worker", 'picked up a message from "emails" (RabbitMQ)'],
+      ]);
+    }
+    // The sender can be the reader too, and have the message before RabbitMQ confirms it.
+    const itself = child({ name: "process emails", kind: "consumer", parentSpanId: "inner", startMs: 8, attributes: emails });
+    expect(shown([outer, inner, itself]).slice(1)).toEqual([sent, [2, "user-service", 'picked up a message from "emails" (RabbitMQ)']]);
+    // One that couldn't be sent has nobody to wait for.
+    expect(shown([{ ...outer, status: "error" }, inner]).slice(1)).toEqual([sent]);
+
+    // Another one, sent when the first was confirmed. The library runs that inside its own span.
+    const next = [
+      { ...outer, spanId: "outer 2", parentSpanId: "inner", startMs: 7 },
+      { ...inner, spanId: "inner 2", parentSpanId: "outer 2", startMs: 8 },
+    ];
+    const both = [sent, [2, ...sent.slice(1)], [2, "user-service", "nobody has picked it up yet"], [3, "user-service", "nobody has picked it up yet"]];
+    expect(shown([outer, inner, ...next]).slice(1)).toEqual(both);
+    expect(shown([outer, { ...outer, spanId: "outer 2", parentSpanId: "outer", startMs: 8 }]).slice(1)).toEqual(both);
+    // The same goes for a message to elsewhere, whatever library sends it.
+    for (const [attributes, text] of [
+      [{ ...emails, "messaging.destination.name": "audit" }, 'sent a message to "audit" (RabbitMQ)'],
+      [{ ...emails, "messaging.system": "kafka" }, 'sent a message to "emails" (Kafka)'],
+    ] as const) {
+      const other = child({ name: "publish", kind: "producer", parentSpanId: "outer", startMs: 8, attributes });
+      expect(shown([outer, other]).slice(1, 3)).toEqual([sent, [2, "user-service", text]]);
+    }
+  });
+
   it("the queue's own server taking a message in isn't a reader", () => {
     const localstack = (p: Part) => span({ service: "localstack", parentSpanId: "http", startMs: 22, ...p });
     const steps = buildJourney(

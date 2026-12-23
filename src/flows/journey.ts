@@ -311,16 +311,32 @@ const linksTo = (n: Node, o: Node) => n.span.links.some((l) => l.traceId === o.s
 
 /**
  * gRPC, and RabbitMQ when it confirms a message, run the application's callbacks inside the call's
- * span and never show how the call was made. So all that is under one is the application's own work.
+ * span. So what is under one is the application's own work, unless it's the same call told again.
  */
 const runsCallbacks = (p: Node) => p.target?.tech === "grpc" || (p.kind === "sent" && p.target?.tech === "rabbitmq");
+
+/**
+ * Whether `n` is the call `p`, as a second library tells it: the HTTP request that .NET makes a
+ * gRPC call with, or the RabbitMQ client's span under that of a framework.
+ */
+function isSameCall(n: Node, p: Node): boolean {
+  if (p.kind !== "sent") {
+    const method = [p.read("rpc.service"), p.read("rpc.method")].filter(Boolean).join("/");
+    return !!pathOf(n.read("url.full", "http.url", "url.path", "http.target"))?.endsWith(`/${method}`);
+  }
+  if (n.kind !== "sent" || n.target?.tech !== p.target?.tech || n.target?.label !== p.target?.label) return false;
+  // One library names all its messages to a queue alike, so a name that's there already is another message's.
+  for (let at: Node | undefined = p; at; at = at.into) if (at.span.name === n.span.name) return false;
+  return true;
+}
 
 /**
  * Whether `n` is how the call `p` was made (its HTTP request, the driver under an ORM, the
  * Redis command under a BullMQ job), not something it led to.
  */
 function isInside(n: Node, p: Node): boolean {
-  if (n.span.service !== p.span.service || isAfter(n, p) || linksTo(n, p) || runsCallbacks(p)) return false;
+  if (n.span.service !== p.span.service || isAfter(n, p) || linksTo(n, p)) return false;
+  if (runsCallbacks(p)) return isSameCall(n, p);
   // Asking a model is its request to the provider, or the same call told by a second library.
   // Whatever else happens meanwhile is the application's own work.
   if (p.kind === "model") return n.kind === "called" || n.ai?.role === p.ai?.role;
