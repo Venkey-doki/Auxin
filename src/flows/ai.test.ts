@@ -327,8 +327,12 @@ describe("contentOf", () => {
     "gcp.vertex.agent.tool_call_args",
     // @mastra/otel-exporter 1.7
     "mastra.workflow_step.output",
-    // One that nobody has thought of yet.
+    // Ones that nobody has thought of yet, also when the last capital of a name would be harmless by itself.
     "acme.last_words",
+    "app.promptJSON",
+    "ai.response.JSON",
+    "acme.answerN",
+    "acme.stopP",
   ])("%s is hidden too", (name) => {
     expect(isHidden(name)).toBe(true);
   });
@@ -368,6 +372,9 @@ describe("contentOf", () => {
     "ai.model.provider",
     "ai.response.finishReason",
     "ai.settings.maxRetries",
+    "ai.settings.topK",
+    "ai.settings.topP",
+    "ai.response.messageID",
     "ai.telemetry.functionId",
     "ai.usage.inputTokenDetails.cacheReadTokens",
     "crewai.agent.role",
@@ -376,6 +383,7 @@ describe("contentOf", () => {
     "gen_ai.request.max_tokens",
     "gen_ai.request.temperature",
     "gen_ai.request.top_p",
+    "gen_ai.openai.request.n",
     "gen_ai.response.finish_reasons",
     "gen_ai.system",
     "langfuse.observation.cost_details",

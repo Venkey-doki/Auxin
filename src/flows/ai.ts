@@ -110,7 +110,7 @@ const AI_LIBRARY =
 const PLAIN_WORDS = new Set(
   (
     "id name role type kind model provider version release environment operation status level reason reasons score index path " +
-    "count tokens temperature p k n seed penalty dimensions retries duration ms timestamp stream streaming"
+    "count tokens temperature seed penalty dimensions retries duration ms timestamp stream streaming"
   ).split(" "),
 );
 const PLAIN_NAMES = [
@@ -119,13 +119,19 @@ const PLAIN_NAMES = [
   /^db\.(system|name|user|namespace|collection|operation|statement|query\.(text|summary))(\.|$)/,
   /^(gen_ai|llm)\.system$|\.headers\./,
   /(^|[._])(usage|token_count|cost)([._]|$)/,
+  // Too short to go by the last word: "top_p", "topK", "n".
+  /(^|[._])(top_?[pkn]|n)$/i,
 ];
 /** The application names what comes after these, and it goes into a prompt or a tool. */
 const FILLED_IN = /(variables|arguments|args|context)\./;
 
 function isPlain(name: string): boolean {
   if (FILLED_IN.test(name)) return false;
-  const lastWord = name.split(/[._]|(?=[A-Z])/).pop()!;
+  // Capitals in a row are one word, as in "promptJSON".
+  const lastWord = name
+    .replace(/([^A-Z])([A-Z])/g, "$1.$2")
+    .split(/[._]/)
+    .pop()!;
   return PLAIN_WORDS.has(lastWord.toLowerCase()) || PLAIN_NAMES.some((names) => names.test(name));
 }
 
