@@ -31,7 +31,9 @@ const summary = (p: Partial<TraceSummary>): TraceSummary => ({
   startMs: 0,
   durationMs: 0,
   spans: 1,
+  running: 0,
   error: false,
+  revision: 1,
   ...p,
 });
 const summaries = taken.map((s) => summary({ traceId: s.traceId, rootName: s.name, startMs: s.startMs, durationMs: s.durationMs }));
