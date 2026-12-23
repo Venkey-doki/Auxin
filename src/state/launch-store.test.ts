@@ -2978,6 +2978,61 @@ describe("ending a start early", () => {
   });
 });
 
+describe("opening a folder", () => {
+  const listed = () => selectServices(useStore.getState()).map((s) => s.name);
+  /** Scans end when the test says so, with these services or an error. */
+  const heldScans = () => {
+    const end: Record<string, (found: DetectedService[] | Error) => Promise<void>> = {};
+    vi.mocked(api.scanWorkspace).mockImplementation(
+      (root) =>
+        new Promise((resolve, reject) => {
+          end[root] = async (found) => {
+            if (found instanceof Error) reject(found);
+            else resolve(found);
+            await pass(0);
+          };
+        }),
+    );
+    onTestFinished(() => void vi.mocked(api.scanWorkspace).mockImplementation(async () => rust.detected as DetectedService[]));
+    return end;
+  };
+
+  it("a slow look at the folder you left changes nothing in the one you're in", async () => {
+    await setup([]);
+    const end = heldScans();
+    for (const late of [[service("db")], new Error("gone")]) {
+      void openWorkspace("/w");
+      void openWorkspace("/other");
+      await end["/w"](late);
+      expect(useStore.getState()).toMatchObject({ detected: [], scanning: true, scanError: null });
+
+      void openWorkspace("/w");
+      void openWorkspace("/other");
+      await end["/other"]([service("web")]);
+      await end["/w"](late);
+      expect(listed()).toEqual(["web"]);
+      expect(useStore.getState()).toMatchObject({ scanning: false, scanError: null });
+    }
+  });
+
+  it("says why it couldn't be looked at", async () => {
+    await setup([]);
+    const end = heldScans();
+    void openWorkspace("/other");
+    await end["/other"](new Error("no such folder"));
+    expect(useStore.getState()).toMatchObject({ scanning: false, scanError: "Error: no such folder" });
+  });
+
+  it("nor once no folder is open any more", async () => {
+    await setup([]);
+    const end = heldScans();
+    forgetWorkspace("w");
+    forgetWorkspace("other");
+    await end["/other"]([service("web")]);
+    expect(useStore.getState()).toMatchObject({ detected: [], scanning: false });
+  });
+});
+
 describe("a service changed while its group starts", () => {
   it("a rule applies from the next start", async () => {
     await setup([service("db", { portHint: 5432 }), service("api"), service("web")], { stages: [["db"], ["api"], ["web"]] });

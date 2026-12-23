@@ -377,16 +377,19 @@ export function forgetWorkspace(id: string) {
   void rescan();
 }
 
+let latestScan = 0;
+
 export async function rescan() {
+  const scan = ++latestScan;
   const ws = activeWorkspace();
-  if (!ws) return set({ detected: [] });
+  if (!ws) return set({ detected: [], scanning: false });
   set({ scanning: true, scanError: null });
-  try {
-    const detected = await api.scanWorkspace(ws.root);
-    set({ detected, scanning: false });
-  } catch (e) {
-    set({ scanning: false, scanError: String(e) });
-  }
+  const found = await api.scanWorkspace(ws.root).then(
+    (detected) => ({ detected }),
+    (e) => ({ scanError: String(e) }),
+  );
+  // An earlier one may be of the folder that was open before.
+  if (scan === latestScan) set({ ...found, scanning: false });
 }
 
 /* ---------- services ---------- */
