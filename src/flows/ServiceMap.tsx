@@ -64,7 +64,7 @@ export function ServiceMap({ doc, openId, height, setHeight }: { doc: FlowDoc; o
     allSteps(doc.steps).find((s) => s.id === openId);
   const out = focusStep ? responses[rk(doc.path, focusStep.id)] : undefined;
   const trace = out?.trace;
-  const replay = useHopReplay(trace);
+  const replay = useHopReplay(trace, out?.reqId);
   const focus = trace?.hops.length ? trace.hops.map((h) => h.alias) : null;
 
   const toggleService = (svc: Service) => {
@@ -264,35 +264,28 @@ function FlowMapToolbar({
   );
 }
 
-/** Replays a trace's hops one by one (amber, then green or red) whenever a new trace lands. */
-function useHopReplay(trace: TraceResult | undefined) {
-  const [shown, setShown] = useState(0);
-  const [replaying, setReplaying] = useState(trace);
-  if (replaying !== trace) {
-    setReplaying(trace);
-    setShown(0);
-  }
+/**
+ * Plays a request's hops one by one (amber, then green or red), once per send. Spans that come
+ * later change a hop in place, or add one to play; services that have played stay lit.
+ */
+function useHopReplay(trace: TraceResult | undefined, send: string | undefined) {
+  const [play, setPlay] = useState({ send, done: [] as string[], live: true });
+  if (play.send !== send) setPlay({ send, done: [], live: true });
+  const next = trace?.hops.find((h) => !play.done.includes(h.alias))?.alias;
   useEffect(() => {
-    if (!trace) return;
-    let i = 0;
-    const t = window.setInterval(() => {
-      i++;
-      setShown(i);
-      if (i >= trace.hops.length * 2) window.clearInterval(t);
-    }, 160);
-    return () => window.clearInterval(t);
-  }, [trace]);
+    if (next === undefined) return;
+    const t = window.setTimeout(() => setPlay((p) => (p.live ? { ...p, done: [...p.done, next], live: false } : { ...p, live: true })), 160);
+    return () => window.clearTimeout(t);
+  }, [next, play.live, send]);
   return useMemo(() => {
     const nodes: Record<string, NodeRun> = {};
     const edges: Record<string, EdgeRun> = {};
-    if (!trace) return { nodes, edges };
-    trace.hops.forEach((h, i) => {
-      const step = shown - i * 2;
-      if (step < 0) return;
-      const done = step >= 1;
+    trace?.hops.forEach((h, i) => {
+      const done = play.done.includes(h.alias);
+      if (!done && !(play.live && h.alias === next)) return;
       nodes[h.alias] = done ? { state: h.ok ? "ok" : "bad", ms: h.ms, approx: h.approx } : { state: "live" };
       if (i > 0) edges[`${trace.hops[i - 1].alias}→${h.alias}`] = done ? (h.ok ? "ok" : "bad") : "live";
     });
     return { nodes, edges };
-  }, [trace, shown]);
+  }, [trace, play, next]);
 }

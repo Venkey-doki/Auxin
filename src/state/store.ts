@@ -97,6 +97,7 @@ export function selectServices(s: State): Service[] {
         manual: ws.manual.some((m) => m.id === d.id),
         otel: d.otel === true,
         otelEndpoint: d.otelEndpoint === true,
+        spanDelay: d.otelScheduleDelay || undefined,
         spanName: d.otelServiceName || o.name?.trim() || d.name,
         // A service that exports somewhere of its own keeps doing so unless you switch this on.
         sendTraces: o.otel ?? (d.otel === true && d.otelEndpoint !== true),
@@ -366,7 +367,8 @@ export async function startService(id: string): Promise<boolean> {
   }));
   try {
     const port = svc.sendTraces ? get().otel?.port : null;
-    await api.start({ id, command: svc.command, cwd: svc.cwd, env: withOtelEnv(svc.env, svc.spanName, port ?? null), venv: svc.useVenv ? svc.venv : null });
+    const env = withOtelEnv(svc.env, svc.spanName, port ?? null, svc.spanDelay);
+    await api.start({ id, command: svc.command, cwd: svc.cwd, env, venv: svc.useVenv ? svc.venv : null });
     return true;
   } catch (e) {
     const msg = String(e);
@@ -380,15 +382,18 @@ export async function startService(id: string): Promise<boolean> {
 /**
  * Points a service's OpenTelemetry exporter at Auxin's receiver. These are the
  * standard variables every SDK reads; variables set on the service in Auxin win.
- * `name` is the service's own OTEL_SERVICE_NAME when its .env has one, so its
- * spans keep the name it gave itself.
+ * `name` and `delay` are the service's own OTEL_SERVICE_NAME and
+ * OTEL_BSP_SCHEDULE_DELAY when its .env has them, because .env loaders leave
+ * variables that are already set alone.
  */
-export function withOtelEnv(env: [string, string][], name: string, port: number | null): [string, string][] {
+export function withOtelEnv(env: [string, string][], name: string, port: number | null, delay = "200"): [string, string][] {
   if (!port) return env;
   const add: [string, string][] = [
     ["OTEL_EXPORTER_OTLP_ENDPOINT", `http://127.0.0.1:${port}`],
     ["OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"],
     ["OTEL_SERVICE_NAME", name],
+    // SDKs hold finished spans for up to 5 s by default, so a flow's trace would show up late.
+    ["OTEL_BSP_SCHEDULE_DELAY", delay],
   ];
   return [...env, ...add.filter(([k]) => !env.some(([x]) => x === k))];
 }

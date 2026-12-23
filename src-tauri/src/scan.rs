@@ -33,6 +33,8 @@ pub struct DetectedService {
     /// Its own `.env` points the exporter somewhere (`OTEL_EXPORTER_OTLP_[TRACES_]ENDPOINT`):
     /// Auxin leaves that alone unless told otherwise.
     pub otel_endpoint: bool,
+    /// `OTEL_BSP_SCHEDULE_DELAY` from its own `.env`: how long it holds finished spans, in ms.
+    pub otel_schedule_delay: Option<String>,
     /// `OTEL_SERVICE_NAME` from its own `.env`; its spans carry this name.
     pub otel_service_name: Option<String>,
 }
@@ -151,6 +153,7 @@ fn detect(dir: &Path) -> Option<DetectedService> {
         port_hint: port_from_env_file(dir).or(python_port),
         otel: uses_otel(dir),
         otel_endpoint: ["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"].iter().any(|k| env_var(dir, k).is_some()),
+        otel_schedule_delay: env_var(dir, "OTEL_BSP_SCHEDULE_DELAY"),
         otel_service_name: env_var(dir, "OTEL_SERVICE_NAME"),
     })
 }
@@ -373,7 +376,7 @@ fn env_var(dir: &Path, key: &str) -> Option<String> {
         for line in text.lines() {
             let line = line.trim().trim_start_matches("export ");
             if let Some(v) = line.strip_prefix(key).and_then(|r| r.strip_prefix('=')) {
-                let v = v.trim().trim_matches('"').trim_matches('\'');
+                let v = env_value(v);
                 if !v.is_empty() {
                     return Some(v.to_string());
                 }
@@ -381,6 +384,18 @@ fn env_var(dir: &Path, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The value as an env loader reads it: without its quotes and without the comment after it.
+fn env_value(raw: &str) -> &str {
+    let v = raw.trim();
+    if let Some(q @ ('"' | '\'')) = v.chars().next()
+        && let Some((quoted, _)) = v[1..].split_once(q)
+    {
+        return quoted;
+    }
+    let comment = v.match_indices('#').map(|(i, _)| i).find(|&i| v[..i].chars().next_back().is_none_or(char::is_whitespace));
+    v[..comment.unwrap_or(v.len())].trim().trim_matches('"').trim_matches('\'')
 }
 
 fn port_from_env_file(dir: &Path) -> Option<u16> {
@@ -424,17 +439,42 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for (path, text) in [
             ("api/package.json", r#"{"scripts":{"dev":"node ."},"dependencies":{"@opentelemetry/sdk-node":"1"}}"#),
-            ("api/.env", "PORT=4000\nexport OTEL_SERVICE_NAME=\"orders-api\"\nOTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318\n"),
+            (
+                "api/.env",
+                "PORT=4000\nexport OTEL_SERVICE_NAME=\"orders-api\"\nOTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318\nOTEL_BSP_SCHEDULE_DELAY=1000\n",
+            ),
             ("web/package.json", r#"{"scripts":{"dev":"node ."}}"#),
             ("web/.env", "OTEL_SERVICE_NAME=\nOTEL_EXPORTER_OTLP_TRACES_ENDPOINT_X=1\n"),
         ] {
             std::fs::create_dir_all(dir.path().join(path).parent().unwrap()).unwrap();
             std::fs::write(dir.path().join(path), text).unwrap();
         }
-        let found: Vec<(String, bool, Option<String>)> = scan(dir.path()).into_iter().map(|s| (s.name, s.otel_endpoint, s.otel_service_name)).collect();
-        assert!(found.contains(&("api".into(), true, Some("orders-api".into()))), "{found:?}");
+        let found: Vec<(String, bool, Option<String>, Option<String>)> =
+            scan(dir.path()).into_iter().map(|s| (s.name, s.otel_endpoint, s.otel_schedule_delay, s.otel_service_name)).collect();
+        assert!(found.contains(&("api".into(), true, Some("1000".into()), Some("orders-api".into()))), "{found:?}");
         // Empty values and keys that only start with the name don't count.
-        assert!(found.contains(&("web".into(), false, None)), "{found:?}");
+        assert!(found.contains(&("web".into(), false, None, None)), "{found:?}");
+    }
+
+    #[test]
+    fn env_values_come_without_quotes_or_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        for (line, value) in [
+            ("K=1000", Some("1000")),
+            ("K=1000 # ms", Some("1000")),
+            ("K=1000\t# ms", Some("1000")),
+            ("K=\"1000\" # ms", Some("1000")),
+            ("export K='orders #1' # the api", Some("orders #1")),
+            // Only a # after a space starts a comment.
+            ("K=orders#1", Some("orders#1")),
+            ("K=\"unclosed # here", Some("unclosed")),
+            ("K= # not set", None),
+            ("K=# not set", None),
+            ("K=\"\"", None),
+        ] {
+            fs::write(dir.path().join(".env"), line).unwrap();
+            assert_eq!(env_var(dir.path(), "K").as_deref(), value, "{line}");
+        }
     }
 
     #[test]
