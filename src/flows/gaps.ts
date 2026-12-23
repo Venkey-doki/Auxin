@@ -32,6 +32,8 @@ type Found = Omit<Gap, "afterStepId">;
 type Language = "node" | "python";
 
 const endOf = (s: Span) => s.startMs + s.durationMs;
+/** Node's start times are whole milliseconds and its durations exact, so an end can seem this much off. */
+const CLOCK_MS = 1;
 
 /** `health` has what the Traces screen knows of each service (`traceHealth`). */
 export function findGaps(steps: JourneyStep[], health: Record<string, string>, { kinds = {}, servicesAt = () => [], taken = [] }: Known = {}): Gap[] {
@@ -44,29 +46,42 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
   const languageOf = (s: Span): Language | undefined =>
     s.scope?.startsWith("@opentelemetry/") ? "node" : s.scope?.startsWith("opentelemetry.") ? "python" : asLanguage(kinds[s.service]);
 
-  /** Whether work came of what `added` put in Redis: its trace was passed on by hand, so the work has the same parent. */
-  const isContinued = (added: Span) =>
+  /**
+   * Whether work came of what `added` put in Redis. Its trace was passed on by hand, so the work hangs
+   * under a span of the service that added it. A worker without a span of its own passes on the one it
+   * was given, so what comes of that hangs under the same span as `added`. So does the rest of its own
+   * job, which looks like the next job of a worker that reads both lists; what can't be told is no gap.
+   */
+  const isContinued = (added: Span, pops: Span[] = []) =>
     spans.some((s) => {
       const parent = parentOf(s);
-      return (
-        parent?.service === added.service &&
-        // Called services and readers of other queues got the trace another way.
-        s.kind !== "server" &&
-        parent.kind !== "producer" &&
-        s.startMs >= added.startMs &&
-        (s.service !== added.service || s.startMs > endOf(parent))
-      );
+      if (!parent || s === added || s.startMs < added.startMs) return false;
+      const isBeside = parent === parentOf(added);
+      if (!isBeside && parent.service !== added.service) return false;
+      // Called services and readers of other queues got the trace another way.
+      if (s.kind === "server" || (parent.kind === "producer" && (!isBeside || s.kind === "consumer"))) return false;
+      // One service can be its own worker. The request waits for its own work, but not for that of a worker.
+      return s.service !== parent.service || pops.some((t) => t.service === s.service) || endOf(s) > endOf(parent) + CLOCK_MS;
+    });
+
+  /** Whether a list is cut to its latest items, as a history is. */
+  const isCut = (key: string | undefined) =>
+    spans.some((s) => {
+      const { command, key: cut } = cacheCommand(reader(s));
+      return cut === key && /^LTRIM$/i.test(command ?? "");
     });
 
   function inList(push: Span): Found | undefined {
     const { command = "", key } = cacheCommand(reader(push));
     if (!/^[LR]PUSH$/i.test(command)) return;
-    const pop = taken.find((t) => hasTaken(t, push, key));
-    if ((!pop && !isQueueName(key)) || isContinued(push)) return;
-    const [adds, handles] = [languageOf(push), pop ? languageOf(pop) : languageOf(push)];
+    const pops = taken.filter((t) => hasTaken(t, push, key));
+    if ((!pops.length && (!isQueueName(key) || isCut(key))) || isContinued(push, pops)) return;
+    const [adds, handles] = [languageOf(push), languageOf(pops[0] ?? push)];
     return {
       reason: "redis-list",
-      text: "A Redis list carries no trace, so what a worker does with this item isn't shown.",
+      text: pops.length
+        ? "A Redis list carries no trace, so what a worker does with this item isn't shown."
+        : "A Redis list carries no trace. If a worker takes this item, its work shows only when your code passes the trace on.",
       snippet: adds && handles && `${ADD[adds](methodOf(command, push), key ?? "jobs")}\n\n${HANDLE[handles]}`,
     };
   }
@@ -149,7 +164,11 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
 /* ---------- Telling queues from other uses of Redis ---------- */
 
 /** "jobs", "emails:queue". Not "user:42:tasks": a queue isn't one of many. */
-const isQueueName = (key = "") => /queue|(^|[^a-z])(jobs|tasks)$/i.test(key) && !/\d/.test(key);
+const isQueueName = (key = "") => /queue|(^|[^a-z])(jobs|tasks)$/i.test(key) && !/\d/.test(key) && !OVER.test(key.replace(/([a-z])([A-Z])/g, "$1-$2"));
+
+/** Words for a list of what is over, such as "completed-jobs". Nobody takes items from that. */
+const OVER =
+  /(^|[^a-z])(completed|done|finished|succeeded|failed|failures|errors|dead|cancell?ed|expired|processed|archived|history|recent|latest|last|past|old|logs?)([^a-z]|$)/i;
 
 /** Root spans of a worker that takes an item, by the names that libraries give them: "BRPOP", "redis-BRPOP". */
 export const TAKES = /(^|-)(B?[LR]POP|B?LMPOP|B?LMOVE|B?RPOPLPUSH)$/i;

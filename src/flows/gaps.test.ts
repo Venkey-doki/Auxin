@@ -51,7 +51,9 @@ describe("a journey that is complete has no gaps", () => {
     "python-sqs",
     "bullmq-otel",
     "bullmq-otel-retried",
+    "bullmq-otel-failed",
     "redis-list-continued",
+    "redis-list-chain",
     "python-redis-list-continued",
     "sqs-continued",
   ])("%s", (name) => {
@@ -66,7 +68,8 @@ describe("Redis lists", () => {
     const [gap, ...more] = gapsIn("redis-list");
     expect(more).toEqual([]);
     expect(gap).toMatchObject({ reason: "redis-list", under: "added an item to jobs in redis" });
-    expect(gap.text).toBe("A Redis list carries no trace, so what a worker does with this item isn't shown.");
+    // The name is a hint, and the lines may be there already without any work to show for it.
+    expect(gap.text).toBe("A Redis list carries no trace. If a worker takes this item, its work shows only when your code passes the trace on.");
     expect(gap.snippet).toBe(
       `// where the job is added
 import { context, propagation } from "@opentelemetry/api";
@@ -84,7 +87,7 @@ await context.with(propagation.extract(context.active(), job.trace), () => handl
     expect(gapsIn("python-redis-list")).toEqual([]);
     const [gap, ...more] = gapsIn("python-redis-list", {}, { taken: recorded("list-readers") });
     expect(more).toEqual([]);
-    expect(gap.reason).toBe("redis-list");
+    expect(gap).toMatchObject({ reason: "redis-list", text: "A Redis list carries no trace, so what a worker does with this item isn't shown." });
     expect(gap.snippet).toBe(
       `# where the job is added
 from opentelemetry import propagate
@@ -145,6 +148,95 @@ finally:
     expect(gapsOf([pushes[4]], {}, { taken: [pop("BRPOP ? ?", {})] })).toHaveLength(1);
   });
 
+  it.each(["completed-jobs", "failed_jobs", "recent-jobs", "recent:tasks", "FAILED:JOBS", "emails:queue:done", "jobQueueHistory", "failedQueue"])(
+    "%s has what is over, so no worker takes from it",
+    (key) => expect(gapsOf([command(`LPUSH ${key} [1 other arguments]`)])).toEqual([]),
+  );
+
+  it.each(["golden-jobs", "login-jobs", "elastic:tasks", "emailQueue", "folder_queue", "archive-jobs"])("%s may well be a queue", (key) =>
+    expect(gapsOf([command(`LPUSH ${key} [1 other arguments]`)])).toHaveLength(1),
+  );
+
+  it("a list that is cut to its latest items is a history, whatever its name", () => {
+    const push = command("LPUSH mail-jobs [1 other arguments]");
+    const trim = (key: string) => command(`LTRIM ${key} 0 99`, { startMs: 1010 });
+    expect(gapsOf([push, trim("mail-jobs")])).toEqual([]);
+    expect(gapsOf([push, trim("views")])).toHaveLength(1);
+    // A queue can be cut too. Taking from it is what tells.
+    const pop = command("BRPOP mail-jobs 0", { service: "worker", traceId: "b".repeat(32), startMs: 500, durationMs: 502 });
+    expect(gapsOf([push, trim("mail-jobs")], {}, { taken: [pop] })).toHaveLength(1);
+  });
+
+  describe("a chain of lists, where each worker hands on the trace it was given", () => {
+    const chain = recorded("redis-list-chain");
+    const added = (list: string) => chain.find((s) => s.attributes.some(([, v]) => v.startsWith(`lpush ${list} `)))!;
+
+    it("ends where the next worker isn't seen", () => {
+      const steps = journeyOf(chain.filter((s) => s.service !== "mailer"));
+      const [gap, ...more] = findGaps(steps, {});
+      expect(more).toEqual([]);
+      expect(textOf(steps, gap)).toBe("added an item to mail-jobs in redis");
+    });
+
+    it("may be the work of one worker that reads both lists", () => {
+      expect(findGaps(journeyOf(chain.map((s) => (s.service === "mailer" ? { ...s, service: "worker" } : s))), {})).toEqual([]);
+    });
+
+    it("isn't continued by what the first service does meanwhile", () => {
+      const own = { ...added("resize-jobs"), spanId: "own", startMs: added("mail-jobs").startMs, durationMs: 0 };
+      const server = chain.find((s) => s.kind === "server")!;
+      const slow = chain.map((s) => (s === server ? { ...s, durationMs: 1000 } : s)).filter((s) => s.service !== "mailer");
+      own.attributes = own.attributes.map(([k, v]) => [k, v.startsWith("lpush") ? "set cached yes" : v]);
+      expect(findGaps(journeyOf([...slow, own]), {})).toHaveLength(1);
+    });
+
+    it("goes on from an SQS message whose trace was restored by hand", () => {
+      // There the message is the parent of all that follows.
+      const sqs = recorded("sqs-continued");
+      const work = sqs.find((s) => s.service === "worker" && s.name === "set")!;
+      const push = { ...work, spanId: "push", attributes: added("mail-jobs").attributes, startMs: work.startMs + 2 };
+      const next = { ...work, spanId: "next", service: "mailer", startMs: work.startMs + 9 };
+      expect(findGaps(journeyOf([...sqs, push]), {})).toMatchObject([{ reason: "redis-list" }]);
+      expect(findGaps(journeyOf([...sqs, push, next]), {})).toEqual([]);
+      // A second reader of the same message got the trace from the message.
+      expect(findGaps(journeyOf([...sqs, push, { ...next, kind: "consumer" }]), {})).toMatchObject([{ reason: "redis-list" }]);
+    });
+  });
+
+  describe("a service that is its own worker", () => {
+    // Python's library hides the key, so here the list says that it's a queue.
+    const { attributes } = command("LPUSH jobs [1 other arguments]");
+    const spans = recorded("python-redis-list-continued").map((s) => ({
+      ...s,
+      service: "api",
+      ...(s.name === "LPUSH" && { attributes }),
+      ...(s.name === "SET" && { durationMs: 10 }),
+    }));
+    const named = (name: string) => spans.find((s) => s.name === name)!;
+    const answeredAt = (ms: number) => journeyOf(spans.map((s) => (s.kind === "server" ? { ...s, durationMs: ms - s.startMs } : s)));
+
+    it("has work that outlasts the request, although it began before the answer", () => {
+      expect(findGaps(answeredAt(named("SET").startMs + 5), {})).toEqual([]);
+    });
+
+    it("may be done before the answer, so when it was seen taking the item its later work can be that", () => {
+      const slow = answeredAt(named("SET").startMs + 500);
+      const pop = (service: string) => command("BRPOP jobs 0", { service, traceId: "b".repeat(32), startMs: named("LPUSH").startMs - 100, durationMs: 120 });
+      expect(findGaps(slow, {}, { taken: [pop("api")] })).toEqual([]);
+      // When another one took it, that is the request's own work.
+      expect(findGaps(slow, {}, { taken: [pop("worker")] })).toHaveLength(1);
+      expect(findGaps(slow, {})).toHaveLength(1);
+    });
+
+    it("isn't seen in a command the request waited for, although Node's clock can make that seem to end later", () => {
+      // As Node measured it: starts in whole milliseconds, durations exact.
+      const request = span({ spanId: "http", kind: "server", startMs: 1000, durationMs: 2.45, attributes: { "http.request.method": "POST" } });
+      const push = command("LPUSH jobs [1 other arguments]", { parentSpanId: "http", startMs: 1001, durationMs: 1.24 });
+      const cached = command("SET cache x", { parentSpanId: "http", startMs: 1002, durationMs: 0.81 });
+      expect(gapsOf([request, push, cached])).toHaveLength(1);
+    });
+  });
+
   it("reading a list, or work of the same service that goes on after it, isn't a gap or the end of one", () => {
     expect(gapsOf([command("LRANGE jobs 0 -1")])).toEqual([]);
     const request = span({ spanId: "http", kind: "server", durationMs: 50, attributes: { "http.request.method": "POST", "http.route": "/jobs" } });
@@ -163,6 +255,14 @@ finally:
     const call = span({ spanId: "call", parentSpanId: "http", startMs: 1020, attributes: { "http.request.method": "GET", "server.address": "billing" } });
     const answer = span({ kind: "server", service: "billing", parentSpanId: "call", startMs: 1021, attributes: { "http.request.method": "GET" } });
     expect(gapsOf([request, push, call, answer])).toHaveLength(1);
+  });
+
+  it("an item added inside a span of the service's own goes on under the request that the trace was taken from", () => {
+    const request = span({ spanId: "http", kind: "server", durationMs: 50, attributes: { "http.request.method": "POST", "http.route": "/jobs" } });
+    const own = span({ spanId: "own", parentSpanId: "http", kind: "internal", name: "enqueue", startMs: 1005 });
+    const push = command("LPUSH jobs [1 other arguments]", { parentSpanId: "own", startMs: 1006 });
+    expect(gapsOf([request, own, push])).toHaveLength(1);
+    expect(gapsOf([request, own, push, command("SET done yes", { service: "worker", parentSpanId: "http", startMs: 1020 })])).toEqual([]);
   });
 
   it("many items for one list are one gap, under the first", () => {
