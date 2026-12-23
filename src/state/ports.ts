@@ -24,17 +24,42 @@ function runsContainers(cmd: string): boolean {
   return /\b(docker|podman)(-compose)?\s/.test(parts.pop() ?? "");
 }
 
-/** Options of compose that are followed by a value. */
-const TAKES_VALUE =
-  /^(-[fpt]|--(file|project-name|project-directory|profile|env-file|ansi|progress|parallel|scale|timeout|attach|no-attach|exit-code-from|pull|wait-timeout))$/;
+/** A command that starts what's in a compose file. */
+interface ComposeUp {
+  /** Up to the word "up": the program, and which Docker, project and files it goes by. */
+  command: string[];
+  /** The services it names, if any. */
+  services: string[];
+  /** The variables it sets for itself. */
+  env: [string, string][];
+  /** Whether another program runs it, as in "dotenv -- docker compose up", and may have it use another project. */
+  wrapped?: true;
+}
 
-/** For a command that starts what's in a compose file: which file, if it says so, and the services it names, if any. */
-export function composeUp(cmd: string): { file: string | null; services: string[] } | null {
-  // "docker compose up -d && docker compose logs -f" does too.
-  for (const part of runsContainers(cmd) ? cmd.split(/&&|\|\|?|;/) : []) {
-    const args = /\bcompose\s+(.*)/.exec(part.replace(/["'()]|\s[\d&]*>.*/g, ""))?.[1] ?? "";
-    const [verb, ...services] = args.split(/\s+/).filter((word, i, all) => /^\w[\w.-]*$/.test(word) && !TAKES_VALUE.test(all[i - 1]));
-    if (verb === "up" || verb === "start") return { file: /(?:^|\s)(?:-f|--file)[\s=]+(\S+)/.exec(args)?.[1] ?? null, services };
+/** What has a shell run the rest of a command elsewhere, or with other variables: "export TAG=dev && ". */
+const CHANGES_SHELL = /(?:^|[;&|({"']|\b(?:then|do|else)\s)\s*(?:cd|pushd|export|source|\.|set|unset|eval)\s/;
+
+/** Options of docker and compose that are followed by a value. */
+const TAKES_VALUE =
+  /^(-[cfpt]|--(context|config|file|project-name|project-directory|profile|env-file|ansi|progress|parallel|scale|timeout|attach|no-attach|exit-code-from|pull|wait-timeout))$/;
+
+export function composeUp(cmd: string): ComposeUp | null {
+  const unquoted = (s: string) => s.replace(/["']/g, "");
+  // "docker compose up -d && docker compose logs -f" does too. Of two that do, the first has done so when the last begins.
+  for (const part of runsContainers(cmd) ? cmd.split(/&&|\|\|?|;/).reverse() : []) {
+    const found = /^(.*?)\b((?:docker|podman)(?:-compose)?)\s(.*)/.exec(part.replace(/[(){}]|\s[\d&]*>.*/g, " "));
+    if (!found) continue;
+    const [, before, program, rest] = found;
+    const args = (rest.match(/(?:[^\s"']|"[^"]*"|'[^']*')+/g) ?? []).map(unquoted);
+    const names = [...args.keys()].filter((i) => /^\w[\w.-]*$/.test(args[i]) && !TAKES_VALUE.test(args[i - 1]));
+    if (!program.endsWith("-compose") && args[names.shift() ?? 0] !== "compose") continue;
+    const [verb, ...services] = names;
+    if (args[verb] !== "up" && args[verb] !== "start") continue;
+    const sets = /(\w+)=("[^"]*"|'[^']*'|\S*)/g;
+    const env = [...before.matchAll(sets)].map(([, name, value]): [string, string] => [name, unquoted(value)]);
+    // A shell doesn't count: sh -c "docker compose up".
+    const wrapped = /\w\s/.test(before.replace(sets, "").replace(/\w*sh\s+-\w+\s/, "")) || undefined;
+    return { command: [program, ...args.slice(0, verb)], services: services.map((i) => args[i]), env, wrapped };
   }
   return null;
 }
@@ -84,12 +109,14 @@ export async function openPorts(): Promise<number[]> {
   }
 }
 
-/** The containers of the compose file that a service starts. Null if that can't be told, undefined for other services. */
+/** The containers that a service starts with compose. Null if that can't be told, undefined for other services. */
 export async function containersOf({ command, cwd, env }: Service): Promise<Containers | null | undefined> {
   const up = composeUp(command);
   if (!up) return undefined;
-  if (/\bpodman\b|--project-directory\b|\bcd\s/.test(command)) return null;
-  return api.composeContainers(cwd, up.file, env).catch(() => null);
+  // What a shell makes of these is beyond us.
+  const forShell = [...up.command, ...up.env.map(([, value]) => value)].some((word) => /[$`*\\]|^~/.test(word));
+  if (forShell || CHANGES_SHELL.test(command) || /\bpodman\b/.test(command)) return null;
+  return api.composeContainers(cwd, up.command, up.services, [...env, ...up.env]).catch(() => null);
 }
 
 /** Whether a service's own containers publish a port. Undefined if it has none, or that can't be told. */
@@ -116,6 +143,10 @@ export interface Expected {
   last: number[];
   /** What the system wouldn't give it, by its log, and whether that has named it since. 0 if it doesn't say which port. */
   refused: Map<number, boolean>;
+  /** For one that has finished: what is taken, by its log. */
+  taken: number[];
+  /** Whether its terminal, outside Auxin, or what runs its Compose command may well have told it something else. */
+  outside: boolean;
 }
 
 /** Staying up this long is enough when there's nothing better to go by. */
@@ -129,8 +160,10 @@ const ELSEWHERE_MS = 10_000;
 export interface Look extends Expected {
   /** Ports that accept connections, whoever is behind them. */
   open: number[];
-  /** What the service itself listens on. */
+  /** What the service itself listens on, or is taken to when that can't be told. */
   own: number[];
+  /** Whether `own` is what the system says. */
+  certain: boolean;
   /** For one that starts a compose file: its containers, if Docker can say. */
   containers: Containers | null | undefined;
   /** The services of that file that its command names. */
@@ -151,8 +184,9 @@ export function isUp(look: Look, { auto, finished, steady }: { auto: boolean; fi
     const states = (wanted.length ? wanted : Object.keys(containers)).map((name) => containers[name]?.state);
     const up = states.filter((s) => s === "up").length;
     if (up && (up === states.length || !wanted.length)) return true;
-    // The others may have been jobs, also those that are gone. Compose finishes with code 0 even if a job fails.
-    return (up > 0 || finished) && steady >= ALIVE_MS && !states.includes("down");
+    // The others may be jobs that are done. One that isn't there has yet to be created, unless the command has finished:
+    // then it's been cleared away. Compose finishes with code 0 even if a job fails.
+    return (finished || (up > 0 && states.every(Boolean))) && steady >= ALIVE_MS && !states.includes("down");
   }
   // The port of a port rule is open even while the container behind it keeps crashing.
   const behind = Object.values(containers ?? {}).filter(({ ports }) => !ports || ports.some(([outside]) => told.includes(outside)));
@@ -167,17 +201,30 @@ export function isUp(look: Look, { auto, finished, steady }: { auto: boolean; fi
   return quiet || movedPort(look) != null;
 }
 
-/** The port that a service on none of the expected ones has moved to: the only one it has. */
+/** The port that a service on none of the expected ones has moved to, or was told to use elsewhere: the only one it has. */
 export function movedPort(look: Look): number | undefined {
   const serving = look.own.filter((p) => !isDebugger(p));
-  return serving.length === 1 && !onItsWay(look) ? serving[0] : undefined;
+  return serving.length === 1 && (look.outside || !onItsWay(look)) ? serving[0] : undefined;
 }
 
 /** The port that keeps a service from being up, because someone else has it. 0 if it's not known which. */
-export function lackedPort({ told, named, last, refused, open, own }: Look): number | undefined {
+export function lackedPort({ told, named, last, refused, taken, open, own }: Look): number | undefined {
   if (refused.size) return told.find((p) => refused.has(p)) ?? [...refused.keys()].find(Boolean) ?? told[0] ?? 0;
-  const expected = [told, named].find((ports) => ports.length) ?? last;
+  // Once it has named another port, it no longer wants the one it had last time.
+  const expected = [told, taken].find((ports) => ports.length) ?? (named.length ? [] : last);
   return expected.find((p) => open.includes(p) && !own.includes(p));
+}
+
+/**
+ * Whether a service on automatic that hasn't crashed in all this time may well be up: we don't know for sure of a port
+ * it was told to use, or of its containers, so all that speaks against it is a guess. Not if it's plain that it couldn't
+ * have a port.
+ */
+export function mayBeUp(look: Look, finished: boolean): boolean {
+  const { told, containers, outside, certain, own } = look;
+  if (containers) return outside; // Compose may have been asked about another project
+  if (finished || (told.length && !outside)) return false;
+  return !certain || own.length > 0 || lackedPort(look) === undefined;
 }
 
 /** Why a service isn't up yet, if it isn't for a port that someone else has. */

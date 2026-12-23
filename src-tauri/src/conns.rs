@@ -2,7 +2,10 @@
 //! (sampled with `lsof` during a flow) which TCP connections they hold to each other.
 
 use std::collections::{BTreeSet, HashMap};
+use std::io::Read;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::Duration;
 
 /// `groups`: (alias, process-group id). `port_owner`: listening port → alias.
@@ -13,7 +16,7 @@ pub fn sample_connections(groups: &[(String, u32)], port_owner: &HashMap<u16, St
         return Vec::new();
     }
     let pgids = join(groups.iter().map(|(_, g)| g));
-    match run("lsof", &["-nP", "-a", "-iTCP", "-sTCP:ESTABLISHED", "-g", &pgids, "-F", "pgn"], &[], TIMEOUT) {
+    match run("lsof", &["-nP", "-a", "-iTCP", "-sTCP:ESTABLISHED", "-g", &pgids, "-F", "pgn"]) {
         Some((_, out)) => parse_lsof(&out, groups, port_owner),
         None => Vec::new(),
     }
@@ -35,12 +38,12 @@ const PS: &[&str] = &["-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "
 #[cfg(unix)]
 pub fn listening_ports(services: &[u32]) -> HashMap<u32, Option<Vec<u16>>> {
     let look = || {
-        let (_, ps) = run("ps", PS, &[], TIMEOUT)?;
+        let (_, ps) = run("ps", PS)?;
         let (members, unseen) = parse_ps(&ps, services);
         if members.is_empty() {
             return Some((HashMap::new(), unseen));
         }
-        let (_, out) = run("lsof", &["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", &join(members.keys()), "-F", "pn"], &[], TIMEOUT)?;
+        let (_, out) = run("lsof", &["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", &join(members.keys()), "-F", "pn"])?;
         Some((parse_listeners(&out, &members), unseen))
     };
     let known = look();
@@ -61,15 +64,12 @@ pub fn open_ports() -> Vec<u16> {
         return parse_proc_net(&(table("tcp") + &table("tcp6")));
     }
     if cfg!(windows) {
-        return run("netstat", &["-an"], &[], TIMEOUT).map(|(_, out)| parse_netstat(&out)).unwrap_or_default();
+        return run("netstat", &["-an"]).map(|(_, out)| parse_netstat(&out)).unwrap_or_default();
     }
     // Not netstat here: macOS 27 has it print nothing for programs like ours.
-    let listed = run("lsof", &["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "n"], &[], TIMEOUT);
+    let listed = run("lsof", &["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "n"]);
     listed.map(|(_, out)| out.lines().filter_map(listed_port).collect()).unwrap_or_default()
 }
-
-/// Files that Compose looks for by itself.
-const COMPOSE_FILES: &[&str] = &["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
 
 /// How a service of a Compose project is doing, the best first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
@@ -93,33 +93,27 @@ pub struct Container {
 
 pub type Containers = HashMap<String, Container>;
 
-/// The containers of the Compose project that a command in `cwd` starts, by service. None when Docker can't say.
-// TODO: Windows, once it's checked how Docker writes the folder there.
-pub fn compose_containers(cwd: &Path, file: Option<&str>, env: &[(String, String)]) -> Option<Containers> {
-    // As Compose does: the folder of the file it's given, else the nearest one with a compose file.
-    let folder = match file {
-        Some(f) => cwd.join(f).parent()?.to_path_buf(),
-        None => cwd.ancestors().find(|d| COMPOSE_FILES.iter().any(|f| d.join(f).is_file()))?.to_path_buf(),
-    };
-    if cfg!(windows) {
-        return None;
-    }
-    let folder = folder.canonicalize().ok()?;
-    // Not those of "compose run".
-    let args = ["ps", "-a", "--filter", "label=com.docker.compose.oneoff=False", "--format", COMPOSE_ROW];
+/// The containers that a Compose command in `cwd` is about, by service. `command` is what comes before its "up", so
+/// Compose goes by the same Docker, project and files. None when it can't say; one too old to leave out the
+/// containers of a project's other files can't either.
+// TODO: Windows. Nobody has tried it there.
+pub fn compose_containers(cwd: &Path, command: &[String], services: &[String], env: &[(String, String)]) -> Option<Containers> {
+    let (program, options) = command.split_first().filter(|_| !cfg!(windows))?;
+    let mut ask = Command::new(program);
+    ask.args(options).args(["ps", "-a", "--orphans=false", "--format", COMPOSE_ROW]);
+    // By name, those of a profile are found too.
+    ask.args(services).current_dir(cwd).envs(env.iter().cloned());
     // The first call after Docker has been idle can take seconds.
-    let (ok, out) = run("docker", &args, env, Duration::from_secs(5))?;
+    let (ok, out) = output(&mut ask, Duration::from_secs(5))?;
     let mut found = Containers::new();
     for row in out.lines() {
-        let [dir, service, status, network, ports] = row.split('\t').collect::<Vec<_>>()[..] else { continue };
-        // Compose writes the folder down as it was given, which may be through a link.
-        if Path::new(dir).canonicalize().is_ok_and(|d| d == folder) {
-            let state = state_from(status);
-            let ports = (network != "host" || !status.starts_with("Up")).then(|| parse_published(ports));
-            let all = found.entry(service.to_string()).or_insert(Container { state, ports: Some(vec![]) });
-            all.state = all.state.min(state);
-            all.ports = all.ports.take().zip(ports).map(|(all, more)| [all, more].concat());
-        }
+        // Not those of "compose run".
+        let [service, "False", status, network, ports] = row.split('\t').collect::<Vec<_>>()[..] else { continue };
+        let state = state_from(status);
+        let ports = (network != "host" || !status.starts_with("Up")).then(|| parse_published(ports));
+        let all = found.entry(service.to_string()).or_insert(Container { state, ports: Some(vec![]) });
+        all.state = all.state.min(state);
+        all.ports = all.ports.take().zip(ports).map(|(all, more)| [all, more].concat());
     }
     ok.then_some(found)
 }
@@ -135,20 +129,18 @@ fn state_from(status: &str) -> State {
     }
 }
 
-const COMPOSE_ROW: &str =
-    "{{.Label \"com.docker.compose.project.working_dir\"}}\t{{.Label \"com.docker.compose.service\"}}\t{{.Status}}\t{{.Networks}}\t{{.Ports}}";
+const COMPOSE_ROW: &str = "{{.Service}}\t{{.Label \"com.docker.compose.oneoff\"}}\t{{.Status}}\t{{.Networks}}\t{{.Ports}}";
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
+fn run(program: &str, args: &[&str]) -> Option<(bool, String)> {
+    output(Command::new(program).args(args), TIMEOUT)
+}
+
 /// Runs a program with a hard timeout. Whether it succeeded, and what it printed; None when it is missing,
 /// fails to start, or hangs. `lsof` calls it a failure when nothing matches.
-fn run(program: &str, args: &[&str], env: &[(String, String)], timeout: Duration) -> Option<(bool, String)> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    use std::sync::mpsc;
-
-    let mut child =
-        Command::new(program).args(args).envs(env.iter().cloned()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+fn output(command: &mut Command, timeout: Duration) -> Option<(bool, String)> {
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     // Drain on a thread so a large listing can't fill the pipe while we wait on the timer.
     let (tx, rx) = mpsc::channel();
@@ -451,12 +443,12 @@ mod tests {
 
     #[test]
     fn a_program_that_is_missing_fails_or_hangs() {
-        assert_eq!(run("auxin-no-such-program", &[], &[], TIMEOUT), None);
+        assert_eq!(run("auxin-no-such-program", &[]), None);
         #[cfg(unix)]
         {
-            assert_eq!(run("sh", &["-c", "echo hi; exit 1"], &[], TIMEOUT), Some((false, "hi\n".into())));
+            assert_eq!(run("sh", &["-c", "echo hi; exit 1"]), Some((false, "hi\n".into())));
             let began = std::time::Instant::now();
-            assert_eq!(run("sleep", &["10"], &[], Duration::from_millis(100)), None);
+            assert_eq!(output(Command::new("sleep").arg("10"), Duration::from_millis(100)), None);
             assert!(began.elapsed() < Duration::from_secs(5));
         }
     }
@@ -473,54 +465,91 @@ mod tests {
         }
     }
 
-    /// With a stand-in for Docker that lists the containers of every project, as asked for.
+    fn strings(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    /// With a stand-in for Docker.
     #[cfg(unix)]
     #[test]
-    fn a_compose_project_is_found_by_its_folder() {
+    fn a_compose_command_is_asked_about_its_containers() {
         use std::os::unix::fs::PermissionsExt;
-        let base = tempfile::tempdir().unwrap();
-        let root = base.path().canonicalize().unwrap();
-        for d in ["bin", "shop/db", "infra"] {
-            std::fs::create_dir_all(root.join(d)).unwrap();
-        }
-        std::fs::write(root.join("shop/compose.yml"), "").unwrap();
-        std::os::unix::fs::symlink(root.join("shop"), root.join("link")).unwrap();
+        let root = tempfile::tempdir().unwrap();
         let docker = |script: &str| {
-            std::fs::write(root.join("bin/docker"), format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(root.join("bin/docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(root.path().join("docker"), format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(root.path().join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
         };
-        let env = vec![("PATH".to_string(), format!("{}:/usr/bin:/bin", root.join("bin").display())), ("ROOT".to_string(), root.display().to_string())];
-        let ask = |cwd: &str, file: Option<&str>| compose_containers(&root.join(cwd), file, &env);
+        let env = [("PATH".to_string(), format!("{}:/usr/bin:/bin", root.path().display())), ("TAG".to_string(), "dev".to_string())];
+        let ask = |command: &[&str], services: &[&str]| compose_containers(root.path(), &strings(command), &strings(services), &env);
 
-        // Compose writes the folder down as it was given: this project was started through the link.
         docker(
-            r#"case "$*" in *-a*oneoff=False*) ;; *) exit 1;; esac
-            row() { printf '%s\t%s\t%s\t%s\t%s\n' "$ROOT/$@"; }
-            row link db 'Up 5 seconds' shop_default '0.0.0.0:5433->5432/tcp'
-            row shop web 'Up Less than a second' shop_default '0.0.0.0:8080->80/tcp'
-            row shop web 'Up 3 minutes' shop_default '0.0.0.0:8081->80/tcp'
-            row shop worker 'Restarting (1) 3 seconds ago' shop_default ''
-            row shop proxy 'Up 2 hours' host ''
-            row shop migrate 'Exited (0) 2 hours ago' host ''
-            row other db 'Up 5 seconds' other_default '0.0.0.0:5432->5432/tcp'"#,
+            r#"[ -f docker ] && [ "$TAG" = dev ] || exit 1 # in the folder, with the variables
+            case "$*" in "compose -f My Infra/c.yml ps -a --orphans=false --format "*" web db") ;; *) exit 1;; esac
+            row() { printf '%s\t%s\t%s\t%s\t%s\n' "$@"; }
+            row db False 'Up 5 seconds' shop_default '0.0.0.0:5433->5432/tcp'
+            row web False 'Up Less than a second' shop_default '0.0.0.0:8080->80/tcp'
+            row web False 'Up 3 minutes' shop_default '0.0.0.0:8081->80/tcp'
+            row worker False 'Restarting (1) 3 seconds ago' shop_default ''
+            row proxy False 'Up 2 hours' host ''
+            row migrate False 'Exited (0) 2 hours ago' host ''
+            row shell True 'Up 5 seconds' shop_default ''"#,
         );
         let service = |name: &str, state, ports| (name.to_string(), Container { state, ports });
-        let running = Some(HashMap::from([
+        let found = HashMap::from([
             service("db", State::Up, Some(vec![(5433, 5432)])),
             service("web", State::Up, Some(vec![(8080, 80), (8081, 80)])), // two of them
             service("worker", State::Down, Some(vec![])),
             service("proxy", State::Up, None), // on this machine's own network
             service("migrate", State::Done, Some(vec![])),
-        ]));
-        assert_eq!(ask("shop", None), running);
-        assert_eq!(ask("shop/db", None), running, "the compose file is in the folder above");
-        assert_eq!(ask("infra", Some("../shop/compose.dev.yml")), running, "the command names a file elsewhere");
-        assert_eq!(ask("infra", Some("../link/compose.yml")), running, "through a link");
-        assert_eq!(ask("shop", Some("../infra/compose.yml")), Some(HashMap::new()), "it has no containers");
-        assert_eq!(ask("infra", None), None, "no compose file to go by");
+        ]);
+        assert_eq!(ask(&["docker", "compose", "-f", "My Infra/c.yml"], &["web", "db"]), Some(found));
 
-        docker("exit 1"); // the daemon isn't running
-        assert_eq!(ask("shop", None), None);
+        docker("exit 0");
+        assert_eq!(ask(&["docker", "compose"], &[]), Some(HashMap::new()), "it has no containers");
+        docker("exit 1"); // no such file, or the daemon isn't running
+        assert_eq!(ask(&["docker", "compose"], &[]), None);
+        assert_eq!(ask(&["auxin-no-such-program"], &[]), None);
+        assert_eq!(ask(&[], &[]), None);
+    }
+
+    /// Against the real Docker, which has to run and to have the image alpine. By hand:
+    /// `cargo test --lib -- --ignored real_containers`
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn real_containers_are_told_apart_by_file() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("My Infra")).unwrap();
+        std::os::unix::fs::symlink("My Infra", root.path().join("link")).unwrap();
+        let compose = |file: &str, args: &[&str]| {
+            let mut c = Command::new("docker");
+            c.args(["compose", "-p", "auxin-lf-real", "-f", file]).args(args).current_dir(root.path());
+            c.stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success()
+        };
+        let ask = |file: &str, services: &[&str]| {
+            compose_containers(root.path(), &strings(&["docker", "compose", "-p", "auxin-lf-real", "-f", file]), &strings(services), &[]).map(|found| {
+                let mut found: Vec<_> = found.into_iter().map(|(name, c)| (name, c.state)).collect();
+                found.sort();
+                found
+            })
+        };
+        let (db, app) = ("My Infra/db.yml", "My Infra/app.yml");
+        let service = |name: &str, more: &str| format!("  {name}:\n    image: alpine\n    init: true\n    {more}\n");
+        std::fs::write(root.path().join(db), format!("services:\n{}", service("db", "command: sleep 60"))).unwrap();
+        let services = service("web", "command: sleep 60") + &service("job", "command: 'true'") + &service("tool", "profiles: [dev]\n    command: sleep 60");
+        std::fs::write(root.path().join(app), format!("services:\n{services}")).unwrap();
+
+        let up = |name: &str| (name.to_string(), State::Up);
+        let mut seen = vec![ask(app, &[])];
+        for (file, args) in [(db, &["up", "-d"][..]), (app, &["up", "-d", "web", "job", "tool"]), (app, &["run", "-d", "web", "sleep", "60"])] {
+            assert!(compose(file, args));
+            std::thread::sleep(Duration::from_millis(2_500));
+            seen.push(ask(app, &[]));
+        }
+        seen.extend([ask(app, &["tool"]), ask(db, &[]), ask("link/db.yml", &[]), ask("nope.yml", &[])]);
+        compose(app, &["--profile", "dev", "down", "--remove-orphans", "-t", "1"]);
+        let (none, both) = (Some(vec![]), Some(vec![("job".to_string(), State::Done), up("web")]));
+        assert_eq!(seen, [none.clone(), none, both.clone(), both, Some(vec![up("tool")]), Some(vec![up("db")]), Some(vec![up("db")]), None]);
     }
 
     #[test]
@@ -601,7 +630,7 @@ mod tests {
         impl Drop for Service {
             fn drop(&mut self) {
                 // Its own children first: one of them may have a group of its own.
-                if let Some((_, ps)) = run("ps", PS, &[], TIMEOUT) {
+                if let Some((_, ps)) = run("ps", PS) {
                     for pid in parse_ps(&ps, &[self.group()]).0.keys() {
                         unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
                     }
@@ -647,18 +676,30 @@ mod tests {
             assert_eq!(look[&moves.group()], Some(moved));
         }
 
-        #[test]
-        fn a_child_that_does_the_listening() {
-            let port = free_port();
-            // As npm does: a shell that waits for the server it started.
+        /// As npm does: a shell that waits for the server it started.
+        fn through_a_shell(port: u16) -> Command {
             let mut shell = Command::new("sh");
             let server = serve(port, &[]);
             shell.args(["-c", "\"$@\" & wait", "sh"]).arg(server.get_program()).args(server.get_args());
             shell.env("AUXIN_TEST_PORT", port.to_string()).stdout(Stdio::null()).stderr(Stdio::null());
-            assert_eq!(soon(&Service::start(&mut shell)), [port]);
+            shell
+        }
+
+        #[test]
+        fn a_child_that_does_the_listening() {
+            let port = free_port();
+            assert_eq!(soon(&Service::start(&mut through_a_shell(port))), [port]);
 
             let port = free_port();
             assert_eq!(soon(&Service::start(&mut serve(port, &[("AUXIN_TEST_CHILD", "1")]))), [port], "in a group of its own");
+        }
+
+        #[test]
+        fn a_service_started_in_a_terminal() {
+            // `auxin run` leaves it in the terminal's group. What else is in there, like this test, isn't the service.
+            let _other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = free_port();
+            assert_eq!(soon(&Service(through_a_shell(port).spawn().unwrap())), [port]);
         }
 
         #[test]

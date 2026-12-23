@@ -117,14 +117,17 @@ async function up({ target }: Args, { signal, send }: Caller) {
   const names = new Map(here().services.map((s) => [s.id, s.name]));
   const nameOf = (id: string) => names.get(id) ?? id;
 
+  /** The app went on with it, for the reason in `why` if it may not be ready. */
+  const arrival = (service: string, why?: string) => (why ? { event: "doubt", data: { service, why } } : { event: "ready", data: { service } });
   let stage = 0;
   let waiting: string[] = [];
+  let doubts: Record<string, string | undefined> = {};
   const report = () => {
     const launch = useStore.getState().launches[group.id];
     if (!launch) return;
     if (launch.stage !== stage) void send([{ event: "stage", data: { stage: launch.stage, of: launch.of, services: launch.waitingFor.map(nameOf) } }]);
-    else for (const id of waiting) if (!launch.waitingFor.includes(id)) void send([{ event: "ready", data: { service: nameOf(id) } }]);
-    ({ stage, waitingFor: waiting } = launch);
+    else for (const id of waiting) if (!launch.waitingFor.includes(id)) void send([arrival(nameOf(id), launch.doubts?.[id])]);
+    ({ stage, waitingFor: waiting, doubts = {} } = launch);
   };
   const cancel = () => cancelGroupStart(group.id);
   // A start that someone else began isn't ours to cancel.
@@ -139,7 +142,8 @@ async function up({ target }: Args, { signal, send }: Caller) {
       const { serviceId, why, notStarted } = result;
       throw new Refusal("start_failed", why, { data: { service: nameOf(serviceId), why, notStarted: notStarted.map(nameOf) } });
     }
-    return { services: wanted.map((s) => s.name) };
+    const inDoubt = wanted.filter((s) => doubts[s.id]).map((s) => s.name);
+    return { services: wanted.map((s) => s.name), inDoubt: inDoubt.length ? inDoubt : undefined };
   } finally {
     unsubscribe();
     signal.removeEventListener("abort", cancel);

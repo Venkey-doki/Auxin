@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectPorts, refusedPort } from "./util";
+import { detectPorts, refusedPort, takenPorts } from "./util";
 
 describe("detectPorts", () => {
   it("finds the port a server announces", () => {
@@ -54,5 +54,36 @@ describe("refusedPort", () => {
       ["Seeding users: that email address is already in use, skipping", undefined],
     ];
     for (const [line, port] of lines) expect(refusedPort(line), line).toBe(port);
+  });
+});
+
+describe("takenPorts", () => {
+  it("goes by the words that tools have in common", () => {
+    const lines: [string, number[]][] = [
+      ["Something is already running on port 3000.", [3000]],
+      ["Port 4200 is already in use. Use '--port' to specify a different port.", [4200]],
+      ["port 3000 is taken, giving up", [3000]],
+      ["bind: address already in use :::8080", [8080]],
+      ["wait-for-it.sh: localhost:5432 is available after 0 seconds", []],
+      ["Schema server at http://localhost:8080 is ready", []],
+      ["Migrations have already been applied", []],
+      ["Port 3000 is in use, giving up", [3000]],
+      ["LocalStack is already running at http://localhost:4566", [4566]],
+      ["port 3000 has already been taken", [3000]],
+      ["Bind for 0.0.0.0:5432 failed: port is already allocated", [5432]],
+      ["Port 3000 is already being used by another process", [3000]],
+      ["Port 3000 is already used", [3000]],
+      ["Port 3000 is being used by node (pid 4242)", [3000]],
+      ["localhost:3000 is already taken", [3000]],
+      ["Queue already exists: http://localhost:4566/000000000000/emails", []],
+      ["API address localhost:4000 taken from .env", []],
+      ["Port 9090 is used for metrics", []],
+      // What a script says that starts something only if it has to.
+      ["Database already started on port 5432", []],
+      ["Schema at localhost:5432 is already up to date", []],
+      ["Migrated localhost:5432, time taken: 1.2 s", []],
+      ["Backup of port 5432: snapshot already taken", []],
+    ];
+    for (const [line, ports] of lines) expect(takenPorts(line), line).toEqual(ports);
   });
 });

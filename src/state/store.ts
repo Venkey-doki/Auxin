@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { api, type OtelStatus } from "../lib/api";
 import type { Config, DetectedService, Group, GroupLayout, ReadyRule, Runtime, Service, ServiceOverride, View, Workspace } from "../lib/types";
-import { basename, detectPorts, hashColor, refusedPort, uid } from "../lib/util";
+import { basename, detectPorts, hashColor, refusedPort, takenPorts, uid } from "../lib/util";
 import { launchStages, normalizeStages, type LaunchResult } from "./launch";
 import { appendLogs, getLogs, systemLog, type LogEntry } from "./logs";
 import {
@@ -15,6 +15,7 @@ import {
   LAST_LINES_MS,
   likelyPort,
   lookAtPorts,
+  mayBeUp,
   movedPort,
   onItsWay,
   openPorts,
@@ -46,8 +47,18 @@ interface State {
   sidebarCollapsed: boolean;
   /** The OpenTelemetry receiver, once known. */
   otel: OtelStatus | null;
-  /** Groups being started, by group id: the current stage (from 1) and the ids of the services it waits for. */
-  launches: Record<string, { stage: number; of: number; waitingFor: string[] }>;
+  /** Groups being started, by group id. */
+  launches: Record<string, Launch>;
+}
+
+interface Launch {
+  /** The current one, from 1. */
+  stage: number;
+  of: number;
+  /** The ids of the services it waits for. */
+  waitingFor: string[];
+  /** Why services that the start went on with may not be ready, by id. */
+  doubts?: Record<string, string | undefined>;
 }
 
 const EMPTY: Config = { version: 1, workspaces: [], activeWorkspaceId: null };
@@ -269,6 +280,7 @@ export async function boot() {
       if (run && !isFrom(run, e)) continue;
       const ready = overrides?.[e.id]?.ready;
       if (ready?.kind === "log" && run && printedIn(run, e, ready.text)) run.said = ready.text;
+      takenPorts(e.plain).forEach((port) => run?.taken.add(port));
       const refused = refusedPort(e.plain);
       if (refused != null) {
         // A debugger's port isn't missed: the service runs on without it.
@@ -370,7 +382,9 @@ export async function rescan() {
 /* ---------- services ---------- */
 
 export function setOverride(id: string, patch: Partial<ServiceOverride>) {
-  updateActiveWorkspace((w) => ({ ...w, overrides: { ...w.overrides, [id]: { ...w.overrides[id], ...patch } } }));
+  // Where it was last time says nothing about another command.
+  const forget = patch.command !== undefined && patch.command !== serviceById(id)?.command && { lastPort: undefined };
+  updateActiveWorkspace((w) => ({ ...w, overrides: { ...w.overrides, [id]: { ...w.overrides[id], ...forget, ...patch } } }));
 }
 
 /**
@@ -382,26 +396,28 @@ async function checkShownPort(id: string, ready = false) {
   if (!svc) return;
   const run = latestRun.get(id);
   const look = await lookAt(svc, { kind: "auto" });
-  const { told, open, own, containers } = look;
+  const { told, last, open, own, certain, containers, outside } = look;
   const shown = get().runtime[id]?.port;
   const named = [...(run?.named ?? [])];
   // A container's log names the port it has inside.
   const published = Object.values(containers ?? {}).flatMap(({ ports }) => ports?.find(([, inside]) => named.includes(inside))?.[0] ?? []);
-  const candidates = [shown, ...published, ...named, movedPort(look), ...told].filter((p) => p != null);
-  // The one it was told to use comes first, even if it has only just said that it's about to open it. Not if
-  // another service is likely to be there: a folder's .env can be meant for both.
+  const candidates = [shown, ...published, ...named, ...last, movedPort(look), ...told].filter((p) => p != null);
+  // A folder's .env can be meant for other services too. If it can't be told which of them has the port, the log has to say.
   const { runtime } = get();
-  const shared = selectServices(get())
-    .filter((s) => s.id !== id && isLive(runtime[s.id]))
-    .map(expectedPort);
-  const main = candidates.find((p) => told.includes(p) && !shared.includes(p) && (own.includes(p) || (named.includes(p) && !open.includes(p))));
+  const others = selectServices(get()).filter((s) => s.id !== id && isLive(runtime[s.id]));
+  const isIts = (p: number) => certain || named.includes(p) || !others.some((s) => expectedPort(s) === p);
+  // The one it was told to use comes first, even if it has only just said that it's about to open it.
+  const main = told.find((p) => (own.includes(p) ? isIts(p) : named.includes(p) && !open.includes(p)));
   const port = main ?? candidates.find((p) => own.includes(p)) ?? shown;
   if (!port) return;
   if (port !== shown) set((s) => ({ runtime: { ...s.runtime, [id]: { ...s.runtime[id], port } } }));
   const elsewhere = !told.includes(port) && onItsWay(look);
   if (run && elsewhere) void lookAgain(id, run);
   else if (run && own.includes(port)) run.found = true;
-  if (elsewhere && !ready) return;
+  // Where its terminal may have told it to be says nothing about its next start here.
+  if (elsewhere && (outside || !ready)) return;
+  // Nor does where the old command is, if that still runs after a change.
+  if (run && run.command !== serviceById(id)?.command) return;
   // One that's open without being its own is someone else's. A closed one may still be on its way.
   const foreign = open.includes(port) && !own.includes(port);
   const { lastPort } = activeWorkspace()?.overrides[id] ?? {};
@@ -424,10 +440,12 @@ async function lookAgain(id: string, run: Run) {
 }
 
 export function resetOverride(id: string) {
+  const { command, detectedCommand } = serviceById(id) ?? {};
   updateActiveWorkspace((w) => {
     // Saved commands survive a reset; everything else returns to detection.
     const overrides = { ...w.overrides };
-    const { savedCommands, lastPort } = overrides[id] ?? {};
+    const { savedCommands } = overrides[id] ?? {};
+    const lastPort = command === detectedCommand ? overrides[id]?.lastPort : undefined;
     if (savedCommands?.length || lastPort) overrides[id] = { savedCommands, lastPort };
     else delete overrides[id];
     return { ...w, overrides };
@@ -453,6 +471,8 @@ export function removeManualService(id: string) {
 }
 
 interface Run {
+  /** The command set for the service when it began. */
+  command?: string;
   /** Where it begins in the service's log. */
   seq: number;
   ts: number;
@@ -461,12 +481,15 @@ interface Run {
   /** What its log says about ports: see `Expected`. */
   named: Set<number>;
   refused: Map<number, boolean>;
+  taken: Set<number>;
   /** Whether the port shown for it is known to be its own. */
   found?: boolean;
   /** Whether `lookAgain` has it. */
   again?: boolean;
   /** Ports that were open before it began. */
   before?: Set<number>;
+  /** Whether it was started outside Auxin, with another command than the one set here. */
+  other?: boolean;
 }
 /** A service says less than this about its own ports. */
 const NAMED_MAX = 10;
@@ -475,7 +498,8 @@ const latestRun = new Map<string, Run>();
 /** What was logged up to now belongs to an earlier run. */
 function beginRun(id: string): Run {
   const lines = getLogs(id);
-  const run: Run = { seq: lines[lines.length - 1]?.seq ?? 0, ts: Date.now(), named: new Set(), refused: new Map() };
+  const seq = lines[lines.length - 1]?.seq ?? 0;
+  const run: Run = { command: serviceById(id)?.command, seq, ts: Date.now(), named: new Set(), refused: new Map(), taken: new Set() };
   latestRun.set(id, run);
   return run;
 }
@@ -684,7 +708,8 @@ export const OUTPUT_ELSEWHERE = "Its output stays in its own terminal.";
 /** A service that `auxin run` has started in a terminal shows as running. False if it already runs, here or there. */
 export function startedOutside(id: string, pid: number, command: string): boolean {
   if (isLive(get().runtime[id])) return false;
-  beginRun(id);
+  const words = (cmd = "") => cmd.replace(/["']/g, "").trim().split(/\s+/).join(" ");
+  beginRun(id).other = words(command) !== words(serviceById(id)?.command);
   set((s) => ({ runtime: { ...s.runtime, [id]: { status: "running", external: true, pid, startedAt: Date.now() } } }));
   // A script given to a shell can have many lines.
   systemLog(id, `$ ${command.replace(/\s+/g, " ")}`);
@@ -784,16 +809,20 @@ async function runStages(
   const notStartedBecause = new Map<string, string>();
   const started = new Set<string>();
 
-  const waitingFor = (change: (ids: string[]) => string[]) =>
-    set((s) => ({ launches: { ...s.launches, [id]: { ...s.launches[id], waitingFor: change(s.launches[id].waitingFor) } } }));
+  const progress = (change: (launch: Launch) => Partial<Launch>) =>
+    set((s) => ({ launches: { ...s.launches, [id]: { ...s.launches[id], ...change(s.launches[id]) } } }));
 
   const ready = new Set<string>();
   const becomeReady = async (sid: string): Promise<string | null> => {
-    const why = await waitReady(services.get(sid)!, ruleOf(sid), signal);
+    let doubt: string | undefined;
+    const why = await waitReady(services.get(sid)!, ruleOf(sid), signal, (d) => (doubt = d));
     // Once cancelled, this group's progress is gone, or belongs to a newer start.
     if (why || signal.aborted) return why ?? "cancelled";
     ready.add(sid);
-    waitingFor((ids) => ids.filter((x) => x !== sid));
+    progress(({ waitingFor, doubts }) => ({
+      waitingFor: waitingFor.filter((x) => x !== sid),
+      doubts: doubt || doubts ? { ...doubts, [sid]: doubt } : undefined,
+    }));
     return null;
   };
 
@@ -814,7 +843,7 @@ async function runStages(
       ready.delete(sid);
       const again = becomeReady(sid).then((problem) => void (problem && !signal.aborted && lose(sid, problem)));
       comingBack = Promise.all([comingBack, again]);
-      waitingFor((ids) => [...ids, sid]);
+      progress(({ waitingFor }) => ({ waitingFor: [...waitingFor, sid] }));
     }
   });
 
@@ -822,7 +851,7 @@ async function runStages(
     cancelled: () => signal.aborted,
     start: async (sid) => {
       const stage = stages.findIndex((ids) => ids.includes(sid));
-      set((s) => ({ launches: { ...s.launches, [id]: { stage: stage + 1, of: stages.length, waitingFor: stages[stage] } } }));
+      progress(() => ({ stage: stage + 1, of: stages.length, waitingFor: stages[stage] }));
       // It starts with the command it has by now, which also says where to look for it.
       services.set(sid, serviceById(sid) ?? services.get(sid)!);
       const why = await startInOrder(services.get(sid)!, ruleOf(sid), signal);
@@ -867,6 +896,9 @@ function whyDown({ id, name }: Service): string | null {
   return r.status === "stopping" || r.status === "stopped" ? `${name} was stopped` : null;
 }
 
+/** How long ago a service began to run. */
+const upFor = (r: Runtime) => (r.status === "starting" ? 0 : Date.now() - (r.startedAt ?? 0));
+
 /** Starts a service unless it's up already. Returns why it couldn't, if so. */
 async function startInOrder(svc: Service, rule: ReadyRule, signal: AbortSignal): Promise<string | null> {
   const { id, name } = svc;
@@ -898,13 +930,14 @@ async function startInOrder(svc: Service, rule: ReadyRule, signal: AbortSignal):
   return error ? `${name} couldn't start: ${error}` : `${name} was stopped`;
 }
 
-/** Waits until a started service counts as ready. Returns why it doesn't, if so. */
-async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal): Promise<string | null> {
+/** Waits until a started service counts as ready. Returns why it doesn't, if so. Tells `inDoubt` why it may not be, if that's only likely. */
+async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal, inDoubt: (why: string) => void): Promise<string | null> {
   const { id, name } = svc;
-  // Outside Auxin, its output can't be seen, nor which port it chose. Staying up has to be enough for the rules that go by those.
-  if (get().runtime[id].external && (rule.kind === "auto" || rule.kind === "log")) rule = { kind: "delay", ms: ALIVE_MS };
+  // Outside Auxin its output can't be seen, but its ports can. They only say something if it runs what we know.
+  if (get().runtime[id].external && (rule.kind === "auto" || rule.kind === "log")) {
+    rule = latestRun.get(id)?.other ? { kind: "delay", ms: ALIVE_MS } : { kind: "auto" };
+  }
   let began = Date.now();
-  const upFor = (r: Runtime) => (r.status === "starting" ? 0 : Date.now() - (r.startedAt ?? 0));
   // Up for longer than we'd wait: it counts as ready, as its log may no longer go back that far.
   if (rule.kind !== "exit" && get().runtime[id].status === "running" && upFor(get().runtime[id]) >= READY_LIMIT_MS) return null;
 
@@ -949,6 +982,14 @@ async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal): Pr
     if (rule.kind !== "delay" && Date.now() - began >= READY_LIMIT_MS) {
       let what = rule.kind === "log" ? `Waiting for its log to say "${rule.text}".` : "Waiting for it to finish.";
       if (look) what = lacked != null ? `${await look.inUse(lacked)}.` : whyNotUp(look);
+      if (look && auto && r.status !== "starting" && mayBeUp(look, finished)) {
+        const doubt = `${what} It${finished ? " finished without an error" : "'s still running"}, so the start went on after ${READY_LIMIT_MS / 1000} s.`;
+        toast("info", `${name} may not be ready`, doubt);
+        // The toast is gone within seconds.
+        systemLog(id, `It may not be ready. ${doubt}`);
+        inDoubt(doubt);
+        return null;
+      }
       return `${name} didn't become ready in ${READY_LIMIT_MS / 1000} s. ${what}`;
     }
     await nextLook(id, signal);
@@ -958,9 +999,13 @@ async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal): Pr
 /** Sees which of the ports a service may be on are open, and which it listens on itself. */
 async function lookAt(svc: Service, rule: ReadyRule): Promise<Look> {
   const expected = expectedPorts(svc, rule);
-  const { told, named, last, refused } = expected;
+  const { told, named, last, refused, taken, outside } = expected;
   const pids = Object.values(get().runtime).flatMap((r) => (isLive(r) && r.pid ? [r.pid] : []));
-  const [containers, { open, listening }] = await Promise.all([containersOf(svc), lookAtPorts([...told, ...named, ...last], pids)]);
+  const ofCompose = latestRun.get(svc.id)?.other ? undefined : containersOf(svc);
+  const [answer, { open, listening }] = await Promise.all([ofCompose, lookAtPorts([...told, ...named, ...last], pids)]);
+  // If Compose may have been asked about another project, and knows nothing of the port in a port rule, it can't say.
+  const knows = Object.values(answer ?? {}).some(({ ports }) => ports?.some(([port]) => told.includes(port)));
+  const containers = answer && outside && told.length && !knows ? null : answer;
   const { runtime } = get();
   const portsOf = (id: string) => {
     const r = runtime[id];
@@ -980,15 +1025,22 @@ async function lookAt(svc: Service, rule: ReadyRule): Promise<Look> {
 
   // When it can't be told what a service listens on, or it has finished and may have left something running,
   // all there is to go by is that a port is open and no other service has it.
-  const finished = runtime[svc.id]?.status === "exited";
-  const before = finished ? latestRun.get(svc.id)?.before : undefined;
-  // An error that doesn't say which port the system refused is about its own, unless its log names that one.
-  const lost = (p: number) => refused.get(p) === false || (refused.has(0) && told.includes(p) && !named.includes(p));
-  const likely = [...told, ...named.filter((p) => !before?.has(p))].filter((p) => open.includes(p) && !holder(p) && !lost(p));
-  const own = containers
-    ? Object.values(containers).flatMap(({ ports }) => ports?.map(([outside]) => outside) ?? likely)
-    : ((finished ? null : portsOf(svc.id)) ?? likely);
-  return { ...expected, open, own, containers, wanted: composeUp(svc.command)?.services ?? [], inUse };
+  const its = runtime[svc.id];
+  const finished = its?.status === "exited";
+  const before = latestRun.get(svc.id)?.before;
+  // A port in the log of one that has finished may also be what it waited for.
+  const left = (p: number) => !before?.has(p) && !others.some((s) => runtime[s.id]?.port === p);
+  // If no error says which port the system refused, it's the one the service was told to use, unless its log names that.
+  const vague = refused.size === 1 && refused.has(0);
+  // Docker has the ports of a compose project. If Compose can't say which, one that was open before may be that of a
+  // container left running. If another program has it, the command soon fails.
+  const unsaid = containers === null && its?.status !== "crashed";
+  const tooSoon = (p: number) => unsaid && isLive(its) && upFor(its) < ALIVE_MS && (before?.has(p) ?? true);
+  const lost = (p: number) => taken.includes(p) || refused.get(p) === false || (vague && told.includes(p) && !named.includes(p)) || tooSoon(p);
+  const likely = [...told, ...(finished ? named.filter(left) : named)].filter((p) => open.includes(p) && !holder(p) && !lost(p));
+  const seen = finished || unsaid ? null : portsOf(svc.id);
+  const own = containers ? Object.values(containers).flatMap(({ ports }) => ports?.map(([outside]) => outside) ?? likely) : (seen ?? likely);
+  return { ...expected, open, own, certain: seen !== null, containers, wanted: composeUp(svc.command)?.services ?? [], inUse };
 }
 
 let tick: Promise<unknown> | undefined;
@@ -1012,22 +1064,25 @@ function nextLook(id: string, signal: AbortSignal): Promise<void> {
 
 /** Where a service will be listening, as far as its rule goes by that. */
 function expectedPorts(svc: Service, rule: ReadyRule): Expected {
-  const none: Expected = { told: [], named: [], last: [], refused: new Map() };
+  const { status, external } = get().runtime[svc.id] ?? {};
+  const compose = composeUp(svc.command);
+  const none: Expected = { told: [], named: [], last: [], refused: new Map(), taken: [], outside: !!(external || compose?.wrapped) };
   if (rule.kind === "port") return { ...none, told: [rule.port] };
   // Docker is asked which ports a compose project has; its log only knows the ones inside.
-  if (rule.kind !== "auto" || composeUp(svc.command)) return none;
+  if (rule.kind !== "auto" || compose) return none;
   const published = publishedPorts(svc.command);
-  if (published) return { ...none, told: published.map(([outside]) => outside) };
+  if (published) return { ...none, told: published.map(([outside]) => outside), outside: false };
   const list = (port: number | null | undefined) => (port ? [port] : []);
   const run = latestRun.get(svc.id);
-  const status = get().runtime[svc.id]?.status;
   return {
+    ...none,
     told: list(setPort(svc)),
     // What a service names before it crashes may be something it uses.
     named: status === "crashed" ? [] : [...(run?.named ?? [])],
     // One that has finished may have been started to do something else this time.
     last: status === "exited" ? [] : list(activeWorkspace()?.overrides[svc.id]?.lastPort),
     refused: run?.refused ?? none.refused,
+    taken: status === "exited" ? [...(run?.taken ?? [])] : [],
   };
 }
 

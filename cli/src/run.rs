@@ -101,7 +101,7 @@ fn additions(variables: &Value, set: impl Fn(&str) -> bool) -> Vec<(&str, &str)>
 
 fn start(command: &[OsString], variables: Vec<(&str, &str)>) -> Result<Child, Error> {
     let name = &command[0];
-    signals::leave_to_command();
+    let signals = signals::Held::new().map_err(|e| Error::Broken(format!("Can't run a command: {e}")))?;
     let child = Command::new(program(name)).args(&command[1..]).envs(variables).spawn().map_err(|e| {
         let name = name.to_string_lossy();
         Error::Broken(match e.kind() {
@@ -109,7 +109,7 @@ fn start(command: &[OsString], variables: Vec<(&str, &str)>) -> Result<Child, Er
             _ => format!("Can't run \"{name}\": {e}"),
         })
     })?;
-    signals::command_started(child.id());
+    signals.pass_on_to(child.id());
     Ok(child)
 }
 
@@ -207,18 +207,21 @@ impl Link {
 /// Keeps this tool alive for as long as the command runs, and passes on the signals meant for the command.
 #[cfg(unix)]
 mod signals {
-    use std::fs::File;
+    use std::ffi::c_void;
+    use std::io::{PipeReader, Read, Result, pipe};
     use std::os::fd::IntoRawFd;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Child, Command, Stdio};
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
+    use std::thread;
+    use std::time::Duration;
 
     unsafe extern "C" {
         fn sigaction(number: i32, new: *const Action, old: *mut Action) -> i32;
         fn kill(pid: i32, number: i32) -> i32;
-        fn getpgrp() -> i32;
-        fn tcgetpgrp(terminal: i32) -> i32;
-        #[cfg(not(target_os = "linux"))]
-        fn getsid(pid: i32) -> i32;
+        fn getpgid(pid: i32) -> i32;
+        fn write(file: i32, bytes: *const c_void, count: usize) -> isize;
     }
 
     /// The system's `struct sigaction`. macOS's ends at the flags.
@@ -235,89 +238,104 @@ mod signals {
     #[cfg(not(target_os = "linux"))]
     type SignalSet = u32;
 
-    /// SA_RESTART, and SA_SIGINFO for a handler that is told where the signal came from.
-    const FLAGS: i32 = if cfg!(target_os = "linux") { 0x1000_0000 | 4 } else { 2 | 0x40 };
+    const SA_RESTART: i32 = if cfg!(target_os = "linux") { 0x1000_0000 } else { 2 };
     const SIG_IGN: usize = 1;
-    const SIGINT: i32 = 2;
-    const SIGQUIT: i32 = 3;
-    /// Those that would end this tool: also SIGHUP, SIGTERM, SIGUSR1 and SIGUSR2.
-    const PASSED_ON: [i32; 6] = if cfg!(target_os = "linux") { [1, SIGINT, SIGQUIT, 15, 10, 12] } else { [1, SIGINT, SIGQUIT, 15, 30, 31] };
+    /// Those that would end this tool: SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1 and SIGUSR2.
+    const PASSED_ON: [i32; 6] = if cfg!(target_os = "linux") { [1, 2, 3, 15, 10, 12] } else { [1, 2, 3, 15, 30, 31] };
 
     /// The command's process, or 0 while there is none.
     static COMMAND: AtomicI32 = AtomicI32::new(0);
-    /// The signal to pass on, or 0. It waits here if the command is only just starting.
-    static WAITING: AtomicI32 = AtomicI32::new(0);
-    static TERMINAL: AtomicI32 = AtomicI32::new(-1);
+    /// Where the handler writes down what has come.
+    static NOTES: AtomicI32 = AtomicI32::new(-1);
+    /// Added to the number of a signal that came before there was a command.
+    const EARLY: u8 = 0x80;
 
-    pub fn leave_to_command() {
-        if let Ok(terminal) = File::open("/dev/tty") {
-            TERMINAL.store(terminal.into_raw_fd(), SeqCst);
+    /// Signals that wait until there is a command to pass them on to.
+    pub struct Held {
+        notes: PipeReader,
+        witness: Option<Child>,
+    }
+
+    impl Held {
+        pub fn new() -> Result<Self> {
+            let (notes, writer) = pipe()?;
+            NOTES.store(writer.into_raw_fd(), SeqCst);
+            let ours = Action { handler: received as extern "C" fn(i32) as usize, flags: SA_RESTART, ..Action::default() };
+            for number in PASSED_ON {
+                let mut before = Action::default();
+                // SAFETY: the handler sticks to what a signal handler may do, atomics and system calls.
+                unsafe {
+                    sigaction(number, null(), &raw mut before);
+                    // One that is ignored, as under nohup, stays ignored: here, and by the command, which inherits that.
+                    if before.handler != SIG_IGN {
+                        sigaction(number, &raw const ours, null_mut());
+                    }
+                }
+            }
+            Ok(Self { notes, witness: witness() })
         }
-        let ours = Action { handler: received as extern "C" fn(i32, *const i32, usize) as usize, flags: FLAGS, ..Action::default() };
-        for number in PASSED_ON {
-            let mut before = Action::default();
-            // SAFETY: the handler sticks to what a signal handler may do, atomics and system calls.
-            unsafe {
-                sigaction(number, null(), &raw mut before);
-                // One that is ignored, as under nohup, stays ignored: here, and by the command, which inherits that.
-                if before.handler != SIG_IGN {
-                    sigaction(number, &raw const ours, null_mut());
+
+        pub fn pass_on_to(self, command: u32) {
+            COMMAND.store(command.cast_signed(), SeqCst);
+            thread::spawn(move || self.pass_on());
+        }
+
+        /// Ctrl-C and `kill 0` go to everything in the terminal, so the command has them already, and many tools take
+        /// a second one as an order to quit without cleaning up. The system doesn't say whether a signal was for this
+        /// process alone. So there is one more next to the command, of no other use: a signal for everything ends it.
+        /// A command that has moved to a group of its own, as GNU `timeout` does, isn't part of everything.
+        fn pass_on(mut self) {
+            let mut note = [0];
+            while self.notes.read_exact(&mut note).is_ok() {
+                let number = i32::from(note[0] & !EARLY);
+                let ended_by = self.witness.as_mut().and_then(end_of);
+                if ended_by.is_some() || self.witness.is_none() {
+                    self.witness = witness();
+                }
+                let command = COMMAND.load(SeqCst);
+                // SAFETY: system calls without pointers.
+                let next_to_us = unsafe { getpgid(command) == getpgid(0) };
+                if command != 0 && (ended_by != Some(number) || note[0] & EARLY != 0 || !next_to_us) {
+                    // SAFETY: a system call without pointers.
+                    unsafe { kill(command, number) };
                 }
             }
         }
     }
 
-    pub fn command_started(pid: u32) {
-        COMMAND.store(pid.cast_signed(), SeqCst);
-        pass_on();
+    extern "C" fn received(number: i32) {
+        let early = if COMMAND.load(SeqCst) == 0 { EARLY } else { 0 };
+        let note = number.to_le_bytes()[0] | early;
+        // SAFETY: a system call that reads the one byte.
+        unsafe { write(NOTES.load(SeqCst), (&raw const note).cast(), 1) };
+    }
+
+    /// Ends with the number of the signal it gets. Not simply by that signal: macOS writes a crash report for what
+    /// SIGQUIT ends. It waits for the end of a pipe that closes when this tool is gone, however that comes about.
+    const WITNESS: &str = r#"for s; do trap "exit $s" $s; done; exec 3<&0; echo; cat <&3 & wait"#;
+
+    fn witness() -> Option<Child> {
+        let mut sh = Command::new("sh");
+        sh.args(["-c", WITNESS, "sh"]).args(PASSED_ON.map(|number| number.to_string()));
+        let mut sh = sh.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        // It's no use before it says that it's ready.
+        sh.stdout.take()?.read_exact(&mut [0]).ok()?;
+        Some(sh)
+    }
+
+    /// The signal that is just ending the witness, if any. That takes a moment.
+    fn end_of(witness: &mut Child) -> Option<i32> {
+        for _ in 0..40 {
+            if let Ok(Some(status)) = witness.try_wait() {
+                return status.code().or(status.signal());
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        None
     }
 
     pub fn command_ended() {
         COMMAND.store(0, SeqCst);
-    }
-
-    /// `info` is the system's `siginfo_t`, which begins with the numbers si_signo, si_errno and si_code.
-    extern "C" fn received(number: i32, info: *const i32, _context: usize) {
-        // SAFETY: system calls without pointers; without a terminal, there is no group to find.
-        let in_foreground = || unsafe { tcgetpgrp(TERMINAL.load(SeqCst)) == getpgrp() };
-        // The terminal sends Ctrl-C to everything in its foreground, so the command has it already.
-        // Many tools take a second one as an order to quit without cleaning up.
-        // SAFETY: the system hands over a siginfo_t that is valid while this runs.
-        let typed = (number == SIGINT || number == SIGQUIT) && in_foreground() && unsafe { is_from_terminal(info) };
-        if !typed || COMMAND.load(SeqCst) == 0 {
-            WAITING.store(number, SeqCst);
-            pass_on();
-        }
-    }
-
-    /// Whether a key caused it, and not another program that wants this one to end.
-    #[cfg(target_os = "linux")]
-    unsafe fn is_from_terminal(info: *const i32) -> bool {
-        // SAFETY: up to the caller. si_code is above 0 for what the kernel sends by itself.
-        unsafe { *info.add(2) > 0 }
-    }
-
-    /// Whether a key caused it, and not another program that wants this one to end.
-    ///
-    /// macOS doesn't tell the two apart. It names a sender for both, and for a key that is the program that
-    /// shows the terminal, which is never in the terminal's own session. Scripts that stop what they started
-    /// are. This does take a `kill -INT` from another terminal for a key.
-    #[cfg(not(target_os = "linux"))]
-    unsafe fn is_from_terminal(info: *const i32) -> bool {
-        // SAFETY: up to the caller. si_pid follows si_code.
-        let session = unsafe { getsid(*info.add(3)) };
-        // -1 if the sender is gone already, as `kill` is at once. A terminal stays.
-        // SAFETY: a system call without pointers.
-        session != -1 && session != unsafe { getsid(0) }
-    }
-
-    fn pass_on() {
-        let command = COMMAND.load(SeqCst);
-        if command != 0 {
-            let number = WAITING.swap(0, SeqCst);
-            // SAFETY: a system call without pointers. Signal 0 does nothing.
-            unsafe { kill(command, number) };
-        }
     }
 }
 
@@ -329,9 +347,16 @@ mod signals {
         fn SetConsoleCtrlHandler(handler: Option<extern "system" fn(u32) -> i32>, add: i32) -> i32;
     }
 
-    pub fn leave_to_command() {
-        // SAFETY: the handler is a plain function that is always there.
-        unsafe { SetConsoleCtrlHandler(Some(received), 1) };
+    pub struct Held;
+
+    impl Held {
+        pub fn new() -> std::io::Result<Self> {
+            // SAFETY: the handler is a plain function that is always there.
+            unsafe { SetConsoleCtrlHandler(Some(received), 1) };
+            Ok(Self)
+        }
+
+        pub fn pass_on_to(self, _command: u32) {}
     }
 
     /// Says whether that settles it: for Ctrl-C (0) and Ctrl-Break (1), but not when the console closes.
@@ -339,7 +364,6 @@ mod signals {
         i32::from(event < 2)
     }
 
-    pub fn command_started(_pid: u32) {}
     pub fn command_ended() {}
 }
 

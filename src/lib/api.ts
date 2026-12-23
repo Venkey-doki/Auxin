@@ -160,8 +160,12 @@ export const api = {
   listeningPorts: (pids: number[]) => invoke<Listening>("listening_ports", { pids }),
   /** Every port that something on this machine listens on. */
   openPorts: () => invoke<number[]>("open_ports"),
-  /** The containers of the compose project in this folder, or of this file; null if Docker can't say. */
-  composeContainers: (cwd: string, file: string | null, env: [string, string][]) => invoke<Containers | null>("compose_containers", { cwd, file, env }),
+  /**
+   * The containers that `docker compose -f dev.yml up web` is about, given what comes before "up" and the services it
+   * names; null if Compose can't say.
+   */
+  composeContainers: (cwd: string, command: string[], services: string[], env: [string, string][]) =>
+    invoke<Containers | null>("compose_containers", { cwd, command, services, env }),
   loadConfig: () => invoke<string | null>("load_config"),
   saveConfig: (json: string) => invoke<void>("save_config", { json }),
   openInEditor: (path: string) => invoke<void>("open_in_editor", { path }),
