@@ -28,6 +28,10 @@ dist-ssr
 .env.*
 !.env.example
 
+# Of the Python fixtures
+.venv
+__pycache__
+
 # The command line tool's build output
 cli/target/
 

@@ -8,5 +8,6 @@ src-tauri/gen
 # Written by the impeccable design tool in its own style.
 .impeccable
 fixtures/**/node_modules
+fixtures/**/.venv
 # Prose is wrapped by hand.
 *.md

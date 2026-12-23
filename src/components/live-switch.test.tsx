@@ -101,7 +101,7 @@ describe("Show steps while they run", () => {
   });
 
   it.each([
-    ["python", false],
+    ["python", true],
     ["go", false],
     ["docker", false],
     ["procfile", true],

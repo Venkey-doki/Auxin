@@ -538,8 +538,8 @@ function pointLangfuse(env: [string, string][], name: string, url: string, delay
   return [...env, ...add.filter(([k]) => !env.some(([x]) => x === k))];
 }
 
-/** Kinds of service that can run Node, which the start helper is for. */
-const HELPED_KINDS = ["node", "procfile", "make", "custom"];
+/** Kinds of service that can run Node or Python, which have a start helper. */
+const HELPED_KINDS = ["node", "python", "procfile", "make", "custom"];
 
 /** Whether a service's steps can show while they run. Auxin has to get their ends too, or they would never seem to end. */
 export function canShowLive(s: Service): boolean {

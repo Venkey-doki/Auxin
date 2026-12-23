@@ -42,7 +42,7 @@ need approving by hand; that's Vercel's protection, not a problem.
 Nothing Auxin stores leaves the computer:
 
 - In the project, under `.auxin/`: flows, environments, secrets (`*.secret.json`, gitignored), run history, the map (`topology.json`, `runs/observed.json`), and the flow schema.
-- In the app's own folders: workspace settings (app config folder), the start helper for Node services (app data folder) and large response bodies (app cache folder).
+- In the app's own folders: workspace settings (app config folder), the start helpers for Node and Python services (app data folder) and large response bodies (app cache folder).
 - In memory only: OpenTelemetry spans, cleared when the app quits.
 
 The landing page should say this plainly: Auxin never phones home.

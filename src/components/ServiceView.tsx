@@ -378,7 +378,7 @@ function ServiceSettings({ service }: { service: Service }) {
             <div className="grid gap-1">
               <span className="text-sm font-semibold text-fg-2">Show steps while they run</span>
               <span className="text-sm text-fg-3">
-                Adds a small Auxin file to this service when it starts. Your code isn't changed. Works for Node services.
+                Adds a small Auxin file to this service when it starts. Your code isn't changed. Works for Node and Python services.
               </span>
             </div>
             <Switch checked={service.live === true} onChange={() => commit({ live: service.live ? undefined : true })} label="Show steps while they run" />

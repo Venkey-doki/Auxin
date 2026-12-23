@@ -25,14 +25,15 @@ pub struct StartSpec {
     #[serde(default)]
     pub env: Vec<(String, String)>,
     pub venv: Option<String>,
-    /// Have it say when its spans begin, with a file of Auxin's that Node loads into it.
+    /// Have it say when its spans begin, with a file of Auxin's that Node or Python loads into it.
     #[serde(default)]
     pub live_helper: bool,
 }
 
-/// Node takes a file, so it is written to Auxin's own folder. It stays there, because a program that
-/// a service left running may still start others with it.
+/// Node and Python take files, so these are written to Auxin's own folder. They stay there, because a
+/// program that a service left running may still start others with them.
 const NODE_HELPER: &str = include_str!("../helpers/node/auxin-live.cjs");
+const PYTHON_HELPER: &str = include_str!("../helpers/python/sitecustomize.py");
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,18 +86,26 @@ impl<R: Runtime> Manager<R> {
         Self { procs: Mutex::new(HashMap::new()), log_tx, app, helpers }
     }
 
-    /// What makes a service's programs load the start helper. Nothing while the receiver is off.
+    /// What makes a service's programs load the start helpers. Nothing while the receiver is off. It gets both,
+    /// because a script or a Makefile can start Node and Python alike.
     fn live_env(&self, spec: &StartSpec) -> Result<Vec<(&'static str, String)>, String> {
         let port = self.app.try_state::<Arc<OtelState>>().and_then(|otel| otel.status().port);
         let (true, Some(port)) = (spec.live_helper, port) else { return Ok(vec![]) };
-        let file = self.helpers.as_ref().ok_or("Auxin has no folder of its own")?.join("node/auxin-live.cjs");
-        write_helper(&file, NODE_HELPER).map_err(|e| format!("{}: {e}", file.display()))?;
+        let helpers = self.helpers.as_ref().ok_or("Auxin has no folder of its own")?;
+        let (node, python) = (helpers.join("node/auxin-live.cjs"), helpers.join("python"));
+        for (file, text) in [(&node, NODE_HELPER), (&python.join("sitecustomize.py"), PYTHON_HELPER)] {
+            write_helper(file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+        }
 
         // Spans that go to Langfuse through Auxin arrive as well.
         let proxies = self.app.try_state::<Proxies>().map(|p| p.ports()).unwrap_or_default();
         let ports: Vec<String> = [port].into_iter().chain(proxies).map(|p| p.to_string()).collect();
-        let own = spec.env.iter().rev().chain(shell_env()).find(|(k, _)| k.trim() == "NODE_OPTIONS").map_or("", |(_, v)| v);
-        Ok(vec![("NODE_OPTIONS", node_options(own, &file)), ("AUXIN_LIVE_PORTS", ports.join(","))])
+        let own = |name: &str| spec.env.iter().rev().chain(shell_env()).find(|(k, _)| k.trim() == name).map_or("", |(_, v)| v);
+        Ok(vec![
+            ("NODE_OPTIONS", node_options(own("NODE_OPTIONS"), &node)),
+            ("PYTHONPATH", python_path(own("PYTHONPATH"), &python)),
+            ("AUXIN_LIVE_PORTS", ports.join(",")),
+        ])
     }
 
     pub fn start(&self, spec: StartSpec) -> Result<u32, String> {
@@ -275,6 +284,14 @@ fn node_options(own: &str, helper: &Path) -> String {
     // Node splits the value at spaces. Only inside quotes does a backslash escape what follows it.
     let path = if path.contains([' ', '"']) { format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\"")) } else { path.into_owned() };
     format!("{own} --require {path}").trim_start().to_string()
+}
+
+/// `own`, a value for `PYTHONPATH`, with the helper's folder before everything in it: Python runs only the first
+/// `sitecustomize` it finds. The helper takes the folder off again and runs the next one.
+fn python_path(own: &str, folder: &Path) -> String {
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let folder = folder.to_string_lossy();
+    if own.is_empty() { folder.into_owned() } else { format!("{folder}{sep}{own}") }
 }
 
 fn shell_command(command: &str) -> Command {
@@ -537,14 +554,23 @@ mod tests {
     }
 
     #[test]
+    fn a_python_path_keeps_what_was_on_it() {
+        let folder = Path::new("/Application Support/python");
+        assert_eq!(python_path("", folder), "/Application Support/python");
+        // An empty part is the current folder, so none may be added or lost.
+        assert_eq!(python_path("src:../lib:", folder), "/Application Support/python:src:../lib:");
+    }
+
+    #[test]
     fn a_service_gets_the_start_helper_only_when_asked() {
         let (dir, manager, otel, port, lines) = with_receiver();
-        let file = dir.path().join("Application Support/helpers/node/auxin-live.cjs");
+        let helpers = dir.path().join("Application Support/helpers");
+        let (file, python) = (helpers.join("node/auxin-live.cjs"), helpers.join("python"));
         let spec = |id: &str, own: &[&str], live_helper| StartSpec {
             id: id.into(),
-            command: format!("echo \"{id}: $NODE_OPTIONS|$AUXIN_LIVE_PORTS\""),
+            command: format!("echo \"{id}: $NODE_OPTIONS|$PYTHONPATH|$AUXIN_LIVE_PORTS\""),
             cwd: "/".into(),
-            env: own.iter().map(|v| (" NODE_OPTIONS".to_string(), v.to_string())).collect(),
+            env: own.iter().flat_map(|v| [(" NODE_OPTIONS".to_string(), v.to_string()), ("PYTHONPATH ".to_string(), format!("/{v}"))]).collect(),
             live_helper,
             ..Default::default()
         };
@@ -557,13 +583,15 @@ mod tests {
         };
 
         manager.start(spec("off", &["--no-warnings"], false)).unwrap();
-        assert_eq!(said("off"), "--no-warnings|");
-        assert!(!file.exists());
+        assert_eq!(said("off"), "--no-warnings|/--no-warnings|");
+        assert!(!helpers.exists());
 
         // The last value given is the one the service would have got.
         manager.start(spec("on", &["--old", "--no-warnings"], true)).unwrap();
-        assert_eq!(said("on"), format!("--no-warnings --require \"{}\"|{port}", file.display()));
+        assert_eq!(said("on"), format!("--no-warnings --require \"{}\"|{}:/--no-warnings|{port}", file.display(), python.display()));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), NODE_HELPER);
+        // The name that Python looks for.
+        assert_eq!(std::fs::read_to_string(python.join("sitecustomize.py")).unwrap(), PYTHON_HELPER);
 
         // Without a value of its own, it keeps the one from the shell. Spans can also come through a pass-through.
         let proxies = Proxies::default();
@@ -571,8 +599,8 @@ mod tests {
         manager.app.manage(proxies);
         std::fs::write(&file, "an older version").unwrap();
         manager.start(spec("shell", &[], true)).unwrap();
-        let shell = shell_env().iter().find(|(k, _)| k == "NODE_OPTIONS").map_or("", |(_, v)| v);
-        assert_eq!(said("shell"), format!("{}|{port},{proxy}", node_options(shell, &file)));
+        let shell = |name: &str| shell_env().iter().find(|(k, _)| k == name).map_or("", |(_, v)| v);
+        assert_eq!(said("shell"), format!("{}|{}|{port},{proxy}", node_options(shell("NODE_OPTIONS"), &file), python_path(shell("PYTHONPATH"), &python)));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), NODE_HELPER);
     }
 
@@ -594,66 +622,96 @@ mod tests {
         assert!(lines.lock().unwrap().iter().any(|(text, stream)| stream == "system" && text.starts_with("Its steps won't show while they run this time: ")));
     }
 
+    /// Starts a service with the helper, asks it for its job of 1.5 s, and checks that the job shows while it
+    /// runs. The request makes these spans and no others.
+    fn job_shows_while_it_runs(spec: StartSpec, spans: &[&str]) {
+        let (_dir, manager, otel, port, lines) = with_receiver();
+        let name = spec.id.clone();
+        let receiver = format!("http://127.0.0.1:{port}");
+        let env = [
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", receiver.as_str()),
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
+            ("OTEL_SERVICE_NAME", &name),
+            ("OTEL_BSP_SCHEDULE_DELAY", "200"),
+            ("OTEL_METRICS_EXPORTER", "none"),
+            ("OTEL_LOGS_EXPORTER", "none"),
+        ];
+        let env = env.map(|(k, v)| (k.to_string(), v.to_string())).into_iter().chain(spec.env).collect();
+        manager.start(StartSpec { env, live_helper: true, ..spec }).unwrap();
+        let address = || {
+            let lines = lines.lock().unwrap();
+            let after = |text: &str| ["ready ", "running on http://"].iter().find_map(|start| Some(text.split_once(start)?.1.split(' ').next()?.to_string()));
+            lines.iter().find_map(|(text, _)| after(text))
+        };
+        wait_until("server", || address().is_some_and(|a| std::net::TcpStream::connect(a).is_ok()));
+
+        let trace = ["4bf92f3577b34da6a3ce929d0e0e4736".to_string()];
+        let (url, header) = (format!("http://{}/job", address().unwrap()), format!("00-{}-00f067aa0ba902b7-01", trace[0]));
+        let before = otel.status().spans;
+        let sent = Instant::now();
+        let answer = thread::spawn(move || {
+            tauri::async_runtime::block_on(async { reqwest::Client::new().get(url).header("traceparent", header).send().await.unwrap().status().as_u16() })
+        });
+        let job = || otel.spans_for(&trace).into_iter().find(|s| s.name == "resize video");
+        wait_until("open span", || job().is_some());
+        let seen = sent.elapsed();
+        let open = job().unwrap();
+        assert!(open.in_progress && seen < Duration::from_millis(500), "{name}: seen after {seen:?}");
+        assert_eq!((open.service.as_str(), open.kind, open.duration_ms), (name.as_str(), "consumer", 0.0));
+        let text = |key: &str| open.attributes.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        assert_eq!((text("messaging.destination.name"), text("app.password")), (Some("videos"), Some(crate::topology::MASK)));
+
+        assert_eq!(answer.join().unwrap(), 200);
+        wait_until("end", || job().is_some_and(|s| !s.in_progress));
+        let done = job().unwrap();
+        assert!(done.duration_ms >= 1490.0);
+        assert_eq!((done.span_id, done.parent_span_id, done.start_ms), (open.span_id, open.parent_span_id, open.start_ms));
+        // Longer than the SDK holds spans: the helper's own requests would have shown up by now.
+        thread::sleep(Duration::from_millis(500));
+        let all = otel.spans_for(&trace);
+        assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), spans);
+        assert_eq!(otel.status().spans - before, spans.len());
+        assert!(all.iter().all(|s| !s.in_progress));
+        // uvicorn's log goes there.
+        assert!(!lines.lock().unwrap().iter().any(|(text, stream)| stream == "stderr" && !text.starts_with("INFO: ")), "{lines:?}");
+        manager.stop(&name).unwrap();
+        wait_until("stop", || manager.running().is_empty());
+    }
+
+    fn fixture(name: &str) -> String {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures").join(name).to_string_lossy().into()
+    }
+
     /// Needs Node and `npm ci` in fixtures/otel.
     #[test]
     #[ignore]
     fn real_node_sdk_says_when_a_job_begins() {
         const REGISTER: &str = "--require @opentelemetry/auto-instrumentations-node/register";
-        let (_dir, manager, otel, port, lines) = with_receiver();
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/otel");
         // An ES module, with the hook the SDK needs for those, and a CommonJS one whose own NODE_OPTIONS load
         // the SDK before the helper.
         let esm = format!("node --no-warnings --experimental-loader=@opentelemetry/instrumentation/hook.mjs {REGISTER} job.mjs");
-        for (i, (name, command, own)) in [("esm", esm, ""), ("cjs", "node job.js".into(), REGISTER)].into_iter().enumerate() {
-            let env = [
-                ("OTEL_EXPORTER_OTLP_ENDPOINT", format!("http://127.0.0.1:{port}").as_str()),
-                ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
-                ("OTEL_SERVICE_NAME", name),
-                ("OTEL_BSP_SCHEDULE_DELAY", "200"),
-                ("OTEL_METRICS_EXPORTER", "none"),
-                ("OTEL_LOGS_EXPORTER", "none"),
-                // The others ask the network whether this is a cloud machine, and spans wait for the answer.
-                ("OTEL_NODE_RESOURCE_DETECTORS", "env"),
-                ("NODE_OPTIONS", own),
-            ]
-            .map(|(k, v)| (k.to_string(), v.to_string()));
-            lines.lock().unwrap().clear();
-            let (id, cwd) = (name.to_string(), fixture.to_string_lossy().into());
-            manager.start(StartSpec { id, command, cwd, env: env.to_vec(), live_helper: true, ..Default::default() }).unwrap();
-            let address = || lines.lock().unwrap().iter().find_map(|(text, _)| text.strip_prefix("ready ").map(String::from));
-            wait_until("server", || address().is_some());
-
-            let trace = [format!("4bf92f3577b34da6a3ce929d0e0e473{i}")];
-            let (url, header) = (format!("http://{}/job", address().unwrap()), format!("00-{}-00f067aa0ba902b7-01", trace[0]));
-            let before = otel.status().spans;
-            let sent = Instant::now();
-            let answer = thread::spawn(move || {
-                tauri::async_runtime::block_on(async { reqwest::Client::new().get(url).header("traceparent", header).send().await.unwrap().status().as_u16() })
-            });
-            let job = || otel.spans_for(&trace).into_iter().find(|s| s.name == "resize video");
-            wait_until("open span", || job().is_some());
-            let seen = sent.elapsed();
-            let open = job().unwrap();
-            assert!(open.in_progress && seen < Duration::from_millis(500), "{name}: seen after {seen:?}");
-            assert_eq!((open.service.as_str(), open.kind, open.duration_ms), (name, "consumer", 0.0));
-            let text = |key: &str| open.attributes.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
-            assert_eq!((text("messaging.destination.name"), text("app.password")), (Some("videos"), Some(crate::topology::MASK)));
-
-            assert_eq!(answer.join().unwrap(), 200);
-            wait_until("end", || job().is_some_and(|s| !s.in_progress));
-            let done = job().unwrap();
-            assert!(done.duration_ms >= 1490.0);
-            assert_eq!((done.span_id, done.parent_span_id, done.start_ms), (open.span_id, open.parent_span_id, open.start_ms));
-            // Longer than the SDK holds spans: the helper's own requests would have shown up by now.
-            thread::sleep(Duration::from_millis(500));
-            let spans = otel.spans_for(&trace);
-            assert_eq!(spans.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["GET", "resize video"]);
-            assert_eq!(otel.status().spans - before, 2);
-            assert!(spans.iter().all(|s| !s.in_progress));
-            assert!(!lines.lock().unwrap().iter().any(|(_, stream)| stream == "stderr"), "{lines:?}");
-            manager.stop(name).unwrap();
+        for (name, command, own) in [("esm", esm, ""), ("cjs", "node job.js".into(), REGISTER)] {
+            // The other detectors ask the network whether this is a cloud machine, and spans wait for the answer.
+            let env = [("OTEL_NODE_RESOURCE_DETECTORS", "env"), ("NODE_OPTIONS", own)].map(|(k, v)| (k.to_string(), v.to_string())).to_vec();
+            job_shows_while_it_runs(StartSpec { id: name.into(), command, cwd: fixture("otel"), env, ..Default::default() }, &["GET", "resize video"]);
         }
-        wait_until("stop", || manager.running().is_empty());
+    }
+
+    /// Needs the virtualenv that fixtures/otel-python/requirements.txt describes.
+    #[test]
+    #[ignore]
+    fn real_python_sdk_says_when_a_job_begins() {
+        let cwd = fixture("otel-python");
+        // `--reload` runs the service in a process of its own, and opentelemetry-instrument has its own sitecustomize.
+        for (name, command) in [
+            ("plain", "python job.py"),
+            ("reload", "uvicorn job:app --port 0 --reload"),
+            ("instrumented", "opentelemetry-instrument python job.py"),
+            ("both", "opentelemetry-instrument uvicorn job:app --port 0 --reload"),
+        ] {
+            let venv = Some(format!("{cwd}/.venv"));
+            job_shows_while_it_runs(StartSpec { id: name.into(), command: command.into(), cwd: cwd.clone(), venv, ..Default::default() }, &["resize video"]);
+        }
     }
 
     #[test]
