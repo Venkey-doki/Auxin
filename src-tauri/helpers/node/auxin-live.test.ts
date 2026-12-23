@@ -65,14 +65,14 @@ afterEach(() => {
 const port = () => (auxin.address() as AddressInfo).port;
 
 function run(program: string, { ports = String(port()), options = `--require "${HELPER}"` } = {}) {
-  return new Promise<{ code: number | null; out: string; err: string; ms: number }>((done) => {
+  return new Promise<{ code: number | null; out: string; err: string; ms: number; pid?: number }>((done) => {
     const began = performance.now();
     const env = { ...process.env, NODE_OPTIONS: options, AUXIN_LIVE_PORTS: ports };
     const child = spawn(process.execPath, ["-e", program], { env });
     let [out, err] = ["", ""];
     child.stdout.on("data", (text) => (out += text));
     child.stderr.on("data", (text) => (err += text));
-    child.on("close", (code) => done({ code, out, err, ms: performance.now() - began }));
+    child.on("close", (code) => done({ code, out, err, ms: performance.now() - began, pid: child.pid }));
   });
 }
 
@@ -102,6 +102,7 @@ describe("the start helper for Node", () => {
         startMs: 1_700_000_000_000.5,
         attributes: [["http.route", "/users"]],
         links: [{ traceId: TRACE, spanId: "00f067aa0ba902b8" }],
+        pid: result.pid,
       },
     ]);
   });

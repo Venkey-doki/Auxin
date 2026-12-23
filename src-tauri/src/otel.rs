@@ -4,6 +4,7 @@
 //! gRPC (4317) is not served. Auxin's start helpers also say here when a span begins, because an SDK
 //! sends it only once it has ended.
 
+use crate::process::is_running;
 use crate::topology::{MASK, redact};
 use flate2::read::GzDecoder;
 use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
@@ -30,8 +31,10 @@ pub const PORTS: [u16; 2] = [4318, 4319];
 const LANGFUSE_TRACES: &str = "/api/public/otel/v1/traces";
 /// Where the start helpers send spans that have begun.
 const STARTS: &str = "/v1/auxin/start";
-/// The error of a span whose service was gone before it ended.
+/// The error of a span whose program was gone before it ended.
 const STOPPED: &str = "The service stopped before this finished";
+/// How often to look for programs that are gone.
+const LOOK_EVERY: Duration = Duration::from_millis(500);
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const MAX_SPANS: usize = 50_000;
 /// All stored spans together: AI spans carry whole prompts.
@@ -75,6 +78,9 @@ pub struct Span {
     /// Begun but not ended yet, so `duration_ms` is 0. Left out of the JSON when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub in_progress: bool,
+    /// The process that said so.
+    #[serde(skip)]
+    pub pid: Option<u32>,
 }
 
 /// What a start helper knows of a span: `Span` as it is when it begins.
@@ -94,6 +100,7 @@ struct Start {
     attributes: Vec<(String, serde_json::Value)>,
     #[serde(default)]
     links: Vec<Link>,
+    pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -134,8 +141,8 @@ struct Store {
     linked_from: HashMap<String, HashSet<String>>,
     /// What `traces` takes in memory: the sum of `Span::bytes`.
     bytes: usize,
-    /// When each service last stopped, for starts it sent just before that.
-    stopped: HashMap<String, f64>,
+    /// The programs that said a span had begun, until they are gone.
+    processes: HashSet<u32>,
     changes: Changes,
 }
 
@@ -165,7 +172,7 @@ impl Span {
         size_of_val(self) + texts + attrs(&self.attributes) + 2 * links + events
     }
 
-    /// Ends a span whose service stopped at `at`.
+    /// Ends a span whose program was gone at `at`.
     fn stop(&mut self, at: f64) {
         self.in_progress = false;
         self.duration_ms = (at - self.start_ms).max(0.0);
@@ -244,33 +251,32 @@ impl OtelState {
         {
             let mut g = self.0.lock().unwrap();
             for span in spans {
-                let Some(mut span) = g.finish(span) else { continue };
-                // The last thing a service sent can be read after it is known to be gone.
-                if span.in_progress
-                    && let Some(&at) = g.stopped.get(&span.service).filter(|&&at| span.start_ms <= at)
-                {
-                    span.stop(at);
-                }
+                let Some(span) = g.finish(span) else { continue };
+                g.processes.extend(span.pid);
                 new.push(span);
             }
         }
         self.insert(new);
     }
 
-    /// Ends what a service had begun when it stopped, or it would seem to run forever. An end that it
-    /// did send but that is still on its way takes the place of this one.
-    pub fn service_stopped(&self, service: &str) {
+    /// Ends what programs had begun that are gone now, or it would seem to run forever. Goes by the process, because
+    /// a watcher such as `node --watch` outlives the program it restarts, and services can share a name. An end that a
+    /// program did send but that is still on its way takes the place of this one.
+    fn end_orphans(&self) {
         let _one_at_a_time = self.1.lock().unwrap();
         let mut g = self.0.lock().unwrap();
-        let Store { traces, bytes, stopped, changes, .. } = &mut *g;
+        let Store { traces, bytes, processes, changes, .. } = &mut *g;
+        let gone: HashSet<u32> = processes.extract_if(|&pid| !is_running(pid)).collect();
+        if gone.is_empty() {
+            return;
+        }
         let at = UNIX_EPOCH.elapsed().map_or(0.0, |d| d.as_secs_f64() * 1000.0);
-        for span in traces.values_mut().flatten().filter(|s| s.in_progress && s.service == service) {
+        for span in traces.values_mut().flatten().filter(|s| s.in_progress && s.pid.is_some_and(|pid| gone.contains(&pid))) {
             *bytes -= span.bytes();
             span.stop(at);
             *bytes += span.bytes();
             changes.note(&span.trace_id);
         }
-        stopped.insert(service.into(), at);
     }
 
     /// Keeps anyone from reading or adding spans until the result is dropped.
@@ -363,6 +369,13 @@ fn bind(state: &OtelState, ports: &[u16]) -> Option<TcpListener> {
 }
 
 async fn serve(listener: TcpListener, state: Arc<OtelState>) {
+    let orphans = state.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(LOOK_EVERY).await;
+            orphans.end_orphans();
+        }
+    });
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             // Out of file descriptors and the like; don't spin.
@@ -473,6 +486,7 @@ fn flatten(req: ExportTraceServiceRequest) -> Vec<Span> {
                 links: s.links.iter().map(|l| Link { trace_id: hex(&l.trace_id), span_id: hex(&l.span_id) }).collect(),
                 events: events(&s.events),
                 in_progress: false,
+                pid: None,
             });
         }
     }
@@ -502,6 +516,7 @@ fn begun(s: Start) -> Option<Span> {
         links: s.links.into_iter().map(link).collect::<Option<_>>()?,
         events: vec![],
         in_progress: true,
+        pid: s.pid,
     })
 }
 
@@ -854,6 +869,7 @@ pub(crate) mod tests {
             links: links.iter().map(|&l| Link { trace_id: tid(l), span_id: "0000000000000001".into() }).collect(),
             events: vec![],
             in_progress: false,
+            pid: None,
         }
     }
 
@@ -1296,6 +1312,7 @@ pub(crate) mod tests {
             serde_json::json!({ "parentSpanId": "123" }),
             serde_json::json!({ "links": [{ "traceId": T2, "spanId": T2 }] }),
             serde_json::json!({ "startMs": null }),
+            serde_json::json!({ "pid": -1 }),
         ];
         for more in bad {
             // One bad start spoils the batch, as one bad span does.
@@ -1314,7 +1331,7 @@ pub(crate) mod tests {
     fn starts_count_toward_the_limits_and_replacing_one_keeps_the_totals_right() {
         let span = |i: usize, trace: usize, links: &[usize], in_progress: bool| {
             let attributes = vec![("k".to_string(), "x".repeat(if in_progress { 10 } else { 500 }))];
-            Span { span_id: format!("{i:016x}"), in_progress, attributes, ..linked(trace, links) }
+            Span { span_id: format!("{i:016x}"), in_progress, pid: in_progress.then_some(GONE), attributes, ..linked(trace, links) }
         };
         let links = |state: &OtelState| {
             let g = state.0.lock().unwrap();
@@ -1332,7 +1349,8 @@ pub(crate) mod tests {
         assert_eq!(state.status().spans, 3);
         assert_eq!(links(&state), [(tid(1), tid(8)), (tid(1), tid(9)), (tid(2), tid(1))]);
         assert_eq!(traces_for(&state, 1), [1, 1, 2]);
-        state.service_stopped("s");
+        state.end_orphans();
+        assert!(state.spans_for(&[tid(2)]).iter().all(|s| !s.in_progress));
         recount(&state);
 
         // Starts alone fill the store too, and the oldest trace goes first.
@@ -1367,9 +1385,9 @@ pub(crate) mod tests {
         // Its end, or the lack of one.
         state.insert_new(vec![at(1, 1, &[5])]);
         assert!(is_new(&state) && !is_new(&state));
-        state.insert_new(vec![Span { in_progress: true, ..at(2, 1, &[]) }]);
+        state.insert_new(vec![Span { in_progress: true, pid: Some(GONE), ..at(2, 1, &[]) }]);
         assert!(is_new(&state) && !is_new(&state));
-        state.service_stopped("s");
+        state.end_orphans();
         assert!(is_new(&state) && !is_new(&state));
 
         // What other requests do makes no difference, until it turns out to belong to this one.
@@ -1385,36 +1403,37 @@ pub(crate) mod tests {
         }
     }
 
+    /// The number of a process that can't exist: systems give out far smaller ones.
+    const GONE: u32 = i32::MAX as u32;
+
     #[test]
-    fn a_service_that_stops_ends_what_it_had_begun() {
-        let now = || UNIX_EPOCH.elapsed().unwrap().as_secs_f64() * 1000.0;
+    fn a_program_that_is_gone_ends_what_it_had_begun() {
+        let begun = UNIX_EPOCH.elapsed().unwrap().as_secs_f64() * 1000.0 - 250.0;
         let (state, port) = start(&[0]);
         let port = port.unwrap();
         let find = |id: &str| state.spans_for(&[T1.into()]).into_iter().find(|s| s.span_id == id).unwrap();
-        let begun = now() - 250.0;
-        let at = |ms: f64| serde_json::json!({ "startMs": ms });
-        assert_eq!(post_starts(port, serde_json::json!([begin(T1, ID, "worker", at(begun)), begin(T1, "3333333333333333", "web", at(begun))])), 200);
-        state.service_stopped("worker");
+        // All of one name, as when a service and its worker share it.
+        let by = |id: &str, pid: Option<u32>| begin(T1, id, "shop", serde_json::json!({ "startMs": begun, "pid": pid }));
+        let (running, unknown) = ("3333333333333333", "4444444444444444");
+        assert_eq!(post_starts(port, serde_json::json!([by(ID, Some(GONE)), by(running, Some(std::process::id())), by(unknown, None)])), 200);
+        state.end_orphans();
         let s = find(ID);
         assert_eq!((s.in_progress, s.status, s.status_message.as_deref()), (false, "error", Some("The service stopped before this finished")));
         assert!((250.0..5000.0).contains(&s.duration_ms), "until it stopped: {}", s.duration_ms);
-        assert!(find("3333333333333333").in_progress, "another service goes on");
+        assert!(find(running).in_progress && find(unknown).in_progress, "the others go on");
 
-        // Sent just before it stopped, and read just after.
-        assert_eq!(post_starts(port, serde_json::json!([begin(T1, "4444444444444444", "worker", at(begun)), begin(T1, ID, "worker", at(begun))])), 200);
-        assert_eq!((find("4444444444444444").status, find(ID).status), ("error", "error"));
-        // Started again: this one is running.
-        assert_eq!(post_starts(port, begin(T1, "5555555555555555", "worker", at(now() + 1.0))), 200);
-        assert!(find("5555555555555555").in_progress);
+        // Sent just before it ended, and read only now.
+        let late = "5555555555555555";
+        assert_eq!(post_starts(port, serde_json::json!([by(late, Some(GONE)), by(ID, Some(GONE))])), 200);
+        state.end_orphans();
+        assert_eq!((find(late).status, find(ID).duration_ms), ("error", s.duration_ms));
 
         // It did finish the first one, and said so on its way out.
         let done = pspan(T1, ID, "", "job", span::SpanKind::Internal, 0, 40_000, vec![]);
-        state.insert_new(flatten(ExportTraceServiceRequest { resource_spans: vec![resource(Some("worker"), vec![done])] }));
+        state.insert_new(flatten(ExportTraceServiceRequest { resource_spans: vec![resource(Some("shop"), vec![done])] }));
         assert_eq!((find(ID).duration_ms, find(ID).status, find(ID).status_message), (40.0, "unset", None));
         recount(&state);
-        // What had ended by then isn't touched.
-        state.service_stopped("worker");
-        assert_eq!((find(ID).duration_ms, find(ID).status), (40.0, "unset"));
+        assert_eq!(state.0.lock().unwrap().processes, HashSet::from([std::process::id()]));
     }
 
     /// Two services instrumented by the real OpenTelemetry Node SDK (fixtures/otel, `npm ci` there first)

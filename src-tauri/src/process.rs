@@ -169,13 +169,8 @@ impl<R: Runtime> Manager<R> {
 
         let app = self.app.clone();
         let id = spec.id.clone();
-        // What its spans call it. The last value given is the one the process got.
-        let span_name = spec.env.iter().rev().find(|(k, _)| k.trim() == "OTEL_SERVICE_NAME").map(|(_, name)| name.clone());
         thread::spawn(move || {
             let status = child.wait();
-            if let (Some(name), Some(otel)) = (span_name, app.try_state::<Arc<OtelState>>()) {
-                otel.service_stopped(&name);
-            }
             let manager = app.state::<Arc<Manager<R>>>();
             manager.procs.lock().unwrap().remove(&id);
             let code = status.as_ref().ok().and_then(|s| s.code());
@@ -334,6 +329,42 @@ fn kill_group(pid: u32) {
     let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
 }
 
+/// Whether a process is there and hasn't ended. One that its parent hasn't asked about since it ended is still listed.
+#[cfg(target_os = "linux")]
+pub fn is_running(pid: u32) -> bool {
+    // "12 (a name) S 1 …": the letter is its state.
+    std::fs::read(format!("/proc/{pid}/stat")).is_ok_and(|s| !String::from_utf8_lossy(&s).rsplit(") ").next().unwrap_or("").starts_with(['Z', 'X']))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+pub fn is_running(pid: u32) -> bool {
+    // Unlike kill(), this doesn't find those that have ended.
+    unsafe { libc::getpgid(pid as i32) != -1 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) }
+}
+
+#[cfg(windows)]
+pub fn is_running(pid: u32) -> bool {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, ms: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_TIMEOUT: u32 = 258;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return std::io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED);
+        }
+        let running = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+        CloseHandle(handle);
+        running
+    }
+}
+
 /// Reads a pipe line by line (lossy UTF-8, CR-only progress lines split too).
 fn pipe_lines<R: Read + Send + 'static>(reader: R, id: String, stream: &'static str, tx: Sender<LogLine>) {
     thread::spawn(move || {
@@ -481,38 +512,6 @@ mod tests {
         assert!(!group_alive(pid), "background child survived stop");
     }
 
-    #[test]
-    fn a_service_that_ends_leaves_no_step_running() {
-        let app = tauri::test::mock_app();
-        let manager = Arc::new(Manager::new(app.handle().clone()));
-        let otel = Arc::new(OtelState::default());
-        app.manage(manager.clone());
-        app.manage(otel.clone());
-        const TRACE: &str = "5b8efff798038103d269b633813fc60c";
-        let status = |name: &str| otel.spans_for(&[TRACE.into()]).into_iter().find(|s| s.service == name).unwrap().status;
-
-        // One is stopped, one crashes, and one has no name for its spans. The last value is the one a process gets.
-        let named = |name: &str| vec![("OTEL_SERVICE_NAME".to_string(), "old".to_string()), (" OTEL_SERVICE_NAME".to_string(), name.to_string())];
-        for (i, (name, command, env)) in
-            [("api", "sleep 30", named("api")), ("job", "sleep 0.3; exit 3", named("job")), ("other", "true", vec![])].into_iter().enumerate()
-        {
-            let start = format!(r#"{{"traceId":"{TRACE}","spanId":"{:016x}","name":"work","service":"{name}","startMs":{}}}"#, i + 1, now_ms());
-            otel.insert_new(decode_starts(start.as_bytes(), false).unwrap());
-            manager.start(StartSpec { id: name.into(), command: command.into(), cwd: "/".into(), env, ..Default::default() }).unwrap();
-        }
-        assert_eq!((status("api"), status("job")), ("unset", "unset"));
-        let wait_for = |name: &str| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < deadline && status(name) != "error" {
-                thread::sleep(Duration::from_millis(20));
-            }
-            status(name)
-        };
-        assert_eq!((wait_for("job"), status("api")), ("error", "unset"));
-        manager.stop("api").unwrap();
-        assert_eq!((wait_for("api"), status("other")), ("error", "unset"));
-    }
-
     /// A manager that writes its helpers to a folder with spaces in its name, as macOS has. With a receiver
     /// on a free port, and the text and stream of each line that its services print.
     #[allow(clippy::type_complexity)]
@@ -541,6 +540,36 @@ mod tests {
             assert!(Instant::now() < deadline, "no {what}");
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_program_that_ends_leaves_no_step_running() {
+        let (_dir, manager, otel, _port, lines) = with_receiver();
+        const TRACE: &str = "5b8efff798038103d269b633813fc60c";
+        // Two services, and one with a watcher in front of it. Their spans all go by the same name.
+        let programs =
+            [("web", "echo web $$; exec sleep 30"), ("worker", "echo worker $$; exec sleep 30"), ("watched", "sleep 30 & echo watched $!; exec sleep 30")];
+        let pids = programs.map(|(id, command)| {
+            manager.start(StartSpec { id: id.into(), command: command.into(), cwd: "/".into(), ..Default::default() }).unwrap();
+            let pid = || lines.lock().unwrap().iter().find_map(|(text, _)| text.strip_prefix(&format!("{id} "))?.parse::<u32>().ok());
+            wait_until("pid", || pid().is_some());
+            let pid = pid().unwrap();
+            let start = format!(r#"{{"traceId":"{TRACE}","spanId":"{pid:016x}","name":"job","service":"shop","startMs":{},"pid":{pid}}}"#, now_ms());
+            otel.insert_new(decode_starts(start.as_bytes(), false).unwrap());
+            pid
+        });
+        let statuses = || pids.map(|pid| otel.spans_for(&[TRACE.into()]).into_iter().find(|s| s.span_id == format!("{pid:016x}")).unwrap().status);
+        assert_eq!(statuses(), ["unset"; 3]);
+
+        // The program crashes. The watcher goes on, and doesn't even ask how it ended.
+        unsafe { libc::kill(pids[2] as i32, libc::SIGKILL) };
+        wait_until("end of the crashed one", || statuses() == ["unset", "unset", "error"]);
+        assert_eq!(manager.running().len(), 3);
+        manager.stop("worker").unwrap();
+        wait_until("end of the stopped one", || statuses() == ["unset", "error", "error"]);
+        manager.stop("web").unwrap();
+        manager.stop("watched").unwrap();
+        wait_until("stop", || manager.running().is_empty());
     }
 
     #[test]

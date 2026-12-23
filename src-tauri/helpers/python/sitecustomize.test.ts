@@ -121,14 +121,14 @@ afterEach(() => {
 const port = () => (auxin.address() as AddressInfo).port;
 
 function run(program: string, { ports = String(port()), path = [helper, sdk], options = [] as string[] } = {}) {
-  return new Promise<{ code: number | null; out: string; err: string; ms: number }>((done) => {
+  return new Promise<{ code: number | null; out: string; err: string; ms: number; pid?: number }>((done) => {
     const began = performance.now();
     const env = { ...process.env, PYTHONPATH: path.join(delimiter), AUXIN_LIVE_PORTS: ports };
     const child = spawn(PYTHON, [...options, "-c", program], { env });
     let [out, err] = ["", ""];
     child.stdout.on("data", (text) => (out += text));
     child.stderr.on("data", (text) => (err += text));
-    child.on("close", (code) => done({ code, out, err, ms: performance.now() - began }));
+    child.on("close", (code) => done({ code, out, err, ms: performance.now() - began, pid: child.pid }));
   });
 }
 
@@ -161,6 +161,7 @@ time.sleep(0.1)`);
           ["tags", ["a", 1, { b: null }]],
         ],
         links: [{ traceId: TRACE, spanId: "00000000000000b8" }],
+        pid: result.pid,
       },
     ]);
   });
@@ -239,11 +240,15 @@ tracer.start_span("parent"); time.sleep(0.2)
 if os.fork() == 0:
     tracer.start_span("child"); time.sleep(0.2)
     os._exit(0)
-os.wait()`,
+print(os.wait()[0])`,
       { options: ["-W", "ignore::DeprecationWarning"] },
     );
     expect(result).toMatchObject({ code: 0, err: "" });
-    expect(names()).toEqual(["parent", "child"]);
+    // Each with its own process: a worker can crash while the others go on.
+    expect(starts.map((s) => [s.name, s.pid])).toEqual([
+      ["parent", result.pid],
+      ["child", Number(result.out)],
+    ]);
   });
 
   it("shortens very long texts, and always sends valid JSON", async () => {

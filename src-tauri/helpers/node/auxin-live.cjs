@@ -131,6 +131,8 @@ function describe(span) {
     attributes: Object.keys(span.attributes).map((key) => [key, span.attributes[key]]),
     // A link can be to nothing: an id of zeros, which the receiver refuses.
     links: span.links.map((l) => ({ traceId: l.context.traceId, spanId: l.context.spanId })).filter((l) => /[^0]/.test(l.traceId)),
+    // Without an end once this program is gone, Auxin ends the span itself.
+    pid: process.pid,
   };
   const json = JSON.stringify(start, (_, value) => (typeof value === "string" ? value.slice(0, MAX_TEXT) : value));
   // Half an emoji, which cutting a text can leave, isn't valid JSON for the receiver.

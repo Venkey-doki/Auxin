@@ -97,7 +97,7 @@ def report(spans):
             start = describe(span)
         except Exception:
             continue
-        size += len(start)
+        size += len(start) + 1  # The comma.
         if size < MAX_BODY:
             starts.append(start)
     if starts:
@@ -138,6 +138,8 @@ def describe(span):
     start["attributes"] = [[key, short(value)] for key, value in span.attributes.items()]
     # A link can be to nothing: an id of zeros, which the receiver refuses.
     start["links"] = [ids(link.context) for link in span.links if link.context.is_valid]
+    # Without an end once this program is gone, Auxin ends the span itself.
+    start["pid"] = os.getpid()
     # Half a character, which a file name can have, isn't valid JSON for the receiver. Nor is NaN.
     return json.dumps(start, ensure_ascii=False, allow_nan=False, default=str).encode("utf-8", "replace")
 
