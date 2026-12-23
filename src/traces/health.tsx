@@ -6,7 +6,7 @@ import { cx } from "../components/ui";
 import { api } from "../lib/api";
 import type { Service } from "../lib/types";
 import { formatUptime, SERVICE_COLORS } from "../lib/util";
-import { navigate, selectServices, serviceForSpan, useStore } from "../state/store";
+import { navigate, selectServices, serviceForSpan, tracesReachAuxin, useStore } from "../state/store";
 import { usePolled } from "./poll";
 
 export type Health = "receiving" | "set-up" | "elsewhere" | "off" | "none";
@@ -27,7 +27,7 @@ const HEALTH: Record<Health, { icon: LucideIcon; tone: string; label: string; hi
 /** Spans that came in say more than what its files and settings do. */
 export function traceHealth(s: Service, seen: number | undefined): Health {
   if (seen) return "receiving";
-  if (s.sendTraces || s.langfuse === "receive" || s.langfuse === "proxy") return "set-up";
+  if (tracesReachAuxin(s)) return "set-up";
   if (s.otelEndpoint || s.langfuse === "own") return "elsewhere";
   return s.otel ? "off" : "none";
 }

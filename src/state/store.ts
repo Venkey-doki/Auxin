@@ -678,12 +678,17 @@ function pointLangfuse(env: [string, string][], name: string, url: string, delay
   return [...env, ...add.filter(([k]) => !env.some(([x]) => x === k))];
 }
 
+/** Whether a service is started with its traces, or those of its Langfuse SDK, sent to Auxin. */
+export function tracesReachAuxin(s: Service): boolean {
+  return s.sendTraces || s.langfuse === "receive" || s.langfuse === "proxy";
+}
+
 /** Kinds of service that can run Node or Python, which have a start helper. */
 const HELPED_KINDS = ["node", "python", "procfile", "make", "custom"];
 
 /** Whether a service's steps can show while they run. Auxin has to get their ends too, or they would never seem to end. */
 export function canShowLive(s: Service): boolean {
-  return HELPED_KINDS.includes(s.kind) && (s.sendTraces || s.langfuse === "receive" || s.langfuse === "proxy");
+  return HELPED_KINDS.includes(s.kind) && tracesReachAuxin(s);
 }
 
 /** The workspace service a span's `service.name` belongs to. */
