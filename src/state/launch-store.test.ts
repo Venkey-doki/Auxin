@@ -2084,6 +2084,35 @@ describe("when a service doesn't become ready", () => {
     }
   });
 
+  it("nor does where the old command still is, when that runs on after a change", async () => {
+    const lastPort = () => useStore.getState().config.workspaces[0].overrides.web.lastPort;
+    await setup([service("web"), service("api")], { stages: [["web"], ["api"]] });
+    for (const outside of [false, true]) {
+      setOverride("web", { command: "npm run dev" });
+      if (outside) startedOutside("web", (rust.pids.web = ++lastPid), "npm run dev");
+      const first = start();
+      await pass(100);
+      opens("web", 3000);
+      await pass(5_000);
+      expect([first.result, lastPort()]).toEqual([{ status: "ready" }, 3000]);
+
+      setOverride("web", { command: "npm run worker" });
+      const again = start();
+      await pass(5_000);
+      expect([again.result, lastPort()]).toEqual([{ status: "ready" }, undefined]);
+      expect(useStore.getState().runtime.web.port).toBe(3000);
+      ["web", "api"].forEach((id) => emit(id, "stopped"));
+
+      rust.started = [];
+      const worker = start();
+      await pass(2_600);
+      expect(rust.started).toEqual(["web", "api"]);
+      await pass(2_600);
+      expect(worker.result).toEqual({ status: "ready" });
+      ["web", "api"].forEach((id) => emit(id, "stopped"));
+    }
+  });
+
   it("explains a service that can't be started at all", async () => {
     await setup([service("db", { defaultCommand: null }), service("api")], { stages: [["db"], ["api"]] });
     const noCommand = start();

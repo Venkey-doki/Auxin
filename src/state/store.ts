@@ -416,6 +416,8 @@ async function checkShownPort(id: string, ready = false) {
   else if (run && own.includes(port)) run.found = true;
   // Where its terminal may have told it to be says nothing about its next start here.
   if (elsewhere && (outside || !ready)) return;
+  // Nor does where the old command is, if that still runs after a change.
+  if (run && run.command !== serviceById(id)?.command) return;
   // One that's open without being its own is someone else's. A closed one may still be on its way.
   const foreign = open.includes(port) && !own.includes(port);
   const { lastPort } = activeWorkspace()?.overrides[id] ?? {};
@@ -469,6 +471,8 @@ export function removeManualService(id: string) {
 }
 
 interface Run {
+  /** The command set for the service when it began. */
+  command?: string;
   /** Where it begins in the service's log. */
   seq: number;
   ts: number;
@@ -494,7 +498,8 @@ const latestRun = new Map<string, Run>();
 /** What was logged up to now belongs to an earlier run. */
 function beginRun(id: string): Run {
   const lines = getLogs(id);
-  const run: Run = { seq: lines[lines.length - 1]?.seq ?? 0, ts: Date.now(), named: new Set(), refused: new Map(), taken: new Set() };
+  const seq = lines[lines.length - 1]?.seq ?? 0;
+  const run: Run = { command: serviceById(id)?.command, seq, ts: Date.now(), named: new Set(), refused: new Map(), taken: new Set() };
   latestRun.set(id, run);
   return run;
 }
