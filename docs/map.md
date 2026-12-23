@@ -18,7 +18,7 @@ If `topology.json` can't be read (often a git merge conflict), the Map screen sa
 
 ## What discovery reads
 
-- **docker-compose** files at the root and in each service folder: services (matched to folders by `build` context or name), images (postgres → database, redis → cache, rabbitmq/kafka → queue, …), published ports, `depends_on` and `links` (**declared**), and URLs in `environment` (**inferred**).
+- **docker-compose** files at the root and in each service folder: services (matched to folders by `build` context or name), `container_name`, images (postgres → database, redis → cache, rabbitmq/kafka → queue, …), published ports, `depends_on` and `links` (**declared**), and URLs in `environment` (**inferred**).
 - **.env** files in each service: database, cache and queue URLs (`postgres://`, `redis://`, `amqp://`, `KAFKA_BROKERS`, …) and outside APIs (`https://api.stripe.com`).
 - **Kubernetes** manifests (best-effort, matched by name; Helm templates are skipped).
 - **Config files** in each service (`config/`, `*.config.*`, `settings.py`, `appsettings.json`, …).
@@ -32,7 +32,7 @@ When a service sends OpenTelemetry spans, the databases, caches and queues in th
 
 The same server goes by several names, so Auxin first looks for a node that is on the map already, in this order:
 
-1. the same address. All names of this machine count as one (`localhost`, `127.0.0.1`, `host.docker.internal`, a socket), and a missing port is the technology's usual one. A container is known by every port it publishes, and by its compose or Kubernetes name;
+1. the same address. All names of this machine count as one (`localhost`, `127.0.0.1`, `host.docker.internal`, a socket), and a missing port is the technology's usual one. A container is known by every port it publishes, and by its compose, container or Kubernetes name;
 2. the only node with that technology that it can be. Two different addresses are two servers, also when the port is the same (`localhost:5432` and `10.0.0.5:5432`), with these exceptions: a container can go by a name that no file mentions; a container whose port on this machine isn't known can be the server at `localhost`; a node you added without an address can be a server anywhere; and a MongoDB Atlas cluster is known by the domain of its servers. When two servers can be the same node, neither is taken for it;
 3. otherwise a new node.
 

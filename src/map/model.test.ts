@@ -175,6 +175,18 @@ describe("what runs showed", () => {
     expect(composeRedis.nodes[0].evidence).toHaveLength(1);
   });
 
+  it("is the container that compose calls by that name, also when there are more of its kind", () => {
+    const [cache] = composeRedis.nodes;
+    const found: Discovery = {
+      nodes: [
+        { ...cache, containerName: "my-redis" },
+        { ...cache, key: "sessions", endpoint: "localhost:6380" },
+      ],
+      edges: [],
+    };
+    expect(conf(withDiscovery(found, [used("api", { ...redis, key: "redis@my-redis:6379" })]))).toEqual({ "api→cache": "observed" });
+  });
+
   it("follows its container to another name, also when there are more of its kind", () => {
     const local = (key: string, port: number) => ({ ...composeRedis.nodes[0], key, label: key, endpoint: `localhost:${port}` });
     const target = { kind: "cache" as const, tech: "redis", label: "redis", host: "localhost", port: 6379 };

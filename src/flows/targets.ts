@@ -97,8 +97,9 @@ function findKnown(key: string, at: Address | undefined, nodes: MapNode[]): MapN
   const servers = serversIn(nodes);
   return (
     servers.find((n) => isAt(n, at)) ??
-    // Containers reach each other by their compose or Kubernetes name.
-    servers.find((n) => isSameHost(n.key.toLowerCase(), at.host))
+    // Containers reach each other by their compose or Kubernetes name, or by their container's own.
+    servers.find((n) => isSameHost(n.key.toLowerCase(), at.host)) ??
+    servers.find((n) => n.containerName === at.host)
   );
 }
 

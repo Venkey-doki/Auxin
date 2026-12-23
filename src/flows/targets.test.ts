@@ -121,6 +121,12 @@ describe("resolveTarget", () => {
     expect(resolveTarget(queue("rabbitmq", "emails", "localhost", 5673), [broker])).toBe("rabbitmq@localhost:5673");
   });
 
+  it("knows a container by the name compose gives it, unless that is another one's service name", () => {
+    const named = { ...compose, containerName: "my-redis" };
+    expect(resolveTarget(redis("My-Redis", 6379), [second, named])).toBe("cache");
+    expect(resolveTarget(redis("sessions", 6379), [{ ...compose, containerName: "sessions" }, second])).toBe("sessions");
+  });
+
   it("knows a Kubernetes service by its short and its full name", () => {
     const full = "cache.default.svc.cluster.local";
     expect(resolveTarget(redis(full), [found("cache", "cache", "redis"), found("sessions", "cache", "redis")])).toBe("cache");

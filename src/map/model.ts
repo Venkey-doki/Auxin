@@ -31,7 +31,16 @@ export interface Evidence {
 
 /** What the backend found (`discover_topology`). Service nodes come from the service list instead. */
 export interface Discovery {
-  nodes: { key: string; kind: NodeKind; label: string; tech?: string | null; endpoint?: string | null; ports?: number[]; evidence: Evidence[] }[];
+  nodes: {
+    key: string;
+    kind: NodeKind;
+    label: string;
+    tech?: string | null;
+    endpoint?: string | null;
+    ports?: number[];
+    containerName?: string;
+    evidence: Evidence[];
+  }[];
   edges: { from: string; to: string; kind: EdgeKind; evidence: Evidence[] }[];
 }
 
@@ -64,6 +73,8 @@ export interface MapNode {
   endpoint?: string;
   /** Every port its container publishes on this machine. */
   ports?: number[];
+  /** What compose calls its container, when that isn't the key. */
+  containerName?: string;
   /** For service nodes: the workspace service it is. */
   service?: Service;
   manual: boolean;
@@ -174,6 +185,7 @@ export function mergeTopology(input: {
         tech: n.tech ?? undefined,
         endpoint: n.endpoint ?? undefined,
         ports: n.ports,
+        containerName: n.containerName,
         manual: false,
         evidence: [...n.evidence],
       });

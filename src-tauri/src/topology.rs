@@ -42,6 +42,9 @@ pub struct Node {
     /// Every port compose publishes on this machine. The endpoint has the first, which may be the admin page's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<u16>,
+    /// Its `container_name`, by which other containers can reach it too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container_name: Option<String>,
     pub evidence: Vec<Evidence>,
 }
 
@@ -162,6 +165,7 @@ impl Graph<'_> {
             tech: None,
             endpoint: None,
             ports: Vec::new(),
+            container_name: None,
             evidence: Vec::new(),
         });
         if n.kind == "service" {
@@ -210,6 +214,7 @@ impl Graph<'_> {
         files.dedup();
         // (rel, dir, text, services, compose name → key). Identities first so edges can cross files.
         let mut parsed = Vec::new();
+        let mut container_names = Vec::new();
         for path in files {
             let Some(text) = read_text(&path) else { continue };
             let Ok(mut doc) = serde_yaml_ng::from_str::<Value>(&text) else { continue };
@@ -223,6 +228,8 @@ impl Graph<'_> {
                 let key = self.compose_identity(&dir, name, def);
                 self.names.entry(name.to_lowercase()).or_insert_with(|| key.clone());
                 local.insert(name.to_lowercase(), key.clone());
+                let container_name = def.get("container_name").and_then(Value::as_str).map(str::to_lowercase);
+                container_names.extend(container_name.clone().map(|n| (n, key.clone())));
                 if self.is_service(&key) {
                     continue;
                 }
@@ -237,9 +244,14 @@ impl Graph<'_> {
                 self.node(&key, kind, name, tech, ports.first().map(|p| format!("localhost:{p}")), ev("compose", true, &rel, &text, line));
                 if let Some(n) = self.nodes.get_mut(&key) {
                     n.ports.extend(ports);
+                    n.container_name = n.container_name.take().or(container_name);
                 }
             }
             parsed.push((rel, text, svcs, local));
+        }
+        // After every service's own name, which wins.
+        for (name, key) in container_names {
+            self.names.entry(name).or_insert(key);
         }
         for (rel, text, svcs, local) in &parsed {
             let resolve = |n: &str| local.get(&n.to_lowercase()).or_else(|| self.names.get(&n.to_lowercase())).cloned();
@@ -806,6 +818,25 @@ mod tests {
         assert_eq!(nodes, [("db", None, &[][..]), ("rabbitmq", Some("localhost:15672"), &[15672, 5672][..])]);
         assert_eq!((d.edges[0].from.as_str(), d.edges[0].to.as_str()), ("api", "rabbitmq"));
         assert!(serde_json::to_string(&d).unwrap().contains("\"ports\":[15672,5672]"));
+    }
+
+    #[test]
+    fn compose_container_names_are_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(
+            root,
+            "compose.yml",
+            "services:\n  cache:\n    image: redis:7\n    container_name: My-Redis\n  sessions:\n    image: redis:7\n    container_name: db\n  db:\n    image: postgres:16\n",
+        );
+        write(root, "api/.env", "REDIS_URL=redis://my-redis:6379\nDATABASE_URL=postgres://db:5432/app\n");
+        let d = discover(root, &[svc(root, "api", None)], false);
+        let nodes: Vec<_> = d.nodes.iter().map(|n| (n.key.as_str(), n.container_name.as_deref())).collect();
+        assert_eq!(nodes, [("cache", Some("my-redis")), ("db", None), ("sessions", Some("db"))]);
+        assert!(has(edge(&d, "api", "cache"), "env", "inferred"));
+        // A service's own name wins over another's container name.
+        assert!(has(edge(&d, "api", "db"), "env", "inferred"));
+        assert!(serde_json::to_string(&d).unwrap().contains("\"containerName\":\"my-redis\""));
     }
 
     #[test]
