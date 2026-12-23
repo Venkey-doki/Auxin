@@ -26,7 +26,12 @@
       "type": "object",
       "properties": {
         "injectHeaders": { "type": "boolean", "default": true, "description": "Add X-Request-ID and traceparent to every request." },
-        "graceMs": { "type": "number", "minimum": 0, "default": 1500, "description": "How long to wait after a step for its log lines. Spans can come later." }
+        "graceMs": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1500,
+          "description": "How long to wait after a step for its log lines. Spans are collected until none come for 6 s, and read once more when a longer wait ends."
+        }
       }
     },
     "steps": {

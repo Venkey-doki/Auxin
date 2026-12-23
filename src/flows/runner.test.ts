@@ -777,6 +777,45 @@ describe("following a request's trace", () => {
     expect(http.writes.filter(([path]) => path.startsWith("runs/"))).toHaveLength(2);
   });
 
+  it("a grace period longer than the quiet time still brings in the spans that came during it", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 10_000 });
+    const p = runFlow(doc.path);
+    await pass(100);
+    add(span(out("a").traceId!, "server"));
+    await pass(7900);
+    expect(out("a")).toMatchObject({ tracing: true, journeyState: "done" });
+    // Work in the background that said nothing for 8 s.
+    add(span(out("a").traceId!, "background", { parentSpanId: "server", service: "model", startMs: 5, durationMs: 7900 }));
+    await pass(2500);
+    await p;
+    expect(spanIds("a")).toEqual(["server", "background"]);
+    // Nothing listens any more, so it doesn't say it does.
+    expect(out("a")).toMatchObject({ tracing: false, journeyState: "done" });
+    const hops = [
+      { alias: "gw", ms: 10, ok: true },
+      { alias: "model", ms: 7900, ok: true },
+    ];
+    expect(out("a").trace!.hops).toMatchObject(hops);
+    expect(records()[0].steps[0].hops).toEqual(hops);
+    expect(useMap.getState().observed).toEqual([expect.objectContaining({ from: "gw", to: "model", source: "otel" })]);
+  });
+
+  it("the read at the end of a long grace period keeps spans the receiver has dropped since", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 10_000 });
+    await sendStep(doc.path, first(doc));
+    const trace = out("a").traceId!;
+    add(span(trace, "server"), span(trace, "score", { service: "model", startMs: 2 }));
+    await pass(7000);
+    const { spans, journeyState } = out("a");
+    expect(journeyState).toBe("done");
+    received[trace] = received[trace].slice(1);
+    asked.mockClear();
+    await pass(4000);
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(out("a").trace!.hops.map((h) => h.alias)).toEqual(["gw", "model"]);
+    expect(out("a").spans).toBe(spans);
+  });
+
   it("late spans don't bring back a run file that was pruned", async () => {
     const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 100 });
     const p = runFlow(doc.path);

@@ -16,7 +16,7 @@ import { allSteps, DEFAULT_NETWORK, mapSteps, parseFlow, serializeFlow, slugify,
 import { activeEnvName, rk, serviceIdFor, servicePorts, sliceOf, updateSlice, useFlows, varSources, writeTo } from "./store";
 import type { VarSources } from "./vars";
 import { computeTrace, correlationValues, isCorrelationValue, type Hop, type TraceResult, type TraceService } from "./trace";
-import { hasUnreadMessages, ownSpans, watchTrace, type JourneyState } from "./watch";
+import { hasUnreadMessages, mergeSpans, ownSpans, watchTrace, type JourneyState } from "./watch";
 
 export type StepState = "queued" | "sending" | "polling" | "passed" | "failed" | "error" | "skipped" | "cancelled";
 
@@ -229,8 +229,11 @@ interface Follow {
   matched: Promise<void>;
   /** The request is over, with a response or without one. */
   responded: boolean;
-  /** Not followed to the end: the step was sent again, newer requests needed the room, or its workspace wasn't open. */
-  dropped: boolean;
+  /**
+   * "live" while its spans are read, then how that ended; none when there was nothing to read. "stopped" means not
+   * followed to the end: the step was sent again, newer requests needed the room, or its workspace wasn't open.
+   */
+  state?: JourneyState;
   /** No more spans will be added. */
   ended: Promise<void>;
 }
@@ -241,20 +244,20 @@ const MAX_WATCHES = 20;
 
 function dropWatch(id: string) {
   const f = watching.get(id);
-  if (f) f.dropped = true;
+  if (f) f.state = "stopped";
   watching.delete(id);
 }
 
 /** Reads a request's spans from the moment it's sent, so a slow one shows progress, until its work goes quiet (§5.0). */
 function followTrace(root: string, doc: FlowDoc, key: string, o: StepOutcome): Follow {
-  const f: Follow = { spans: [], matched: Promise.resolve(), responded: false, dropped: false, ended: Promise.resolve() };
+  const f: Follow = { spans: [], matched: Promise.resolve(), responded: false, ended: Promise.resolve() };
   const id = `${root}\u0000${key}`;
   dropWatch(id);
   const { traceId } = o;
   if (!traceId || !useStore.getState().otel?.port) return f;
   if (get().root !== root) {
     // Not followed, but its spans are read with its log lines if the workspace is open again by then.
-    f.dropped = true;
+    f.state = "stopped";
     return f;
   }
   if (watching.size >= MAX_WATCHES) dropWatch(watching.keys().next().value!);
@@ -262,6 +265,7 @@ function followTrace(root: string, doc: FlowDoc, key: string, o: StepOutcome): F
   // Without OpenTelemetry there's nothing to listen for, so nothing is said until a span comes after all.
   const expected = sendsSpans(doc);
   const setState = (journeyState: JourneyState) => {
+    f.state = journeyState;
     if (expected || f.spans.length) patchOutcome(root, key, o.reqId, { journeyState });
   };
   setState("live");
@@ -271,7 +275,10 @@ function followTrace(root: string, doc: FlowDoc, key: string, o: StepOutcome): F
     pending: (spans) => hasUnreadMessages(ownSpans(spans, traceId)),
     responded: () => f.responded,
     // Spans are matched to the services of the open workspace, so leaving it ends this for good.
-    cancelled: () => (f.dropped ||= get().root !== root),
+    cancelled: () => {
+      if (get().root !== root) f.state = "stopped";
+      return f.state === "stopped";
+    },
     sleep,
     now: Date.now,
   })
@@ -291,7 +298,7 @@ function sendsSpans(doc: FlowDoc): boolean {
 function addSpans(f: Follow, root: string, doc: FlowDoc, key: string, o: StepOutcome, spans: Span[]) {
   f.spans = spans;
   if (f.trace) f.trace = withSpanHops(f.trace, doc, spans);
-  patchOutcome(root, key, o.reqId, { spans, journeyState: f.dropped ? "stopped" : "live", ...(f.trace ? { trace: f.trace } : {}) });
+  patchOutcome(root, key, o.reqId, { spans, journeyState: f.state, ...(f.trace ? { trace: f.trace } : {}) });
   observeSpans(root, spans, o.requestId);
 }
 
@@ -354,10 +361,11 @@ async function matchLogs(f: Follow, root: string, doc: FlowDoc, step: FlowStep, 
   f.trace = withSpanHops(trace, doc, f.spans);
   patchOutcome(root, key, o.reqId, { tracing: false, trace: f.trace });
   observe(root, doc, trace.traffic, "traffic", (from, to) => `Request ${o.requestId} was logged by ${from}, then by ${to}`);
-  // A trace that wasn't followed to the end may have more spans by now, so read once more.
-  if (f.dropped && o.traceId) {
-    const spans = await api.otelSpans([o.traceId]).catch(() => []);
-    if (spans.length && get().root === root) addSpans(f, root, doc, key, o, spans);
+  // Once its spans are no longer read (stopped, or quiet before a long grace period ended), more may have come since, so read once more.
+  if (f.state && f.state !== "live" && o.traceId) {
+    const read = await api.otelSpans([o.traceId]).catch(() => []);
+    const spans = mergeSpans(f.spans, read);
+    if (spans !== f.spans && get().root === root) addSpans(f, root, doc, key, o, spans);
   }
 }
 

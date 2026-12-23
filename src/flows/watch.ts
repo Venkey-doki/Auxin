@@ -27,7 +27,6 @@ export const WATCH = { everyMs: 250, quietMs: 6000, maxMs: 120_000 };
  * when work was still going at the time limit, and `stopped` when cancelled.
  */
 export async function watchTrace(o: WatchOptions): Promise<Exclude<JourneyState, "live">> {
-  const known = new Map<string, Span>();
   let spans: Span[] = [];
   let changedAt = o.now();
   let respondedAt: number | undefined;
@@ -37,8 +36,9 @@ export async function watchTrace(o: WatchOptions): Promise<Exclude<JourneyState,
     // Cancelled while reading: these spans are no longer wanted.
     if (o.cancelled()) return "stopped";
     const now = o.now();
-    if (read && merge(known, read)) {
-      spans = [...known.values()].sort((a, b) => a.startMs - b.startMs);
+    const merged = mergeSpans(spans, read ?? []);
+    if (merged !== spans) {
+      spans = merged;
       changedAt = now;
       o.onSpans(spans);
     }
@@ -65,10 +65,11 @@ const version = (s: Span) =>
     .join("|");
 
 /**
- * Adds what a read brought and tells whether any span is new or replaced. The order
- * of a read means nothing, and spans the receiver has dropped since are kept.
+ * `spans` with what a read brought, by start time; the same list when no span is new or
+ * replaced. The order of a read means nothing, and spans the receiver has dropped since are kept.
  */
-function merge(known: Map<string, Span>, read: Span[]): boolean {
+export function mergeSpans(spans: Span[], read: Span[]): Span[] {
+  const known = new Map(spans.map((s) => [spanKey(s.traceId, s.spanId), s]));
   let changed = false;
   // By id first: when one read holds two versions of a span, the last one counts.
   for (const [id, s] of new Map(read.map((s) => [spanKey(s.traceId, s.spanId), s]))) {
@@ -77,7 +78,7 @@ function merge(known: Map<string, Span>, read: Span[]): boolean {
     known.set(id, s);
     changed = true;
   }
-  return changed;
+  return changed ? [...known.values()].sort((a, b) => a.startMs - b.startMs) : spans;
 }
 
 /**
