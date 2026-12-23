@@ -433,6 +433,15 @@ fn env_var(dir: &Path, key: &str) -> Option<String> {
     ENV_FILES.iter().find_map(|f| file_var(&dir.join(f), key))
 }
 
+/// The env file that may set `key` for a service started with `command` in `dir`: one that the command names, one
+/// of its own, or the nearest `.env` above it.
+pub fn env_file_with(dir: &Path, command: &str, key: &str) -> Option<PathBuf> {
+    let words = command.split([' ', '=', '"', '\'']).map(|word| dir.join(word));
+    let named = words.filter(|f| f.file_name().is_some_and(|name| name.to_string_lossy().contains("env")));
+    let above = dir.ancestors().skip(1).map(|d| d.join(".env")).find(|f| f.is_file());
+    named.chain(ENV_FILES.map(|f| dir.join(f))).chain(above).find(|f| file_var(f, key).is_some())
+}
+
 fn file_var(file: &Path, key: &str) -> Option<String> {
     let text = read(file)?;
     // Loaders keep the last of two.
@@ -621,6 +630,30 @@ mod tests {
         );
         let sent = serde_json::to_string(&found).unwrap();
         assert!(!sent.contains("pk-1") && !sent.contains("sk-1"), "{sent}");
+    }
+
+    #[test]
+    fn finds_the_env_file_that_sets_a_variable() {
+        let dir = workspace(&[
+            (".env", "PYTHONPATH=libs\nTOP=1\n"),
+            ("api/.env", "PYTHONPATH=src\nEMPTY=\n"),
+            ("api/.env.local", "PORT=4000\n"),
+            ("api/config/dev.env", "PYTHONPATH=dev\nNODE_OPTIONS=--no-warnings\n"),
+            ("api/start.sh", "NODE_OPTIONS=--no-warnings\n"),
+        ]);
+        let api = dir.path().join("api");
+        let found = |command: &str, key: &str| {
+            let file = env_file_with(&api, command, key)?;
+            Some(file.strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned())
+        };
+        assert_eq!(found("python app.py", "PYTHONPATH").as_deref(), Some("api/.env"));
+        assert_eq!(found("python app.py", "TOP").as_deref(), Some(".env"));
+        assert_eq!(found("python app.py", "EMPTY"), None);
+        // A file that the start command names, in any of the ways to write that.
+        for command in ["node --env-file=config/dev.env app.js", "uv run --env-file config/dev.env python app.py", "dotenv -e 'config/dev.env' -- node ."] {
+            assert_eq!(found(command, "NODE_OPTIONS").as_deref(), Some("api/config/dev.env"), "{command}");
+        }
+        assert_eq!(found("sh ./start.sh", "NODE_OPTIONS"), None, "what a script sets isn't in its env file");
     }
 
     /// The .env blocks from Langfuse's own docs, and other ways of writing one that dotenv, Node and

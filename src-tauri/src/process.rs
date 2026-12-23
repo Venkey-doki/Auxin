@@ -4,6 +4,7 @@
 
 use crate::langfuse_proxy::Proxies;
 use crate::otel::OtelState;
+use crate::scan::env_file_with;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -100,12 +101,29 @@ impl<R: Runtime> Manager<R> {
         // Spans that go to Langfuse through Auxin arrive as well.
         let proxies = self.app.try_state::<Proxies>().map(|p| p.ports()).unwrap_or_default();
         let ports: Vec<String> = [port].into_iter().chain(proxies).map(|p| p.to_string()).collect();
-        let own = |name: &str| spec.env.iter().rev().chain(shell_env()).find(|(k, _)| k.trim() == name).map_or("", |(_, v)| v);
-        Ok(vec![
-            ("NODE_OPTIONS", node_options(own("NODE_OPTIONS"), &node)),
-            ("PYTHONPATH", python_path(own("PYTHONPATH"), &python)),
-            ("AUXIN_LIVE_PORTS", ports.join(",")),
-        ])
+        let own = |name: &str| spec.env.iter().rev().chain(shell_env()).find(|(k, _)| k.trim() == name).map(|(_, v)| v.as_str());
+        let mut env = vec![("AUXIN_LIVE_PORTS", ports.join(","))];
+        for (name, language, value) in [
+            ("NODE_OPTIONS", "Node", node_options(own("NODE_OPTIONS").unwrap_or_default(), &node)),
+            ("PYTHONPATH", "Python", python_path(own("PYTHONPATH").unwrap_or_default(), &python)),
+        ] {
+            // Loaders of .env files leave a variable alone that is set already, so setting it here would take the
+            // file's value away. Setting it to that value and more would be wrong where nothing loads the file.
+            let file = if own(name).is_none() { env_file_with(Path::new(&spec.cwd), &spec.command, name) } else { None };
+            match file {
+                Some(file) => {
+                    let sets = format!("{} sets {name}, so its {language} steps won't show while they run.", file.display());
+                    self.note(&spec.id, format!("{sets} To see them, set {name} under Environment variables in Auxin too."));
+                }
+                None => env.push((name, value)),
+            }
+        }
+        Ok(env)
+    }
+
+    /// Adds a line of Auxin's own to a service's log.
+    fn note(&self, id: &str, text: String) {
+        let _ = self.log_tx.send(LogLine { id: id.into(), stream: "system", text, ts: now_ms() });
     }
 
     pub fn start(&self, spec: StartSpec) -> Result<u32, String> {
@@ -139,10 +157,7 @@ impl<R: Runtime> Manager<R> {
         }
         match self.live_env(&spec) {
             Ok(env) => _ = cmd.envs(env),
-            Err(e) => {
-                let text = format!("Its steps won't show while they run this time: {e}");
-                let _ = self.log_tx.send(LogLine { id: spec.id.clone(), stream: "system", text, ts: now_ms() });
-            }
+            Err(e) => self.note(&spec.id, format!("Its steps won't show while they run this time: {e}")),
         }
         #[cfg(unix)]
         {
@@ -165,7 +180,7 @@ impl<R: Runtime> Manager<R> {
         drop(procs);
 
         self.emit_status(&spec.id, "running", Some(pid), None);
-        let _ = self.log_tx.send(LogLine { id: spec.id.clone(), stream: "system", text: format!("$ {}", spec.command), ts: now_ms() });
+        self.note(&spec.id, format!("$ {}", spec.command));
 
         let app = self.app.clone();
         let id = spec.id.clone();
@@ -186,7 +201,7 @@ impl<R: Runtime> Manager<R> {
                 (_, Some(c)) => format!("Process exited with code {c}"),
                 _ => "Process was terminated by a signal".to_string(),
             };
-            let _ = manager.log_tx.send(LogLine { id: id.clone(), stream: "system", text: note, ts: now_ms() });
+            manager.note(&id, note);
             manager.emit_status(&id, state, None, code);
         });
         Ok(pid)
@@ -273,12 +288,14 @@ fn write_helper(file: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, file)
 }
 
-/// `own`, a value for `NODE_OPTIONS`, with `helper` loaded after everything it asks for.
+/// `own`, a value for `NODE_OPTIONS`, with `helper` loaded before everything it asks for. Next.js reads the value too,
+/// and passes only one `--require` on to its server. It joins two paths into one that doesn't exist, unless all but
+/// the last are written with a `=`, so in this order it keeps the service's own.
 fn node_options(own: &str, helper: &Path) -> String {
     let path = helper.to_string_lossy();
     // Node splits the value at spaces. Only inside quotes does a backslash escape what follows it.
     let path = if path.contains([' ', '"']) { format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\"")) } else { path.into_owned() };
-    format!("{own} --require {path}").trim_start().to_string()
+    format!("--require={path} {own}").trim_end().to_string()
 }
 
 /// `own`, a value for `PYTHONPATH`, with the helper's folder before everything in it: Python runs only the first
@@ -575,11 +592,12 @@ mod tests {
     #[test]
     fn node_options_are_added_to_not_replaced() {
         let plain = Path::new("/data/auxin-live.cjs");
-        assert_eq!(node_options("", plain), "--require /data/auxin-live.cjs");
-        assert_eq!(node_options("--max-old-space-size=4096 -r ./a.js", plain), "--max-old-space-size=4096 -r ./a.js --require /data/auxin-live.cjs");
-        assert_eq!(node_options("", Path::new(r#"/a "b" c/x.cjs"#)), r#"--require "/a \"b\" c/x.cjs""#);
-        assert_eq!(node_options("", Path::new(r"C:\Some One\x.cjs")), r#"--require "C:\\Some One\\x.cjs""#);
-        assert_eq!(node_options("", Path::new(r"C:\Users\x.cjs")), r"--require C:\Users\x.cjs");
+        assert_eq!(node_options("", plain), "--require=/data/auxin-live.cjs");
+        // First, and in this form: where Next.js keeps one of two, it's the service's own.
+        assert_eq!(node_options("--max-old-space-size=4096 -r ./a.js", plain), "--require=/data/auxin-live.cjs --max-old-space-size=4096 -r ./a.js");
+        assert_eq!(node_options("", Path::new(r#"/a "b" c/x.cjs"#)), r#"--require="/a \"b\" c/x.cjs""#);
+        assert_eq!(node_options("", Path::new(r"C:\Some One\x.cjs")), r#"--require="C:\\Some One\\x.cjs""#);
+        assert_eq!(node_options("", Path::new(r"C:\Users\x.cjs")), r"--require=C:\Users\x.cjs");
     }
 
     #[test]
@@ -617,7 +635,7 @@ mod tests {
 
         // The last value given is the one the service would have got.
         manager.start(spec("on", &["--old", "--no-warnings"], true)).unwrap();
-        assert_eq!(said("on"), format!("--no-warnings --require \"{}\"|{}:/--no-warnings|{port}", file.display(), python.display()));
+        assert_eq!(said("on"), format!("--require=\"{}\" --no-warnings|{}:/--no-warnings|{port}", file.display(), python.display()));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), NODE_HELPER);
         // The name that Python looks for.
         assert_eq!(std::fs::read_to_string(python.join("sitecustomize.py")).unwrap(), PYTHON_HELPER);
@@ -631,6 +649,42 @@ mod tests {
         let shell = |name: &str| shell_env().iter().find(|(k, _)| k == name).map_or("", |(_, v)| v);
         assert_eq!(said("shell"), format!("{}|{}|{port},{proxy}", node_options(shell("NODE_OPTIONS"), &file), python_path(shell("PYTHONPATH"), &python)));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), NODE_HELPER);
+    }
+
+    #[test]
+    fn a_service_keeps_what_its_env_file_sets() {
+        let (dir, manager, _otel, _port, lines) = with_receiver();
+        let file = dir.path().join(".env");
+        std::fs::write(&file, "PYTHONPATH=src\nNODE_OPTIONS=--no-warnings\n").unwrap();
+        // Like the loaders of these files, it takes the file's value only where there is none yet.
+        let start = |id: &str, own: &[(&str, &str)]| {
+            manager
+                .start(StartSpec {
+                    id: id.into(),
+                    command: format!("echo \"{id}: ${{NODE_OPTIONS-the file's}}|${{PYTHONPATH-the file's}}\""),
+                    cwd: dir.path().to_string_lossy().into(),
+                    env: own.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+                    live_helper: true,
+                    ..Default::default()
+                })
+                .unwrap();
+            let find = || lines.lock().unwrap().iter().find_map(|(text, _)| text.strip_prefix(&format!("{id}: ")).map(String::from));
+            wait_until(id, || find().is_some());
+            let said = find().unwrap();
+            let (node, python) = said.split_once('|').unwrap();
+            [node, python].map(|v| v.contains("Application Support/helpers"))
+        };
+        // Loaders leave a value from the shell alone too.
+        let shell = ["NODE_OPTIONS", "PYTHONPATH"].map(|name| shell_env().iter().any(|(k, _)| k == name));
+        assert_eq!(start("none", &[]), shell);
+        let note = format!(
+            "{} sets PYTHONPATH, so its Python steps won't show while they run. To see them, set PYTHONPATH under Environment variables in Auxin too.",
+            file.display()
+        );
+        assert_eq!(lines.lock().unwrap().contains(&(note, "system".to_string())), !shell[1]);
+        // With a value of its own in Auxin, the file's never counted.
+        assert_eq!(start("node", &[("NODE_OPTIONS", "")]), [true, shell[1]]);
+        assert_eq!(start("python", &[("PYTHONPATH", "lib")]), [shell[0], true]);
     }
 
     #[test]
