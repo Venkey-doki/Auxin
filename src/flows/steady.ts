@@ -6,8 +6,9 @@ import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
  * of its own, and Chromium's picks another element.
  *
  * `box` scrolls, and has one child with everything in it. A sticky header in there stays in place by
- * itself. `heldRef` has what is kept in place; it has to stay in the page for that. `onSettled`
- * hears after each change how far down the rows above pushed.
+ * itself, and what it would cover as it gets higher moves down with it. `heldRef` has what is kept in
+ * place; it has to stay in the page for that. `onSettled` hears after each change how far down the
+ * rows above pushed.
  */
 export function useSteady(box: HTMLElement | null, heldRef: RefObject<Element | null>, onSettled: (pushed: number) => void) {
   const settled = useRef(onSettled);
@@ -18,11 +19,17 @@ export function useSteady(box: HTMLElement | null, heldRef: RefObject<Element | 
   useEffect(() => {
     const content = box?.firstElementChild as HTMLElement | null | undefined;
     if (!box || !content) return;
+    const header = content.querySelector("header");
     // A pointer that only rests here while rows come in isn't on any of them, so it counts once it moves or scrolls.
     let pointer: { x: number; y: number } | null = null;
     let place = 0;
+    let headerHeight = 0;
+    /** Whether a header that gets higher may not cover it. */
+    let isInView = false;
+    /** Where it is in the box on screen, wherever the page has the box. */
+    const topOf = (el: Element) => el.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientTop;
     /** Its place in the content, which scrolling doesn't change. */
-    const placeOf = (el: Element) => el.getBoundingClientRect().top + box.scrollTop;
+    const placeOf = (el: Element) => topOf(el) + box.scrollTop;
     const isRow = (el: Element | null | undefined) => !!el && content.contains(el) && el !== content && !el.closest("header");
     /** What's further down doesn't count: keeping that in place would move what's in view. */
     const isBelow = (el: Element) => el.getBoundingClientRect().top >= box.getBoundingClientRect().bottom;
@@ -32,10 +39,25 @@ export function useSteady(box: HTMLElement | null, heldRef: RefObject<Element | 
       const under = at?.closest('button, [role="listitem"]') ?? at;
       const held = [under, document.activeElement, content.querySelector('[aria-expanded="true"]')].find((el) => isRow(el) && !isBelow(el!));
       heldRef.current = held ?? null;
-      if (held) place = placeOf(held);
+      headerHeight = header?.getBoundingClientRect().height ?? 0;
+      if (!held) return;
+      place = placeOf(held);
+      const top = topOf(held);
+      // A row's button counts as long as some of it shows. Anything else can be long, and with its top
+      // out of view it's being read further down.
+      const shows = top >= headerHeight || (held.matches("button") && top + held.getBoundingClientRect().height > headerHeight);
+      // The header only stays on top of what it's the header of.
+      isInView = shows && !!header?.parentElement?.contains(held);
+    };
+    /** How much more of it the header would cover than before, if it stayed where it was. */
+    const newlyCovered = (el: Element, pushed: number) => {
+      const height = header?.getBoundingClientRect().height ?? 0;
+      return isInView ? Math.max(0, Math.min(height - headerHeight, height - (topOf(el) - pushed))) : 0;
     };
     const settle = () => {
-      const pushed = heldRef.current?.isConnected ? placeOf(heldRef.current) - place : 0;
+      const held = heldRef.current;
+      let pushed = held?.isConnected ? placeOf(held) - place : 0;
+      if (held && pushed) pushed -= newlyCovered(held, pushed);
       if (pushed) {
         const top = box.scrollTop + pushed;
         // A short journey has no room to scroll, so make some.

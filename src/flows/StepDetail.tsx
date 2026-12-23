@@ -719,8 +719,9 @@ const pathOf = (url: string) => url.replace(/^\w+:\/\/[^/?#]*/, "").split(/[?#]/
 function SpansSoFar({ out, openStep }: { out: StepOutcome; openStep: OpenStep }) {
   const [pane, setPane] = useState<HTMLElement | null>(null);
   if (!out.spans?.length) return null;
+  // Always as high, because it's centered: one that grew with the steps would move them from under the pointer.
   return (
-    <div ref={setPane} className="max-h-[260px] w-full overflow-y-auto border-t border-line text-left">
+    <div ref={setPane} className="h-[260px] w-full overflow-y-auto border-t border-line text-left">
       <div>
         <Spans out={out} pane={pane} openStep={openStep} />
       </div>

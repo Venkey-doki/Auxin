@@ -59,7 +59,11 @@ const unread = (queue: string) =>
 /* happy-dom has no layout, so rows get the heights they have on screen, one under the other. */
 const PANE = 340;
 let HEAD = 32;
-const heightOf = (row: Element) => (row.querySelector('[aria-expanded="true"]') ? 200.5 : row.textContent?.includes("Failed") ? 46 : 28);
+/** Where the inside of the pane is on the page, and the border above it. */
+let PAGE = 0;
+let BORDER = 0;
+const lineOf = (row: Element) => (row.textContent?.includes("Failed") ? 46 : 28);
+const heightOf = (row: Element) => (row.querySelector('[aria-expanded="true"]') ? 200.5 : lineOf(row));
 const topOf = (row: HTMLElement) => {
   const gapAbove = (el: Element) => parseFloat((el as HTMLElement).style.marginTop || "0");
   let top = HEAD + parseFloat(row.parentElement!.style.paddingTop || "0") + gapAbove(row);
@@ -71,6 +75,11 @@ beforeEach(() => {
   vi.useFakeTimers({ now: 5000 });
   under = null;
   HEAD = 32;
+  PAGE = 0;
+  BORDER = 0;
+  vi.spyOn(HTMLElement.prototype, "clientTop", "get").mockImplementation(function (this: HTMLElement) {
+    return this.id === "pane" ? BORDER : 0;
+  });
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
     return this.getAttribute("role") === "listitem" ? Math.round(heightOf(this)) : 0;
   });
@@ -79,7 +88,9 @@ beforeEach(() => {
   });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     const row = this.closest<HTMLElement>('[role="listitem"]');
-    return { top: row ? topOf(row) : 0, bottom: this.id === "pane" ? PANE : 0 } as DOMRect;
+    const top = row ? topOf(row) : this.id === "pane" ? -BORDER : 0;
+    const height = row ? (this.closest("button") ? lineOf(row) : heightOf(row)) : this.id === "pane" ? BORDER + PANE : this.tagName === "HEADER" ? HEAD : 0;
+    return { top: PAGE + top, bottom: PAGE + top + height, height } as DOMRect;
   });
   document.elementFromPoint = () => under;
 });
@@ -600,6 +611,109 @@ describe("while steps arrive", () => {
     expect(topOf(row("b"))).toBe(before);
   });
 
+  describe("when the header gets higher", () => {
+    const note = "Stopped listening after 2 minutes.";
+    const wrap = async () => {
+      HEAD = 75;
+      await show({ state: "waiting", note });
+    };
+    const steps = Array.from({ length: 20 }, (_, i) => step(`s${i}.`));
+    const ways: [string, (text: string) => Promise<void> | void][] = [
+      ["under the pointer", (text) => point(row(text).querySelector("button"))],
+      ["with the focus", (text) => act(() => row(text).querySelector("button")!.focus())],
+      [
+        "that is open",
+        async (text) => {
+          await press(text);
+          act(() => (document.activeElement as HTMLElement).blur());
+        },
+      ],
+    ];
+
+    it.each(ways)("the row %s doesn't end up behind it", async (_, choose) => {
+      mount({ state: "live", steps });
+      await choose("s1.");
+      expect(topOf(row("s1."))).toBe(60);
+      await wrap();
+      expect(topOf(row("s1."))).toBe(75);
+    });
+
+    it.each(ways)("no more of the row %s is cut off than before", async (_, choose) => {
+      mount({ state: "live", steps });
+      await choose("s2.");
+      scrollTo(66);
+      expect(topOf(row("s2."))).toBe(HEAD - 10);
+      await wrap();
+      expect(topOf(row("s2."))).toBe(HEAD - 10);
+    });
+
+    it("a border above it makes no difference", async () => {
+      BORDER = 10;
+      mount({ state: "live", steps });
+      await point(row("s0.").querySelector("button"));
+      await wrap();
+      expect(topOf(row("s0."))).toBe(75);
+    });
+
+    it("leaves no space below that isn't needed", async () => {
+      mount({ state: "live", steps: steps.slice(0, 2) });
+      await point(row("s0."));
+      await wrap();
+      expect(topOf(row("s0."))).toBe(75);
+      expect(pane().scrollTop).toBe(0);
+      expect((pane().firstElementChild as HTMLElement).style.minHeight).toBe("");
+    });
+
+    it("what's being read of a long step stays where it is", async () => {
+      mount({ state: "live", steps });
+      await press("s0.");
+      scrollTo(100);
+      await point(row("s0.").querySelector("button")!.nextElementSibling);
+      const before = topOf(row("s0."));
+      await wrap();
+      expect(topOf(row("s0."))).toBe(before);
+    });
+
+    it("what's below the journey stays where it is", async () => {
+      mount({ state: "live", steps });
+      const span = document.createElement("button");
+      const topOfSpan = () => HEAD + steps.length * 28 - pane().scrollTop;
+      span.getBoundingClientRect = () => ({ top: topOfSpan(), bottom: topOfSpan() + 24, height: 24 }) as DOMRect;
+      pane().firstElementChild!.append(span);
+      scrollTo(steps.length * 28 - 10);
+      await point(span);
+      const before = topOfSpan();
+      await wrap();
+      expect(topOfSpan()).toBe(before);
+    });
+
+    it("a row that has the focus but is out of view changes nothing", async () => {
+      mount({ state: "live", steps });
+      act(() => row("s0.").querySelector("button")!.focus());
+      scrollTo(100);
+      const before = topOf(row("s8."));
+      await wrap();
+      expect(topOf(row("s8."))).toBe(before);
+    });
+  });
+
+  it("isn't moved when the page around it scrolls", async () => {
+    PAGE = 138;
+    const steps = [step("a", { startMs: 4000, endMs: null, state: "running" }), step("b")];
+    mount({ state: "live", steps });
+    await press("a");
+    act(() => (document.activeElement as HTMLElement).blur());
+    PAGE = 0;
+    // The running time in the header is a change too.
+    await pass(100);
+    expect(pane().scrollTop).toBe(0);
+    expect((pane().firstElementChild as HTMLElement).style.minHeight).toBe("");
+    PAGE = -50;
+    await show({ steps: [step("0", { startMs: 3000 }), ...steps] });
+    expect(pane().scrollTop).toBe(28);
+    expect(topOf(row("a"))).toBe(HEAD);
+  });
+
   it("moves nothing for someone who only watches", async () => {
     mount({ state: "live", steps: [step("b")] });
     await point(row("b"));
@@ -657,14 +771,17 @@ describe("a long journey", () => {
     [" in a window in the background", false],
   ])("gives the focus back to an opened step far down%s", async (_, active) => {
     const open = `${T1}:step 300.`;
-    // A browser scrolls to what gets the focus after it told about the focus, which it only does in the active window.
+    // A browser scrolls all there is to what gets the focus, and tells about the focus only in the active window.
     const focus = HTMLElement.prototype.focus;
     const silence = (e: Event) => active || e.stopImmediatePropagation();
     window.addEventListener("focusin", silence, true);
-    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement) {
+    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement, options) {
       focus.call(this);
+      if (options?.preventScroll) return;
       pane().scrollTop += Math.max(0, topOf(this.closest('[role="listitem"]')!) + 28 - PANE);
+      PAGE = 0;
     });
+    PAGE = -700;
     const focusRef = { current: `${T1}:step 300.` };
     mount({ steps: many, open, focusRef });
     const button = row("step 300.").querySelector("button");
@@ -673,11 +790,56 @@ describe("a long journey", () => {
     act(() => update({ inFlight: true }));
     expect(document.activeElement).toBe(button);
     expect(topOf(row("step 300."))).toBeLessThan(PANE);
+    expect(topOf(row("step 300."))).toBeGreaterThanOrEqual(HEAD);
+    // The page may have been scrolled to another request meanwhile.
+    expect(PAGE).toBe(-700);
     expect(focusRef.current).toBeNull();
     scrollTo(pane().scrollTop);
     expect(document.activeElement).toBe(button);
     expect(rows().length).toBeLessThan(60);
     window.removeEventListener("focusin", silence, true);
+  });
+
+  it("goes to an opened step far down, which needn't have the focus", async () => {
+    mount({ steps: many, open: `${T1}:step 300.` });
+    scrollTo(pane().scrollTop);
+    expect(topOf(row("step 300."))).toBe(HEAD);
+    expect(document.activeElement).toBe(document.body);
+    // Only once: from there on it's the reader who scrolls.
+    scrollTo(0);
+    await show({ inFlight: true });
+    expect(pane().scrollTop).toBe(0);
+    expect(row("step 300.")).toBeUndefined();
+  });
+
+  it("stays at the top when the opened step is in view, though not all of it", () => {
+    mount({ steps: many, open: `${T1}:step 6.` });
+    expect(topOf(row("step 6.")) + heightOf(row("step 6."))).toBeGreaterThan(PANE);
+    expect(pane().scrollTop).toBe(0);
+  });
+
+  it("scrolls to a row above it to below the header, however high that is", () => {
+    let resized = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private changed: () => void) {}
+        observe(el: Element) {
+          if (el.tagName === "HEADER") resized = this.changed;
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    mount({ steps: many });
+    const margin = () => {
+      resized();
+      return host.querySelector<HTMLElement>('[role="list"]')!.style.getPropertyValue("--header");
+    };
+    expect(margin()).toBe("32px");
+    HEAD = 74.6;
+    expect(margin()).toBe("75px");
+    vi.unstubAllGlobals();
   });
 
   it("only draws the rows in view", async () => {

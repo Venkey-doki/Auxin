@@ -321,6 +321,20 @@ describe("the focus, when the response comes and the journey moves to the Trace 
     expect(document.activeElement).toBe(row(n));
   });
 
+  it.each([2, 55])("stays on its step (number %i) when the Trace tab was open before", (n) => {
+    mount({ reqId: "r0", res, tracing: true, journeyState: "live", spans: queries });
+    show({ state: "sending", journeyState: "live", spans: queries });
+    const pane = host.querySelector('[aria-label="Journey"]')!.parentElement!.parentElement!;
+    act(() => {
+      pane.scrollTop = (n - 2) * 30;
+      pane.dispatchEvent(new Event("scroll"));
+    });
+    act(() => row(n).focus());
+    show({ res, tracing: true, journeyState: "live", spans: queries });
+    expect(row(n)).toBeDefined();
+    expect(document.activeElement).toBe(row(n));
+  });
+
   it("stays on its step when a late span takes that over", () => {
     const http: Span["attributes"] = [
       ["http.request.method", "GET"],

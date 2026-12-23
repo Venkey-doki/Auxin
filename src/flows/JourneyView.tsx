@@ -59,6 +59,9 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
   }
   const { keys } = rows;
   const held = useRef<Element>(null);
+  // The step to go to: the one that had the focus when its journey went away, else the one that was open already.
+  const openBefore = useRef<string | null>(open);
+  const goTo = () => focusRef?.current ?? openBefore.current;
 
   // Its functions can't be memoised by the React Compiler, which this app doesn't use.
   // eslint-disable-next-line react-hooks/incompatible-library
@@ -70,9 +73,9 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
     // The header above the rows covers as much as it takes, so their place needs no correction.
     overscan: 10,
     // Two rows stay in the page out of view too. Many steps at once can push away the one that is held
-    // in place, and then there'd be nothing to scroll back to. The other has the focus, or is to get it.
+    // in place, and then there'd be nothing to scroll back to. The other has the focus, or is to be gone to.
     rangeExtractor: (range) => {
-      const kept = [keyAt(held.current), keyAt(document.activeElement) ?? focusRef?.current].map((key) => keys.indexOf(key ?? ""));
+      const kept = [keyAt(held.current), keyAt(document.activeElement) ?? goTo()].map((key) => keys.indexOf(key ?? ""));
       return [...new Set([...defaultRangeExtractor(range), ...kept.filter((i) => i >= 0)])].sort((a, b) => a - b);
     },
   });
@@ -101,13 +104,19 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
     return () => scroller?.removeEventListener("scroll", seen);
   }, [scroller]);
 
-  // The journey moves to another pane when the response comes. The focus moves with it.
+  // The journey moves to another pane when the response comes. The focus and the opened step move with it.
+  const header = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    const row = focusRef?.current && [...list.current!.children].find((r) => keyAt(r) === focusRef.current);
-    if (!row) return;
-    focusRef.current = null;
-    if (document.activeElement === document.body) row.querySelector("button")?.focus();
+    const key = goTo();
+    const button = scroller && key && [...list.current!.children].find((r) => keyAt(r) === key)?.querySelector("button");
+    if (!button) return;
+    openBefore.current = null;
+    // Only this pane goes to the step. The page may have been scrolled to another request meanwhile.
+    if (focusRef?.current && document.activeElement === document.body) button.focus({ preventScroll: true });
+    if (focusRef) focusRef.current = null;
+    const { top, bottom } = button.getBoundingClientRect();
+    if (bottom > scroller.getBoundingClientRect().bottom) scroller.scrollTop += top - header.current!.getBoundingClientRect().bottom;
   });
   useLayoutEffect(() => {
     const rowsEl = list.current!;
@@ -116,12 +125,20 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
     };
   }, [focusRef]);
 
+  // A browser takes a row behind the header for one in view, so moving the focus up has to stop below it.
+  useEffect(() => {
+    const el = header.current!;
+    const resized = new ResizeObserver(() => list.current!.style.setProperty("--header", `${Math.ceil(el.getBoundingClientRect().height)}px`));
+    resized.observe(el);
+    return () => resized.disconnect();
+  }, []);
+
   const live = state === "live";
   // One that was over when it opened has nothing to announce.
   const [followed] = useState(live);
   return (
     <section aria-label="Journey" className="border-b border-line">
-      <header className="sticky top-0 z-10 border-b border-line bg-bg">
+      <header ref={header} className="sticky top-0 z-10 border-b border-line bg-bg">
         {/* What doesn't fit beside the title goes on a line of its own. */}
         <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-1">
           <span className="min-w-0 flex-auto truncate font-mono text-xs text-fg-2">{title}</span>
@@ -140,7 +157,12 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
       </header>
       {!steps.length && <p className="px-4 py-2 text-sm text-fg-3">{noSteps(state)}</p>}
       {/* In normal flow between two paddings, so an opened row moves the ones below it at once. */}
-      <div ref={list} role="list" style={{ paddingTop: drawn[0]?.start ?? 0, paddingBottom: virt.getTotalSize() - (drawn[drawn.length - 1]?.end ?? 0) }}>
+      <div
+        ref={list}
+        role="list"
+        className="**:scroll-mt-(--header)"
+        style={{ paddingTop: drawn[0]?.start ?? 0, paddingBottom: virt.getTotalSize() - (drawn[drawn.length - 1]?.end ?? 0) }}
+      >
         {drawn.map(({ key, index, start }, i) => (
           <div
             key={key}
