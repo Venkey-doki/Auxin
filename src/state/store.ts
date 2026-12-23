@@ -561,7 +561,7 @@ export async function startService(id: string): Promise<boolean> {
   }
   if (!creation.stopped) return true;
   // Now there is a process to stop, or it's certain that there won't be one.
-  await stopService(id);
+  await stopProcess(id);
   return false;
 }
 
@@ -693,6 +693,12 @@ export function serviceForSpan(services: Service[], name: string): Service | und
 }
 
 export async function stopService(id: string) {
+  // The last word counts: a restart under way doesn't start it again.
+  restarting.delete(id);
+  await stopProcess(id);
+}
+
+async function stopProcess(id: string) {
   if (!canStop(get().runtime[id])) return;
   const settle = (status: ProcStatus) => set((s) => ({ runtime: { ...s.runtime, [id]: { ...s.runtime[id], status } } }));
   const creation = latestRun.get(id)?.creation;
@@ -708,9 +714,9 @@ export async function stopService(id: string) {
 export async function restartService(id: string) {
   if (canStop(get().runtime[id])) {
     restarting.add(id);
-    await stopService(id);
+    await stopProcess(id);
     await waitFor(() => !isLive(get().runtime[id]), 8000);
-    restarting.delete(id);
+    if (!restarting.delete(id)) return;
   }
   await startService(id);
 }

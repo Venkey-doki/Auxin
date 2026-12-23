@@ -2815,6 +2815,50 @@ describe("a service stopped or restarted at an awkward moment", () => {
     await pass(3_000);
     expect(rust.stopped).toEqual(["web"]);
   });
+
+  it("a stop ends a restart that is under way", async () => {
+    rust.stopTakes = 2_000;
+    const ways: [string, () => unknown][] = [
+      ["stop", () => stopService("web")],
+      ["stop all", () => stopAll()],
+      ["stop some", () => stopAll(["web"])],
+    ];
+    for (const [name, stop] of ways) {
+      rust.started = [];
+      await startService("web");
+      void restartService("web");
+      await pass(500);
+      void stop();
+      await pass(10_000);
+      expect(rust.started, name).toEqual(["web"]);
+      expect(web().status, name).toBe("stopped");
+    }
+  });
+
+  it("stopping others doesn't end it, and a second restart counts as one with it", async () => {
+    rust.stopTakes = 2_000;
+    await startService("web");
+    void restartService("web");
+    await pass(500);
+    void restartService("web");
+    stopAll(["api"]);
+    await pass(10_000);
+    expect(rust.started).toEqual(["web", "web"]);
+    expect(web().status).toBe("running");
+  });
+
+  it("a restart asked for after the stop still happens", async () => {
+    rust.stopTakes = 2_000;
+    await startService("web");
+    void restartService("web");
+    await pass(500);
+    void stopService("web");
+    await pass(500);
+    void restartService("web");
+    await pass(10_000);
+    expect(rust.started).toEqual(["web", "web"]);
+    expect(web().status).toBe("running");
+  });
 });
 
 describe("ending a start early", () => {

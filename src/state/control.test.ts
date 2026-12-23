@@ -365,6 +365,21 @@ describe("down", () => {
     expect(up.replies()[1].ok).toBe(false);
   });
 
+  it("ends a restart too, so that what it says has stopped doesn't come back", async () => {
+    await open();
+    await startService("/w/web");
+    void restartService("/w/web");
+    await pass(500);
+    const down = ask("down", { target: "web" });
+    await pass(1500);
+    expect(down.replies()).toEqual([]);
+    emit("/w/web", "stopped");
+    await pass(10_000);
+    expect(down.replies()).toEqual([{ ok: true, result: { services: ["web"] } }]);
+    expect(useStore.getState().runtime["/w/web"].status).toBe("stopped");
+    expect(rust.started).toEqual(["/w/web"]);
+  });
+
   it("says when nothing was running, and when something won't stop", async () => {
     await open();
     const idle = ask("down");
