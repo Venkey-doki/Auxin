@@ -254,6 +254,28 @@ finally:
     expect(gapsOf([request, push, { ...work, startMs: 1056 }], {}, { taken: [pop] })).toHaveLength(1);
   });
 
+  describe("inside a producer span of the service's own", () => {
+    // Its kind says so, but nothing says that it is a message.
+    const request = span({ spanId: "http", kind: "server", durationMs: 50, attributes: { "http.request.method": "POST" } });
+    const wrapper = span({ spanId: "send", parentSpanId: "http", kind: "producer", name: "send jobs", startMs: 1001, durationMs: 4 });
+    const push = command("LPUSH jobs [1 other arguments]", { parentSpanId: "send", startMs: 1002, durationMs: 2 });
+    const process = span({ parentSpanId: "send", kind: "consumer", name: "process jobs", service: "worker", startMs: 1005, durationMs: 9 });
+    const work = command("SET done:42 yes", { service: "worker", parentSpanId: process.spanId, startMs: 1006 });
+
+    it("goes on in the worker's consumer span, which was given that trace", () => {
+      expect(gapsOf([request, wrapper, push])).toHaveLength(1);
+      expect(gapsOf([request, wrapper, push, process, work])).toEqual([]);
+      // Also with one more span around the item.
+      const inner = span({ spanId: "inner", parentSpanId: "send", kind: "internal", name: "lpush", startMs: 1001 });
+      expect(gapsOf([request, wrapper, inner, { ...push, parentSpanId: "inner" }, process, work])).toEqual([]);
+    });
+
+    it("doesn't go on in the reader of another message", () => {
+      const other = span({ ...wrapper, spanId: "other", name: "send mail", attributes: {} });
+      expect(gapsOf([request, wrapper, push, other, { ...process, parentSpanId: "other" }, work])).toHaveLength(1);
+    });
+  });
+
   it("isn't continued by a call that a library reports inside a span of its own", () => {
     // As Node measured it: S3's span ends once it has the headers, and its request once the body was read.
     const request = span({ spanId: "http", kind: "server", startMs: 1000, durationMs: 48.5, attributes: { "http.request.method": "POST" } });

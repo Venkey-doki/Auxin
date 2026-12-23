@@ -65,8 +65,10 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
       if (!parent || s === added || isBefore(s.startMs, added.startMs)) return false;
       const isBeside = parent === parentOf(added);
       if (!isBeside && parent.service !== added.service) return false;
-      // Called services and readers of other queues got the trace another way.
-      if (s.kind === "server" || (parent.kind === "producer" && (!isBeside || s.kind === "consumer"))) return false;
+      // Called services got the trace another way, and so did the readers of a message. A producer span that the
+      // service has around `added` isn't one.
+      const isMessage = parent.kind === "producer" && !(parent.service === added.service && outer.has(parent));
+      if (s.kind === "server" || (isMessage && (!isBeside || s.kind === "consumer"))) return false;
       if (s.service !== parent.service) return true;
       // One service can be its own worker. Its job hangs under a span that `added` is in too, unlike a call that a
       // library reports inside a span of its own, such as S3's.
