@@ -10,7 +10,7 @@ vi.mock("../lib/api", () => ({ api: { saveConfig: vi.fn(async () => undefined) }
 import type { Span } from "../lib/api";
 import type { DetectedService } from "../lib/types";
 import { appendLogs, clearLogs } from "../state/logs";
-import { endedOutside, startedOutside, useStore } from "../state/store";
+import { useStore } from "../state/store";
 import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
 import openinference from "./fixtures/ai/openinference-0.1.json";
 import pydanticAi from "./fixtures/ai/pydantic-ai-2.json";
@@ -330,17 +330,24 @@ describe("an opened step", () => {
     await press("b");
     expect(row("b").textContent).toContain("No service here is called billing, so its log lines aren't known.");
     await press("a");
-    expect(row("a").textContent).toContain("No log lines from orders at this time.");
+    expect(row("a").textContent).toContain("orders logged nothing at this time.");
+    // Its log is in the terminal that `auxin run` started it in, so nothing is known about that.
+    act(() => useStore.setState({ runtime: { "/w/orders": { status: "running", external: true } } }));
+    expect(row("a").textContent).toContain("Its output stays in its own terminal.");
+    expect(row("a").textContent).not.toContain("logged nothing");
   });
 
-  it("says where the lines of a service outside Auxin are", async () => {
-    startedOutside("/w/orders", 4242, "npm start");
-    mount({ steps: [step("a")] });
+  it("goes by the run that the step was in when its service has run both here and in a terminal", async () => {
+    log("/w/orders", 100, "$ npm start", "system");
+    log("/w/orders", 1500, "$ npm run dev", "system");
+    log("/w/orders", 1500, "Its output stays in its own terminal.", "system");
+    // That run is over too.
+    useStore.setState({ runtime: { "/w/orders": { status: "stopped" } } });
+    mount({ steps: [step("a"), step("b", { startMs: 2000, endMs: 2010 })] });
     await press("a");
-    expect(row("a").textContent).toContain("orders runs outside Auxin. Its output stays in its own terminal.");
-    // What it wrote there isn't known once it has ended either.
-    act(() => endedOutside("/w/orders", 0));
-    expect(row("a").textContent).toContain("No log lines from orders at this time.");
+    expect(row("a").textContent).toContain("orders logged nothing at this time.");
+    await press("b");
+    expect(row("b").textContent).toContain("Its output stays in its own terminal.");
   });
 
   it("keeps a huge step readable", async () => {

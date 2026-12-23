@@ -419,10 +419,13 @@ const AROUND_MS = 50;
 /** The spans behind a step, and what its service logged while it ran. */
 function Details({ step, under }: Pick<RowProps, "step" | "under">) {
   const service = serviceForSpan(useStore(selectServices), step.service);
-  const runtime = useStore((s) => (service ? s.runtime[service.id] : undefined));
+  const run = useStore((s) => (service ? s.runtime[service.id] : undefined));
   useLogTick((s) => (service ? s.perService[service.id] : 0));
   const logged = service ? getLogs(service.id) : [];
   const lines = logged.filter((l) => l.stream !== "system" && l.ts >= step.startMs - AROUND_MS && l.ts <= (step.endMs ?? Infinity) + AROUND_MS);
+  // How each run began is in the log too, and one outside Auxin has nothing else there.
+  const began = logged.filter((l) => l.stream === "system" && l.ts <= step.startMs && (l.plain.startsWith("$ ") || l.plain === OUTPUT_ELSEWHERE)).pop();
+  const isElsewhere = began ? began.plain === OUTPUT_ELSEWHERE : run?.external;
   const label = (text: string, more: string) => (
     <div className="flex items-center gap-2 px-4 pt-2 pb-1 text-xs text-fg-3">
       <span className="font-semibold tracking-wider uppercase">{text}</span> {more}
@@ -447,10 +450,10 @@ function Details({ step, under }: Pick<RowProps, "step" | "under">) {
         <p className="px-4 pb-2.5 text-sm text-fg-3">
           {!service
             ? `No service here is called ${step.service}, so its log lines aren't known.`
-            : runtime?.external
-              ? `${service.name} runs outside Auxin. ${OUTPUT_ELSEWHERE}`
-              : runtime || logged.length
-                ? `No log lines from ${service.name} at this time.`
+            : isElsewhere
+              ? OUTPUT_ELSEWHERE
+              : run || logged.length
+                ? `${service.name} logged nothing at this time.`
                 : `Start ${service.name} from Auxin to see its log lines here.`}
         </p>
       )}

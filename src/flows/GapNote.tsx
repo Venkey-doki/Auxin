@@ -67,8 +67,8 @@ export function useGaps(steps: JourneyStep[], state?: JourneyState): Gap[] {
     };
     return findGaps(steps, lastSeen ? about((s) => traceHealth(s, seen.get(s.id))) : {}, {
       kinds: about((s) => s.kind),
-      servicesAt: (target) => servicesAt(target).map((s) => s.name),
       outside: running.filter((s) => runtime[s.id].external).map((s) => s.name),
+      servicesAt: (target) => servicesAt(target).map((s) => s.name),
       taken,
     });
   }, [isOver, steps, found, services, runtime, nodes, edges]);

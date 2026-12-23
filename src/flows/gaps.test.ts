@@ -477,24 +477,24 @@ OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
     expect(gapsOf([call()], { billing: "off" }, known)[0].snippet).toBeUndefined();
   });
 
-  it("has other lines for a service in a terminal, which gets no more than its tracing variables from Auxin", () => {
+  it("has lines for its terminal when it runs in one, which its variables and its command come from", () => {
     const lines = (kind: string) => gapsOf([call()], { billing: "none" }, { ...known, kinds: { billing: kind }, outside: ["billing"] })[0].snippet;
     expect(lines("node")).toBe(
       `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node @opentelemetry/instrumentation
-# then, in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
-# and start it again in its terminal, with this before "auxin run"
-NODE_OPTIONS="--require @opentelemetry/auto-instrumentations-node/register"
-# with "type": "module" in package.json, or .mjs files, also put this before the last quote, after a space
+# in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
+# then, in its terminal, set this variable and start it again with auxin run
+export NODE_OPTIONS="--require @opentelemetry/auto-instrumentations-node/register"
+# with "type": "module" in package.json, or .mjs files, also put this inside the quotes, after a space
 --experimental-loader=@opentelemetry/instrumentation/hook.mjs`,
     );
     expect(lines("python")).toBe(
       `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 opentelemetry-bootstrap -a install
-# then, in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
-# and add this variable, or its log loses the lines of Flask and Celery
-OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
-# then start it again in its terminal, with this before its command, after "auxin run --"
-opentelemetry-instrument`,
+# in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
+# then, in its terminal, set this variable, or its output loses the lines of Flask and Celery
+export OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
+# and start it again with this before its own command
+auxin run -- opentelemetry-instrument`,
     );
     expect(lines("go")).toBeUndefined();
   });
