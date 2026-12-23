@@ -168,8 +168,8 @@ fn detect(dir: &Path) -> Option<DetectedService> {
         otel_service_name: env_var(dir, "OTEL_SERVICE_NAME"),
         langfuse: langfuse_js || manifest_mentions(dir, |name| is_python_manifest(name).then_some("langfuse")),
         langfuse_js,
-        langfuse_keys: LANGFUSE_KEYS.iter().any(|k| env_var(dir, k).is_some()),
-        langfuse_urls: langfuse_urls(|k| env_var(dir, k)),
+        langfuse_keys: LANGFUSE_KEYS.iter().any(|k| langfuse_var(dir, k, langfuse_js).is_some()),
+        langfuse_urls: langfuse_urls(|k| langfuse_var(dir, k, langfuse_js)),
     })
 }
 
@@ -181,8 +181,19 @@ pub fn add_shell_langfuse<'a>(found: &mut [DetectedService], shell: impl Fn() ->
         s.langfuse_keys |= LANGFUSE_KEYS.iter().any(|k| var(k).is_some());
         // Traces are passed on to one of these, so they have to be what the SDK would see itself:
         // .env loaders leave a variable that the shell has already set alone.
-        s.langfuse_urls = langfuse_urls(|k| var(k).or_else(|| env_var(Path::new(&s.path), k)));
+        s.langfuse_urls = langfuse_urls(|k| var(k).or_else(|| langfuse_var(Path::new(&s.path), k, s.langfuse_js)));
     }
+}
+
+/// A Langfuse setting from the `.env` files the service loads. Unlike JavaScript's loaders, Python's
+/// `load_dotenv()` goes up from the service's folder to the nearest `.env`, often a monorepo's root.
+fn langfuse_var(dir: &Path, key: &str, js: bool) -> Option<String> {
+    let own = env_var(dir, key);
+    if js || own.is_some() {
+        return own;
+    }
+    let nearest = dir.ancestors().map(|d| d.join(".env")).find(|f| f.is_file())?;
+    file_var(&nearest, key)
 }
 
 fn langfuse_urls(var: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
@@ -416,12 +427,14 @@ const ENV_FILES: [&str; 3] = [".env.local", ".env.development", ".env"];
 
 /// A non-empty `KEY=value` from the service's own env files, most specific file first.
 fn env_var(dir: &Path, key: &str) -> Option<String> {
-    ENV_FILES.iter().find_map(|f| {
-        let text = read(&dir.join(f))?;
-        // Loaders keep the last of two.
-        let value = text.lines().rev().find_map(|l| env_value(l, key))?;
-        (!value.is_empty()).then(|| value.to_string())
-    })
+    ENV_FILES.iter().find_map(|f| file_var(&dir.join(f), key))
+}
+
+fn file_var(file: &Path, key: &str) -> Option<String> {
+    let text = read(file)?;
+    // Loaders keep the last of two.
+    let value = text.lines().rev().find_map(|l| env_value(l, key))?;
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 /// The value if `line` sets `key`, read as `.env` loaders do: there may be spaces around the `=`,
@@ -650,6 +663,38 @@ PORT = 4000 # local
             ]
         );
         assert_eq!(with(&[var("LANGFUSE_PUBLIC_KEY", ""), var("PATH", "/bin")])[0], row("agent", false, &[]));
+    }
+
+    /// Which files count was checked with python-dotenv 1.2 and dotenv 18.
+    #[test]
+    fn finds_the_langfuse_settings_load_dotenv_would_take_from_a_folder_above() {
+        const SDK: &str = "langfuse>=3\n";
+        let dir = workspace(&[
+            (".env", "LANGFUSE_PUBLIC_KEY=pk-1\nLANGFUSE_SECRET_KEY=sk-1\nLANGFUSE_HOST=http://mine.example\n"),
+            // load_dotenv() reads only .env.
+            (".env.local", "LANGFUSE_BASE_URL=http://not-read.example\n"),
+            ("agent/requirements.txt", SDK),
+            ("team/deep/requirements.txt", SDK),
+            ("team/deep/.env.local", "PORT=4000\n"),
+            // The search ends at the first .env, whatever is in it.
+            ("own/requirements.txt", SDK),
+            ("own/.env", "PORT=4001\n"),
+            // JavaScript's loaders look only in the service's folder.
+            ("web/package.json", r#"{"dependencies":{"@langfuse/otel":"^6"}}"#),
+        ]);
+        let var = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let with = |root: &str, shell: &[(String, String)]| {
+            let mut found = scan(&dir.path().join(root));
+            add_shell_langfuse(&mut found, || shell);
+            found.into_iter().map(|s| (s.name, s.langfuse_keys, s.langfuse_urls)).collect::<Vec<_>>()
+        };
+        let row = |name: &str, keys: bool, urls: &[(&str, &str)]| (name.to_string(), keys, urls.iter().map(|(k, v)| var(k, v)).collect::<Vec<_>>());
+        let mine = [("LANGFUSE_HOST", "http://mine.example")];
+
+        assert_eq!(with("", &[]), [row("agent", true, &mine), row("deep", true, &mine), row("own", false, &[]), row("web", false, &[])]);
+        // A folder added on its own is still part of the same project.
+        assert_eq!(with("agent", &[]), [row("agent", true, &mine)]);
+        assert_eq!(with("agent", &[var("LANGFUSE_HOST", "http://shell.example")]), [row("agent", true, &[("LANGFUSE_HOST", "http://shell.example")])]);
     }
 
     /// Reading the login shell's variables can take seconds, so other workspaces must not wait for it.
