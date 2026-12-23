@@ -12,12 +12,14 @@ import { api } from "../lib/api";
 import { toCurl } from "../lib/curl";
 import { formatClock, SERVICE_COLORS } from "../lib/util";
 import { selectServices, startService, toast, useStore } from "../state/store";
+import { buildJourney } from "./journey";
+import { JourneyView, type JourneyViewProps } from "./JourneyView";
 import { allSteps, CHECK_OPS, outsideWorkspace, type BodyKind, type Check, type CheckOp, type FlowDoc, type FlowStep } from "./model";
 import { formatBytes, formatMs, Json, KVTable, METHOD_COLOR, METHODS, Tabs, VarInput } from "./parts";
 import { SpanWaterfall } from "./SpanWaterfall";
 import { cancelStep, sendStep, type StepOutcome } from "./runner";
 import { rk, serviceIdFor, updateStep, useFlows, varSources } from "./store";
-import type { TraceLine } from "./trace";
+import type { TraceLine, TraceResult } from "./trace";
 import { resolve, resolveHidingSecrets } from "./vars";
 import { hasUnreadMessages, ownSpans } from "./watch";
 
@@ -513,6 +515,9 @@ function CurlExport({ doc, step }: { doc: FlowDoc; step: FlowStep }) {
 function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: StepOutcome; notTaken: boolean; onCancel: () => void }) {
   const hasTrace = !!out?.trace || !!out?.tracing;
   const [tab, setTab] = useState<"trace" | "body" | "headers" | "request">("body");
+  const [pane, setPane] = useState<HTMLElement | null>(null);
+  // Kept here, so that a step opened while the request is running stays open once it's answered.
+  const [opened, setOpened] = useState<{ reqId: string; step: string | null } | null>(null);
   // Switch to the trace once per response, when it appears; then leave the choice to the user.
   const switchedFor = useRef<string | null>(null);
   useEffect(() => {
@@ -523,6 +528,11 @@ function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: S
   }, [hasTrace, out?.reqId]); // eslint-disable-line react-hooks/exhaustive-deps
   const services = useStore(selectServices);
   const runtime = useStore((s) => s.runtime);
+
+  const openStep: OpenStep = {
+    open: opened && opened.reqId === out?.reqId ? opened.step : null,
+    onOpen: (step) => setOpened(out ? { reqId: out.reqId, step } : null),
+  };
 
   const center = (children: ReactNode) => <div className="grid min-w-0 content-center justify-items-center gap-3 p-8 text-center">{children}</div>;
 
@@ -549,7 +559,7 @@ function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: S
         <Button size="sm" onClick={onCancel}>
           <Square /> Cancel
         </Button>
-        <SpansSoFar out={out} />
+        <SpansSoFar out={out} openStep={openStep} />
       </>,
     );
   if (out.state === "error" || (out.state === "cancelled" && !out.res)) {
@@ -570,7 +580,7 @@ function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: S
         <span className="font-mono text-xs break-all text-fg-3">
           {out.method} {out.url}
         </span>
-        <SpansSoFar out={out} />
+        <SpansSoFar out={out} openStep={openStep} />
       </>,
     );
   }
@@ -597,7 +607,8 @@ function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: S
           (out.attempts ?? 1) > 1 && <span className="font-mono text-sm text-fg-3">{out.attempts} attempts</span>
         )}
         <span className="flex-1" />
-        <Listening out={out} />
+        {/* The journey says so itself. */}
+        {!(tab === "trace" && out.spans?.length) && <Listening out={out} />}
         {out.state === "polling" && <span className="font-mono text-sm text-warm">polling · try {out.tries}</span>}
         {out.checks.length > 0 && (
           <span className={cx("text-sm", failedChecks.length ? "text-bad-soft" : "text-ok")}>
@@ -634,8 +645,8 @@ function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: S
         value={tab}
         onChange={setTab}
       />
-      <div className="h-[340px] overflow-y-auto">
-        {tab === "trace" && <TraceView out={out} injected={doc.injectHeaders} />}
+      <div ref={setPane} className="h-[340px] overflow-y-auto">
+        {tab === "trace" && <TraceView doc={doc} out={out} pane={pane} openStep={openStep} />}
         {tab === "body" && <ResponseBody out={out} />}
         {tab === "headers" && <HeaderList rows={r.headers} />}
         {tab === "request" && (
@@ -666,31 +677,52 @@ function Listening({ out }: { out: StepOutcome }) {
   );
 }
 
-function Spans({ out }: { out: StepOutcome }) {
-  if (!out.spans?.length) return null;
+type OpenStep = Pick<JourneyViewProps, "open" | "onOpen">;
+
+/** The request's journey, then every span behind it. */
+function Spans({ out, pane, openStep }: { out: StepOutcome; pane: HTMLElement | null; openStep: OpenStep }) {
+  const { spans, traceId } = out;
+  const steps = useMemo(() => buildJourney(spans ?? [], traceId ? [traceId] : []), [spans, traceId]);
+  if (!spans?.length) return null;
   return (
     <>
+      <JourneyView
+        key={out.reqId}
+        title={
+          <>
+            <span style={{ color: METHOD_COLOR[out.method] }}>{out.method}</span> {pathOf(out.url)}
+          </>
+        }
+        steps={steps}
+        state={out.journeyState}
+        inFlight={isInFlight(out)}
+        note={endedEarly(out)}
+        scroller={pane}
+        {...openStep}
+      />
       <div className="flex items-center gap-2 px-4 pt-2.5 pb-1 text-xs text-fg-3">
-        <span className="font-semibold tracking-wider uppercase">Spans</span>
-        <span>{out.spans.length} from OpenTelemetry · timings are measured</span>
+        <span className="font-semibold tracking-wider uppercase">All spans</span>
+        <span>{spans.length} from OpenTelemetry · timings are measured</span>
       </div>
-      <SpanWaterfall spans={out.spans} traceId={out.traceId} />
+      <SpanWaterfall spans={spans} traceId={traceId} />
     </>
   );
 }
 
+const isInFlight = (out: StepOutcome) => out.state === "sending" || out.state === "polling";
+/** An address without its server and query: "/users/42". */
+const pathOf = (url: string) => url.replace(/^\w+:\/\/[^/?#]*/, "").split(/[?#]/)[0] || "/";
+
 /** Under a request with no response: where it is now, or how far it got. */
-function SpansSoFar({ out }: { out: StepOutcome }) {
+function SpansSoFar({ out, openStep }: { out: StepOutcome; openStep: OpenStep }) {
+  const [pane, setPane] = useState<HTMLElement | null>(null);
   if (!out.spans?.length) return null;
-  const early = endedEarly(out);
   return (
-    <>
-      {out.state !== "sending" && out.state !== "polling" && <Listening out={out} />}
-      {early && <p className="text-sm text-warm">{early}</p>}
-      <div className="max-h-[260px] w-full overflow-y-auto border-t border-line text-left">
-        <Spans out={out} />
+    <div ref={setPane} className="max-h-[260px] w-full overflow-y-auto border-t border-line text-left">
+      <div>
+        <Spans out={out} pane={pane} openStep={openStep} />
       </div>
-    </>
+    </div>
   );
 }
 
@@ -702,35 +734,54 @@ function endedEarly(out: StepOutcome): string | undefined {
   return `Stopped listening after 2 minutes. ${unread ? "Nobody has picked up a message this request sent." : "Spans were still arriving."}`;
 }
 
-function TraceView({ out, injected }: { out: StepOutcome; injected: boolean }) {
-  const [only, setOnly] = useState<string | null>(null);
-  const [showNearby, setShowNearby] = useState(false);
-  const services = useStore(selectServices);
-  const colorOf = (id: string) => SERVICE_COLORS[services.find((s) => s.id === id)?.color ?? 9];
-  const early = endedEarly(out);
-  const note = early && <p className="border-b border-line px-4 py-2 text-sm text-warm">{early}</p>;
-  if (!out.trace) {
-    const collecting = out.tracing || out.state === "sending" || out.state === "polling";
-    return (
-      <div>
-        {note}
-        <Spans out={out} />
+/** Why there are only log lines, and what to do about it. */
+function NoSteps({ doc, out }: { doc: FlowDoc; out: StepOutcome }) {
+  const otel = useStore((s) => s.otel);
+  // While listening there may still be some, and when it ended early the reason is shown.
+  if (out.spans?.length || (out.journeyState && out.journeyState !== "done")) return null;
+  const why = !doc.injectHeaders
+    ? `To see each step here, set trace.injectHeaders to true in ${doc.path}.`
+    : otel?.error
+      ? `Auxin can't show each step here: ${otel.error}`
+      : out.journeyState
+        ? "A running service is set to send its steps, but none came for this request."
+        : "To see each step here, start a service that uses OpenTelemetry from Auxin, with “Send OpenTelemetry traces to Auxin” on.";
+  return <p className="border-b border-line px-4 py-2 text-sm text-fg-3">{why}</p>;
+}
+
+function TraceView({ doc, out, pane, openStep }: { doc: FlowDoc; out: StepOutcome; pane: HTMLElement | null; openStep: OpenStep }) {
+  const early = !out.spans?.length && endedEarly(out);
+  const collecting = out.tracing || isInFlight(out);
+  return (
+    <div>
+      {early && <p className="border-b border-line px-4 py-2 text-sm text-warm">{early}</p>}
+      {out.trace && <NoSteps doc={doc} out={out} />}
+      <Spans out={out} pane={pane} openStep={openStep} />
+      {out.trace ? (
+        <LogLines out={out} trace={out.trace} injected={doc.injectHeaders} />
+      ) : (
         <p className="flex items-center gap-2 px-4 py-4 text-sm text-fg-3">
           {collecting && <StatusMark status="starting" size={12} className="text-warm" />}
           {collecting ? "Collecting log lines from your services…" : "Log lines weren't collected for this request."}
         </p>
-      </div>
-    );
-  }
-  const t = out.trace;
+      )}
+    </div>
+  );
+}
+
+function LogLines({ out, trace: t, injected }: { out: StepOutcome; trace: TraceResult; injected: boolean }) {
+  const [only, setOnly] = useState<string | null>(null);
+  const [showNearby, setShowNearby] = useState(false);
+  const services = useStore(selectServices);
+  const colorOf = (id: string) => SERVICE_COLORS[services.find((s) => s.id === id)?.color ?? 9];
   const pick = (ls: TraceLine[]) => (only ? ls.filter((l) => l.service === only) : ls);
   const lines = showNearby ? [...pick(t.lines), ...pick(t.nearby)].sort((a, b) => a.ts - b.ts) : pick(t.lines);
   const t0 = Math.min(out.sentAt, lines[0]?.ts ?? out.sentAt);
   const total = Math.max(1, ...t.hops.map((h) => h.ms));
 
   return (
-    <div>
-      {note}
+    <>
+      {!!out.spans?.length && <div className="px-4 pt-2.5 pb-0.5 text-xs font-semibold tracking-wider text-fg-3 uppercase">Log lines</div>}
       {t.hops.length > 0 && (
         <div className="grid gap-1 border-b border-line px-4 py-3">
           {t.hops.map((h, i) => (
@@ -766,8 +817,6 @@ function TraceView({ out, injected }: { out: StepOutcome; injected: boolean }) {
           ))}
         </div>
       )}
-      <Spans out={out} />
-      {!!out.spans?.length && <div className="px-4 pt-2.5 pb-0.5 text-xs font-semibold tracking-wider text-fg-3 uppercase">Log lines</div>}
       {lines.length ? (
         <div className="py-1.5 font-mono text-sm leading-[18px] select-text">
           {lines.map((l, i) => (
@@ -821,7 +870,7 @@ function TraceView({ out, injected }: { out: StepOutcome; injected: boolean }) {
           {t.unavailable.length > 1 ? "them" : "it"}.
         </p>
       )}
-    </div>
+    </>
   );
 }
 

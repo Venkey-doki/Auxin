@@ -1,0 +1,75 @@
+import { useEffect, useLayoutEffect, useRef } from "react";
+
+/**
+ * Keeps what the reader is on where it is on screen while rows come in or grow above it: what's
+ * under the pointer, else what has the focus, else an opened row. WebKit has no scroll anchoring
+ * of its own, and Chromium's picks another element.
+ *
+ * `box` scrolls, and has one child with everything in it. A sticky header in there stays in place by
+ * itself. `onSettled` hears after each change how far down the rows above pushed.
+ */
+export function useSteady(box: HTMLElement | null, onSettled: (pushed: number) => void) {
+  const settled = useRef(onSettled);
+  useLayoutEffect(() => {
+    settled.current = onSettled;
+  });
+
+  useEffect(() => {
+    const content = box?.firstElementChild as HTMLElement | null | undefined;
+    if (!box || !content) return;
+    // A pointer that only rests here while rows come in isn't on any of them, so it counts once it moves.
+    let pointer: { x: number; y: number } | null = null;
+    let held: Element | undefined;
+    let place = 0;
+    /** Its place in the content, which scrolling doesn't change. */
+    const placeOf = (el: Element) => el.getBoundingClientRect().top + box.scrollTop;
+    const isRow = (el: Element | null | undefined) => !!el && content.contains(el) && el !== content && !el.closest("header");
+    const hold = () => {
+      const at = pointer && document.elementFromPoint(pointer.x, pointer.y);
+      // An icon or a text may be replaced; the row it's in stays.
+      const under = at?.closest('button, [role="listitem"]') ?? at;
+      held = [under, document.activeElement, content.querySelector('[aria-expanded="true"]')].find(isRow) ?? undefined;
+      if (held) place = placeOf(held);
+    };
+    const settle = () => {
+      const pushed = held?.isConnected ? placeOf(held) - place : 0;
+      if (pushed) {
+        const top = box.scrollTop + pushed;
+        // A short journey has no room to scroll, so make some.
+        content.style.minHeight = "";
+        if (top > box.scrollHeight - box.clientHeight) content.style.minHeight = `${top + box.clientHeight}px`;
+        box.scrollTop = top;
+      }
+      hold();
+      changes.takeRecords();
+      settled.current(pushed);
+    };
+    const move = (e: PointerEvent) => {
+      pointer = { x: e.clientX, y: e.clientY };
+      hold();
+    };
+    const leave = () => {
+      pointer = null;
+      hold();
+      if (!held) content.style.minHeight = "";
+    };
+
+    // Runs after React's changes and before they're painted.
+    const changes = new MutationObserver(settle);
+    box.style.setProperty("overflow-anchor", "none");
+    changes.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
+    box.addEventListener("pointermove", move);
+    box.addEventListener("pointerleave", leave);
+    box.addEventListener("focusin", hold);
+    box.addEventListener("scroll", hold);
+    return () => {
+      changes.disconnect();
+      box.style.removeProperty("overflow-anchor");
+      content.style.minHeight = "";
+      box.removeEventListener("pointermove", move);
+      box.removeEventListener("pointerleave", leave);
+      box.removeEventListener("focusin", hold);
+      box.removeEventListener("scroll", hold);
+    };
+  }, [box]);
+}
