@@ -44,14 +44,14 @@ const MAX_ATTRS: usize = 128;
 const MAX_EVENTS: usize = 32;
 const MAX_VALUE: usize = 16 * 1024;
 const CUT: &str = "… (cut at 16 KB)";
-/// Kept before others when a span has more than `MAX_ATTRS`: what the journey reads (src/flows/ai.ts, journey.ts and
-/// spans.ts), and who asked. OpenInference puts the prompt and the answer in `input.value` and `output.value`.
+/// Kept before others when a span has more than `MAX_ATTRS`: what the journey reads (src/flows/ai.ts, gaps.ts,
+/// journey.ts and spans.ts), and who asked. OpenInference puts the prompt and the answer in `input.value` and `output.value`.
 #[rustfmt::skip]
 const KEEP_FIRST: [&str; 37] = [
     "gen_ai.", "llm.", "langfuse.", "openinference.", "input.value", "output.value", "db.", "messaging.", "http.",
     "agent.name", "tool.name", "embedding.model_name", "operation.cost", "pydantic_ai.all_messages", "final_result",
     "tool_arguments", "tool_response", "session.id", "user.id", "url.", "server.", "net.peer.", "rpc.", "error.type",
-    "aws.queue_url", "aws.dynamodb.table_names", "celery.action", "bullmq.queue.name", "express.type", "koa.type",
+    "aws.queue_url", "aws.dynamodb.table_names", "celery.action", "bullmq.", "express.type", "koa.type",
     "hapi.type", "connect.type", "restify.type", "router.type", "nestjs.type", "fastify.type", "asgi.event.type",
 ];
 /// How many service names are remembered, and how many characters of each. Test runs and one-off
@@ -2006,7 +2006,12 @@ pub(crate) mod tests {
     /// The journey and its AI details go by these, so a span that is full of other attributes has to have them too.
     #[test]
     fn every_name_the_window_reads_is_kept() {
-        let sources = [include_str!("../../src/flows/ai.ts"), include_str!("../../src/flows/journey.ts"), include_str!("../../src/flows/spans.ts")];
+        let sources = [
+            include_str!("../../src/flows/ai.ts"),
+            include_str!("../../src/flows/gaps.ts"),
+            include_str!("../../src/flows/journey.ts"),
+            include_str!("../../src/flows/spans.ts"),
+        ];
         // Texts in there that look like names, but are values of attributes or names of spans.
         const OTHER: [&str; 5] = ["openai.chat", "microsoft.sql_server", "oracle.db", "pg.connect", "socket.io"];
         let is_name = |s: &&str| s.contains('.') && s.split('.').all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
