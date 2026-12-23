@@ -789,6 +789,7 @@ describe("following a request's trace", () => {
       ["in the office", "10.0.0.5", "10.0.0.6"],
       // Nothing says that these two are one.
       ["here and in a container", "localhost", "db"],
+      ["here and in the office", "localhost", "10.0.0.5"],
     ])("two servers are two nodes, whether they are seen at once or one after the other: %s", async (_, one, other) => {
       const [a, b] = [uses("gw", postgres(one)), uses("model", postgres(other))];
       const both = [`gw→postgres@${one}:5432`, `model→postgres@${other}:5432`];
@@ -797,6 +798,17 @@ describe("following a request's trace", () => {
       expect(await linksAfter([b], [a])).toEqual(both);
       useMap.setState({ file: { ...emptyTopology(), removed: [`postgres@${one}:5432`] } });
       expect(await linksAfter([a], [b])).toEqual([both[1]]);
+    });
+
+    it("a server that a file names isn't taken for another one", async () => {
+      const db = (key: string, endpoint: string) => ({ key, kind: "database" as const, label: "postgres", tech: "postgres", endpoint, evidence: [] });
+      // model's .env names a server in the office, and gw has one here that no file mentions.
+      useMap.setState({ discovery: { nodes: [db("postgres@10.0.0.5:5432", "10.0.0.5:5432")], edges: [] } });
+      const [here, office, other] = [uses("gw", postgres("localhost")), uses("model", postgres("10.0.0.5")), uses("gw", postgres("10.0.0.6"))];
+      expect(await linksAfter([here, office])).toEqual(["gw→postgres@localhost:5432", "model→postgres@10.0.0.5:5432"]);
+      // Compose has one here, and both use servers in the office.
+      useMap.setState({ discovery: { nodes: [db("db", "localhost:5432")], edges: [] } });
+      expect(await linksAfter([office], [other])).toEqual(["gw→postgres@10.0.0.6:5432", "model→postgres@10.0.0.5:5432"]);
     });
 
     it("a call to SQS or SNS that names no queue adds none", async () => {

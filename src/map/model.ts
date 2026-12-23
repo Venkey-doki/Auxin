@@ -10,7 +10,7 @@
  *   added or kept, things you removed, nodes you added, and positions.
  * Your edits always win: a removed link stays removed however often it's found again.
  */
-import { endpointOf, isSeenOnly, sameNode } from "../flows/targets";
+import { currentKey, endpointOf, isSeenOnly, sameNode } from "../flows/targets";
 import type { Service } from "../lib/types";
 
 export type NodeKind = "service" | "frontend" | "database" | "cache" | "queue" | "external";
@@ -152,7 +152,6 @@ export function mergeTopology(input: {
 }): { nodes: MapNode[]; edges: MapEdge[] } {
   const { root, services, discovery, observed, file } = input;
   const now = input.now ?? Date.now();
-  const removed = new Set(file.removed);
   const nodes = new Map<string, MapNode>();
 
   for (const svc of services) {
@@ -179,33 +178,31 @@ export function mergeTopology(input: {
         evidence: [...n.evidence],
       });
   }
-  // A server you kept from a run is named after its address, until discovery finds the same one.
+  // Your edits name a server that a run showed by its address. Discovery can find the same one under another name.
   const found = [...nodes.values()];
-  const renamed = new Map<string, string>();
+  const rename = (key: string) => currentKey(key, found);
   for (const n of file.nodes) {
-    if (nodes.has(n.key)) continue;
-    const tech = /^([^@]+)@/.exec(n.key)?.[1];
-    const same = tech && sameNode({ ...n, tech }, found);
-    if (same) renamed.set(n.key, same.key);
-    else nodes.set(n.key, { ...n, manual: true, evidence: [{ source: "manual", confidence: "manual", detail: "Added by you" }] });
+    if (!nodes.has(rename(n.key))) nodes.set(n.key, { ...n, manual: true, evidence: [{ source: "manual", confidence: "manual", detail: "Added by you" }] });
   }
+  const removed = new Set(file.removed);
   // Runs name a server by its address. Matched to the nodes above before removals, so that one you
   // removed is recognised instead of coming back under another name.
   const known = [...nodes.values()];
   // Some libraries don't tell the address. Those come last, to be matched to the servers that others named.
   const isVague = (o: Observation) => !!o.node && !endpointOf(o.node);
-  const seen = observed
+  const recent = observed
     .filter((o) => nodes.has(o.from) && !(now - Date.parse(o.lastSeen) > OBSERVED_TTL_MS))
-    .sort((a, b) => Number(isVague(a)) - Number(isVague(b)))
-    .map((o) => {
-      const evidence: Evidence = { source: o.source, confidence: "observed", detail: o.detail, lastSeen: o.lastSeen };
-      if (!o.node) return { from: o.from, to: o.to, evidence };
-      const to = sameNode(o.node, isVague(o) ? [...nodes.values()] : known)?.key ?? o.node.key;
-      const { kind, label, tech } = o.node;
-      if (!nodes.has(to)) nodes.set(to, { key: to, kind, label, tech, endpoint: endpointOf(o.node), manual: false, evidence: [] });
-      nodes.get(to)!.evidence.push(evidence);
-      return { from: o.from, to, evidence };
-    });
+    .sort((a, b) => Number(isVague(a)) - Number(isVague(b)));
+  const servers = recent.flatMap((o) => o.node ?? []);
+  const seen = recent.map((o) => {
+    const evidence: Evidence = { source: o.source, confidence: "observed", detail: o.detail, lastSeen: o.lastSeen };
+    if (!o.node) return { from: o.from, to: o.to, evidence };
+    const to = sameNode(o.node, isVague(o) ? [...nodes.values()] : known, servers)?.key ?? o.node.key;
+    const { kind, label, tech } = o.node;
+    if (!nodes.has(to)) nodes.set(to, { key: to, kind, label, tech, endpoint: endpointOf(o.node), manual: false, evidence: [] });
+    nodes.get(to)!.evidence.push(evidence);
+    return { from: o.from, to, evidence };
+  });
   for (const k of removed) if (!file.nodes.some((n) => n.key === k)) nodes.delete(k);
 
   const edges = new Map<string, MapEdge>();
@@ -221,7 +218,7 @@ export function mergeTopology(input: {
   for (const e of discovery?.edges ?? []) add(e.from, e.to, e.kind, e.evidence);
   for (const o of seen) add(o.from, o.to, kindTo(nodes.get(o.to)?.kind), [o.evidence]);
   for (const e of file.edges) {
-    const [from, to] = [e.from, e.to].map((k) => renamed.get(k) ?? k);
+    const [from, to] = [rename(e.from), rename(e.to)];
     // One you removed since is only listed as removed by its new name; the file still has the old one.
     if ((from !== e.from || to !== e.to) && removed.has(edgeKey({ from, to }))) continue;
     add(from, to, e.kind, [{ source: "manual", confidence: "manual", detail: "Added or kept by you" }]);

@@ -197,18 +197,38 @@ describe("what runs showed", () => {
       expect(infra(r)).toEqual([orders.key]);
     });
 
+    it("a server on this machine is none of those at an IP address, whichever of them a file names", () => {
+      const seen = [used("api", postgres("localhost:5432")), used("worker", postgres("10.0.0.5:5432")), used("web", postgres("10.0.0.6:5432"))];
+      const own = (from: string, at: string) => `${from}→postgres@${at}:5432`;
+      const env = (at: string): Discovery => ({ nodes: [{ ...postgres(at), endpoint: at, evidence: ev("env", "inferred") }], edges: [] });
+      const each = [own("api", "localhost"), own("web", "10.0.0.6"), own("worker", "10.0.0.5")];
+      for (const found of [none, env("10.0.0.5:5432"), env("localhost:5432")]) expect(Object.keys(conf(withDiscovery(found, seen)))).toEqual(each);
+      const compose: Discovery = { nodes: discovery.nodes, edges: [] };
+      expect(Object.keys(conf(withDiscovery(compose, seen)))).toEqual(["api→postgres", each[1], each[2]]);
+    });
+
+    it("two are never taken for the same node, in whatever order they were seen", () => {
+      const at = (host: string) => ({ ...redis, key: `redis@${host}:6379` });
+      const byHand = addNode(emptyTopology(), { key: "redis", kind: "cache", label: "Redis" });
+      const [a, b] = [used("api", at("a.example.com")), used("worker", at("b.example.com"))];
+      const both = ["api→redis@a.example.com:6379", "worker→redis@b.example.com:6379"];
+      expect(Object.keys(conf(withDiscovery(none, [a], byHand)))).toEqual(["api→redis"]);
+      expect(Object.keys(conf(withDiscovery(none, [a, b], byHand)))).toEqual(both);
+      expect(Object.keys(conf(withDiscovery(none, [b, a], byHand)))).toEqual(both);
+      // Keeping one makes no difference to the other, also once it isn't seen any more.
+      const kept = keepEdge(byHand, "api", a.to, "cache", withDiscovery(none, [a, b], byHand).nodes);
+      for (const seen of [[a, b], [b]]) expect(Object.keys(conf(withDiscovery(none, seen, kept)))).toEqual(both);
+      // A container goes by one other name at most.
+      const names = [used("api", at("my-redis")), used("worker", at("other-redis"))];
+      expect(Object.keys(conf(withDiscovery(composeRedis, names)))).toEqual(["api→redis@my-redis:6379", "worker→redis@other-redis:6379"]);
+    });
+
     it("one that was taken for the only server of its kind gets its own node once a file names it", () => {
-      const seen = [used("api", { ...redis, key: "redis@10.0.0.7:6379" })];
+      const own = { ...redis, key: "redis@my-redis:6379" };
+      const seen = [used("api", own)];
       expect(conf(withDiscovery(composeRedis, seen))).toEqual({ "api→cache": "observed" });
-      const lan = {
-        key: "redis@10.0.0.7:6379",
-        kind: "cache" as const,
-        label: "redis",
-        tech: "redis",
-        endpoint: "10.0.0.7:6379",
-        evidence: ev("env", "inferred"),
-      };
-      expect(conf(withDiscovery({ ...composeRedis, nodes: [...composeRedis.nodes, lan] }, seen))).toEqual({ "api→redis@10.0.0.7:6379": "observed" });
+      const env = { ...own, endpoint: "my-redis:6379", evidence: ev("env", "inferred") };
+      expect(conf(withDiscovery({ ...composeRedis, nodes: [...composeRedis.nodes, env] }, seen))).toEqual({ "api→redis@my-redis:6379": "observed" });
     });
   });
 
@@ -265,6 +285,14 @@ describe("what runs showed", () => {
     it("stays a node of its own when discovery finds another server, and so does one you added by name", () => {
       const other: Discovery = { nodes: [{ ...composeRedis.nodes[0], endpoint: "localhost:6380" }], edges: [] };
       expect(infra(withDiscovery(other, [], kept))).toEqual(["cache", redis.key]);
+      for (const key of ["redis@10.0.0.6:6379", "redis@my-redis:6379", "redis@redis"]) {
+        const mine = { ...redis, key };
+        const file = keepEdge(emptyTopology(), "api", key, "cache", withDiscovery(without, [used("api", mine)]).nodes);
+        for (const seen of [[], [used("api", mine)]]) {
+          const r = withDiscovery(composeRedis, seen, file);
+          expect([infra(r), conf(r)]).toEqual([["cache", key], { [`api→${key}`]: "manual" }]);
+        }
+      }
       const byHand = addNode(emptyTopology(), { key: "redis", kind: "cache", label: "Redis", endpoint: "localhost:6379" });
       expect(infra(withDiscovery(composeRedis, [], byHand))).toEqual(["cache", "redis"]);
     });

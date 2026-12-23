@@ -22,6 +22,8 @@ let root: Root;
 let host: HTMLElement;
 const button = (name: string) => [...host.querySelectorAll("button")].find((b) => b.textContent.trim() === name || b.getAttribute("aria-label") === name)!;
 const click = (el: Element) => act(() => void el.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+/** The links that are drawn, by node key. */
+const links = () => [...host.querySelectorAll("button")].flatMap((b) => /^(\S+ to \S+): .* source/.exec(b.getAttribute("aria-label") ?? "")?.[1] ?? []).sort();
 const infrastructure = () => host.querySelector('[aria-label="Infrastructure"]')!.textContent;
 
 beforeEach(() => {
@@ -65,5 +67,18 @@ describe("a server seen in traces, on the Map screen", () => {
     expect(infrastructure()).toContain("Removed by youredis@localhost:6379");
     click(button("Bring back"));
     expect(infrastructure()).toContain("used by api");
+  });
+
+  it("keeps its own link when you keep the one to a server elsewhere, and the other way round", () => {
+    const office = { ...node, key: "redis@10.0.0.6:6379" };
+    act(() => useStore.setState({ detected: [service("api"), service("model")] }));
+    act(() => recordObserved("/w", [{ from: "model", to: office.key, source: "otel", detail: "", node: office }]));
+    for (const link of [`api to ${node.key}`, `model to ${office.key}`]) {
+      act(() => useMap.setState({ file: emptyTopology() }));
+      click(host.querySelector(`[aria-label^="${link}"]`)!);
+      click(button("Keep link"));
+      expect(links()).toEqual([`api to ${node.key}`, `model to ${office.key}`]);
+      expect(infrastructure()).toMatch(/10\.0\.0\.6:6379.*used by model.*localhost:6379.*used by api/);
+    }
   });
 });
