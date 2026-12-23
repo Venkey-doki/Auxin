@@ -88,7 +88,13 @@ is a manual check. The website links to GitHub's stable
 File names must therefore not contain the version (set them in the workflow).
 
 The version lives in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`,
-`cli/Cargo.toml` and `package.json`; bump all four before tagging.
+`cli/Cargo.toml` and `package.json`; bump all four before tagging. The lock files repeat it,
+and `npm run build:app` stops if `cli/Cargo.lock` has the old one, so update them too:
+
+```bash
+cargo update --workspace --manifest-path src-tauri/Cargo.toml
+cargo update --workspace --manifest-path cli/Cargo.toml
+```
 
 ### The command line tool
 
