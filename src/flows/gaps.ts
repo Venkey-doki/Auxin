@@ -240,10 +240,16 @@ await context.with(propagation.extract(context.active(), trace), () => handleMes
 /** Without it Auxin goes on as before: it looks for OpenTelemetry only when it scans the folder, and only in files such as requirements.txt. */
 const SWITCH = `# and turn on "Send OpenTelemetry traces to Auxin", then start it again`;
 
+/**
+ * In Node, ES modules need the loader hook: without it a server on `node:http` sends nothing. It isn't for every
+ * service, since `tsx` then loses the spans of a CommonJS one. pnpm finds it only if its package is installed by name.
+ */
 const OTEL: Record<Language, string> = {
-  node: `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node
+  node: `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node @opentelemetry/instrumentation
 # then, in the service's settings in Auxin, add this variable
 NODE_OPTIONS=--require @opentelemetry/auto-instrumentations-node/register
+# with "type": "module" in package.json, or .mjs files, also put this at its end, after a space
+--experimental-loader=@opentelemetry/instrumentation/hook.mjs
 ${SWITCH}`,
   python: `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 opentelemetry-bootstrap -a install

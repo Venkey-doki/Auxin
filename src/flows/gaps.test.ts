@@ -412,9 +412,11 @@ describe("a call to a service without OpenTelemetry", () => {
   it("has lines that add OpenTelemetry, by the service's kind", () => {
     const lines = (kind: string) => gapsOf([call()], { billing: "none" }, { ...known, kinds: { billing: kind } })[0].snippet;
     expect(lines("node")).toBe(
-      `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node
+      `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node @opentelemetry/instrumentation
 # then, in the service's settings in Auxin, add this variable
 NODE_OPTIONS=--require @opentelemetry/auto-instrumentations-node/register
+# with "type": "module" in package.json, or .mjs files, also put this at its end, after a space
+--experimental-loader=@opentelemetry/instrumentation/hook.mjs
 # and turn on "Send OpenTelemetry traces to Auxin", then start it again`,
     );
     expect(lines("python")).toBe(
