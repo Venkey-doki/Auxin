@@ -19,9 +19,11 @@ pub fn up(target: Option<&str>) -> Result<(), Error> {
         request("up", target_args(target), |event, data| {
             // Hanging up would cancel the start, so a reader that leaves (`| head -1`) only
             // misses the rest of the progress.
+            let text = |field: &str| plain(data[field].as_str().unwrap_or_default());
             let _ = match event {
                 "stage" => out.line(&stage(data)),
-                "ready" => out.line(&format!("  {} {} is ready", out.paint(GREEN, "✓"), plain(data["service"].as_str().unwrap_or_default()))),
+                "ready" => out.line(&format!("  {} {} is ready", out.paint(GREEN, "✓"), text("service"))),
+                "doubt" => out.line(&format!("  {} {} may not be ready: {}", out.paint(YELLOW, "!"), text("service"), text("why"))),
                 _ => Ok(()),
             };
             Ok(())
@@ -34,10 +36,17 @@ pub fn up(target: Option<&str>) -> Result<(), Error> {
         }
         other => other?,
     };
-    out.line(&match names(&result["services"]).len() {
-        0 => "Nothing to start.".into(),
+    let in_doubt = names(&result["inDoubt"]);
+    let ready = match names(&result["services"]).len().saturating_sub(in_doubt.len()) {
+        0 if in_doubt.is_empty() => "Nothing to start.".into(),
+        0 => return out.line(&format!("{} may not be ready.", in_doubt.join(", "))),
         1 => "1 service is ready.".into(),
         n => format!("{n} services are ready."),
+    };
+    out.line(&match &in_doubt[..] {
+        [] => ready,
+        [one] => format!("{ready} This one may not be: {one}."),
+        several => format!("{ready} These may not be: {}.", several.join(", ")),
     })
 }
 

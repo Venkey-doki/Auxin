@@ -184,6 +184,32 @@ mod with_the_app {
     }
 
     #[test]
+    fn up_says_which_service_may_not_be_ready_and_why() {
+        let why = "Waiting for port 3000. It's still running, so the start went on after 60 s.";
+        let app = App::start(move |_, conn| {
+            conn.event("stage", json!({ "stage": 1, "of": 2, "services": ["db"] }));
+            conn.event("doubt", json!({ "service": "db", "why": why }));
+            conn.event("stage", json!({ "stage": 2, "of": 2, "services": ["orders"] }));
+            conn.event("ready", json!({ "service": "orders" }));
+            conn.ok(json!({ "services": ["db", "orders"], "inDoubt": ["db"] }));
+        });
+        let output = app.run(&["up", "checkout"]);
+        assert_eq!(
+            stdout(&output),
+            format!(
+                "Starting 1 of 2: db\n  ! db may not be ready: {why}\nStarting 2 of 2: orders\n  ✓ orders is ready\n\
+                 1 service is ready. This one may not be: db.\n"
+            )
+        );
+        assert_eq!((output.status.code(), stderr(&output).as_str()), (Some(0), ""));
+
+        let app = App::start(|_, conn| conn.ok(json!({ "services": ["db", "orders", "web"], "inDoubt": ["db", "web"] })));
+        assert_eq!(stdout(&app.run(&["up"])), "1 service is ready. These may not be: db, web.\n");
+        let app = App::start(|_, conn| conn.ok(json!({ "services": ["db"], "inDoubt": ["db"] })));
+        assert_eq!(stdout(&app.run(&["up", "db"])), "db may not be ready.\n");
+    }
+
+    #[test]
     fn up_exits_1_and_names_the_service_that_failed() {
         let app = App::start(|_, conn| {
             conn.event("stage", json!({ "stage": 1, "of": 2, "services": ["orders"] }));

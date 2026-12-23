@@ -31,7 +31,7 @@ A start fails when a service crashes, is stopped, isn't ready within 60 s (excep
 
 1. **The system.** `ps` and `lsof` say which ports a service's process group, and everything started from it, listens on. A port that something else has never counts.
 2. **The port it was told to use**, in its command, its `PORT` variable or its `.env`.
-3. **Hints:** the ports its log names, and the one it had last time with the same command. They make Auxin wait, but don't fail a start: if the service still runs after 60 s, the start goes on, and a notice and the service's log say what was missing.
+3. **Hints:** the ports its log names, and the one it had last time with the same command. They make Auxin wait, but don't fail a start: if the service still runs after 60 s, the start goes on, and a notice, the service's log and `auxin up` say what was missing.
 
 | The service | Ready |
 |---|---|

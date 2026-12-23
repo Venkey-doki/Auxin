@@ -253,6 +253,50 @@ describe("up", () => {
     });
   });
 
+  it("says which service may not be ready, and why, as the app's own notice does", async () => {
+    await open();
+    const up = ask("up", { target: "checkout" });
+    await pass(100);
+    print("/w/db", "Starting server on http://localhost:3000"); // and nodemon stays up when that fails
+    await pass(60_300);
+    const why = "Waiting for port 3000. It's still running, so the start went on after 60 s.";
+    expect(useStore.getState().toasts).toMatchObject([{ title: "db may not be ready", detail: why }]);
+    const late = ask("up", { target: "checkout" });
+    await pass(3000);
+    expect(up.replies()).toEqual([
+      { event: "stage", data: { stage: 1, of: 2, services: ["db"] } },
+      { event: "doubt", data: { service: "db", why } },
+      { event: "stage", data: { stage: 2, of: 2, services: ["orders"] } },
+      { event: "ready", data: { service: "orders" } },
+      { ok: true, result: { services: ["db", "orders"], inDoubt: ["db"] } },
+    ]);
+    // One that joins later has missed that, but not the result.
+    expect(late.replies().slice(1)).toEqual(up.replies().slice(3));
+  });
+
+  it("no longer doubts a service that got ready after a restart", async () => {
+    await open();
+    const up = ask("up", { target: "checkout" });
+    await pass(100);
+    print("/w/db", "Starting server on http://localhost:3000");
+    await pass(60_300);
+    print("/w/orders", "Starting server on http://localhost:4000");
+    void restartService("/w/db");
+    await pass(100);
+    emit("/w/db", "stopped");
+    await pass(100);
+    print("/w/db", "Starting server on http://localhost:3000");
+    rust.open.add(3000);
+    await pass(300);
+    rust.open.add(4000);
+    await pass(300);
+    expect(up.replies().slice(-3)).toEqual([
+      { event: "ready", data: { service: "db" } },
+      { event: "ready", data: { service: "orders" } },
+      { ok: true, result: { services: ["db", "orders"] } },
+    ]);
+  });
+
   it("names a single service in the app's own notice", async () => {
     await open([service("db", { defaultCommand: null })]);
     const up = ask("up", { target: "db" });

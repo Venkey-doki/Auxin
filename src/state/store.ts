@@ -47,8 +47,18 @@ interface State {
   sidebarCollapsed: boolean;
   /** The OpenTelemetry receiver, once known. */
   otel: OtelStatus | null;
-  /** Groups being started, by group id: the current stage (from 1) and the ids of the services it waits for. */
-  launches: Record<string, { stage: number; of: number; waitingFor: string[] }>;
+  /** Groups being started, by group id. */
+  launches: Record<string, Launch>;
+}
+
+interface Launch {
+  /** The current one, from 1. */
+  stage: number;
+  of: number;
+  /** The ids of the services it waits for. */
+  waitingFor: string[];
+  /** Why services that the start went on with may not be ready, by id. */
+  doubts?: Record<string, string | undefined>;
 }
 
 const EMPTY: Config = { version: 1, workspaces: [], activeWorkspaceId: null };
@@ -794,16 +804,20 @@ async function runStages(
   const notStartedBecause = new Map<string, string>();
   const started = new Set<string>();
 
-  const waitingFor = (change: (ids: string[]) => string[]) =>
-    set((s) => ({ launches: { ...s.launches, [id]: { ...s.launches[id], waitingFor: change(s.launches[id].waitingFor) } } }));
+  const progress = (change: (launch: Launch) => Partial<Launch>) =>
+    set((s) => ({ launches: { ...s.launches, [id]: { ...s.launches[id], ...change(s.launches[id]) } } }));
 
   const ready = new Set<string>();
   const becomeReady = async (sid: string): Promise<string | null> => {
-    const why = await waitReady(services.get(sid)!, ruleOf(sid), signal);
+    let doubt: string | undefined;
+    const why = await waitReady(services.get(sid)!, ruleOf(sid), signal, (d) => (doubt = d));
     // Once cancelled, this group's progress is gone, or belongs to a newer start.
     if (why || signal.aborted) return why ?? "cancelled";
     ready.add(sid);
-    waitingFor((ids) => ids.filter((x) => x !== sid));
+    progress(({ waitingFor, doubts }) => ({
+      waitingFor: waitingFor.filter((x) => x !== sid),
+      doubts: doubt || doubts ? { ...doubts, [sid]: doubt } : undefined,
+    }));
     return null;
   };
 
@@ -824,7 +838,7 @@ async function runStages(
       ready.delete(sid);
       const again = becomeReady(sid).then((problem) => void (problem && !signal.aborted && lose(sid, problem)));
       comingBack = Promise.all([comingBack, again]);
-      waitingFor((ids) => [...ids, sid]);
+      progress(({ waitingFor }) => ({ waitingFor: [...waitingFor, sid] }));
     }
   });
 
@@ -832,7 +846,7 @@ async function runStages(
     cancelled: () => signal.aborted,
     start: async (sid) => {
       const stage = stages.findIndex((ids) => ids.includes(sid));
-      set((s) => ({ launches: { ...s.launches, [id]: { stage: stage + 1, of: stages.length, waitingFor: stages[stage] } } }));
+      progress(() => ({ stage: stage + 1, of: stages.length, waitingFor: stages[stage] }));
       // It starts with the command it has by now, which also says where to look for it.
       services.set(sid, serviceById(sid) ?? services.get(sid)!);
       const why = await startInOrder(services.get(sid)!, ruleOf(sid), signal);
@@ -911,8 +925,8 @@ async function startInOrder(svc: Service, rule: ReadyRule, signal: AbortSignal):
   return error ? `${name} couldn't start: ${error}` : `${name} was stopped`;
 }
 
-/** Waits until a started service counts as ready. Returns why it doesn't, if so. */
-async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal): Promise<string | null> {
+/** Waits until a started service counts as ready. Returns why it doesn't, if so. Tells `inDoubt` why it may not be, if that's only likely. */
+async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal, inDoubt: (why: string) => void): Promise<string | null> {
   const { id, name } = svc;
   // Outside Auxin its output can't be seen, but its ports can. They only say something if it runs what we know.
   if (get().runtime[id].external && (rule.kind === "auto" || rule.kind === "log")) {
@@ -968,6 +982,7 @@ async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal): Pr
         toast("info", `${name} may not be ready`, doubt);
         // The toast is gone within seconds.
         systemLog(id, `It may not be ready. ${doubt}`);
+        inDoubt(doubt);
         return null;
       }
       return `${name} didn't become ready in ${READY_LIMIT_MS / 1000} s. ${what}`;
