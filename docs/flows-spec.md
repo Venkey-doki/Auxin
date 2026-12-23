@@ -314,7 +314,7 @@ Measured on 2026-12-23 with the real libraries and brokers, set up without code 
 
 The broker for Kafka was Redpanda, and SQS was a local stand-in (goaws), not Amazon's. Not run: `@confluentinc/kafka-javascript`. Neither it nor the Node instrumentations mention each other, so its messages are not expected to show at all.
 
-The Node services in `fixtures/journey` are CommonJS. Rewritten as ES modules and started with the loader hook (see above), they gave the same journeys and notes in all 14 cases. Without the hook, only BullMQ and one of the two SQS cases did, and the others showed nothing. That was run once by hand, on 2026-12-24; `capture.mjs` doesn't do it.
+The Node services in `fixtures/journey` are CommonJS. Rewritten as ES modules and started with the loader hook (see above), they gave the same journeys and notes in all 14 cases. Without the hook none of them can be relied on, BullMQ included: the API sent nothing until a library loaded `http` with `require`, which here was its first SQS call. The requests after that one showed, some only in part. That was run by hand, on 2026-12-24; `capture.mjs` doesn't do it.
 
 ### 5.1 Tagging the request
 
