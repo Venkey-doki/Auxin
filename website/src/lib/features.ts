@@ -131,7 +131,7 @@ export const AREAS: FeatureArea[] = [
         items: [
           {
             name: "The auxin command",
-            body: "Comes with the app and controls it while it's open. Install it from ⌘K, or from the Auxin menu on macOS.",
+            body: "Comes with the app and controls it while it's open. Install it from ⌘K (Ctrl+K on Windows and Linux), or from the Auxin menu on macOS.",
             token: "Install command line tool",
           },
           {

@@ -105,6 +105,9 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
         <li>
           In a flow, <K>⌘↵</K> sends the open request and <K>⌘⇧↵</K> runs the whole flow.
         </li>
+        <li>
+          On Windows and Linux, press <K>Ctrl</K> instead of <K>⌘</K>.
+        </li>
       </ul>
     ),
   },
@@ -213,8 +216,8 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <p>
-          The <C>auxin</C> command controls the open app. Pick <B>Install command line tool</B> in <K>⌘K</K>, or in the Auxin menu on macOS. It goes into{" "}
-          <C>~/.local/bin</C>, and Auxin tells you if your terminal won't find it there.
+          The <C>auxin</C> command controls the open app. Pick <B>Install command line tool</B> in <K>⌘K</K> (<K>Ctrl+K</K> on Windows and Linux), or in the
+          Auxin menu on macOS. It goes into <C>~/.local/bin</C>, and Auxin tells you if your terminal won't find it there.
         </p>
         <ul>
           <li>
