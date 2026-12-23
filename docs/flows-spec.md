@@ -25,7 +25,7 @@ It must work for any project:
 | `delay` | that much time has passed |
 | `exit` | it finished with code 0 |
 
-A start fails when a service crashes, is stopped, isn't ready within 60 s (except with `delay`), or was told to use a port that something else has. That includes one that was ready already, as long as others are waited for. The message says why, and what never started; services already started keep running. One that has been up for over 60 s is ready, unless its rule is `exit`. One that is restarted has to get ready again. Order and rules are those from when the start began; a service's command and variables, those from when its turn comes.
+A start fails when a service crashes, is stopped, isn't ready within 60 s (except with `delay`), or was told to use a port that something else has. That includes one that was ready already, as long as others are waited for. The message says why, and what never started; services already started keep running. One that has been up for over 60 s is ready, unless its rule is `exit`; if an earlier start went on without knowing that it's up, and that still can't be told, the notice is given again. One that is restarted has to get ready again. Order and rules are those from when the start began; a service's command and variables, those from when its turn comes.
 
 **The automatic rule** trusts, in this order:
 

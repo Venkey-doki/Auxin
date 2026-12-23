@@ -2244,6 +2244,31 @@ describe("when a service doesn't become ready", () => {
     }
   });
 
+  it("never fails the next start over what an earlier one went on with", async () => {
+    await setup([service("orders"), service("api")], { stages: [["orders"], ["api"]], lastPort: { orders: 3000 } });
+    start();
+    await pass(63_000);
+    expect(rust.started).toEqual(["orders", "api"]);
+    taken(3000);
+    const again = start();
+    await pass(300);
+    expect(again.result).toEqual({ status: "ready" });
+    expect(toasts().pop()).toEqual([
+      "orders may not be ready",
+      "Port 3000 is already in use by another program. It's still running, so the start went on after 60 s.",
+    ]);
+    // Restarted, it's a new run, which gets its own 60 s.
+    void restartService("orders");
+    emit("orders", "stopped");
+    rust.ports.delete(3000);
+    const restarted = start();
+    await pass(50_000);
+    expect(restarted.result).toBeUndefined();
+    opens("orders", 3000);
+    await pass(300);
+    expect(restarted.result).toEqual({ status: "ready" });
+  });
+
   it("one that names another port no longer wants the one it had last time, whoever has that now", async () => {
     taken(3000, 7233);
     await setup([service("jobs"), service("api")], { stages: [["jobs"], ["api"]], lastPort: { jobs: 3000 } });

@@ -501,6 +501,8 @@ interface Run {
   again?: boolean;
   /** Ports that were open before it began. */
   before?: Set<number>;
+  /** Whether a start went on with it without knowing that it's up. */
+  doubted?: boolean;
   /** Whether it was started outside Auxin, with another command than the one set here. */
   other?: boolean;
 }
@@ -951,8 +953,12 @@ async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal, inD
     rule = latestRun.get(id)?.other ? { kind: "delay", ms: ALIVE_MS } : { kind: "auto" };
   }
   let began = Date.now();
-  // Up for longer than we'd wait: it counts as ready, as its log may no longer go back that far.
-  if (rule.kind !== "exit" && get().runtime[id].status === "running" && upFor(get().runtime[id]) >= READY_LIMIT_MS) return null;
+  // Up for longer than we'd wait: it counts as ready, as its log may no longer go back that far. One that a start went
+  // on with in doubt is looked at once more, as nothing may have changed.
+  if (rule.kind !== "exit" && get().runtime[id].status === "running" && upFor(get().runtime[id]) >= READY_LIMIT_MS) {
+    if (rule.kind !== "auto" || !latestRun.get(id)?.doubted) return null;
+    began = 0;
+  }
 
   /** What there was to see, and since when. */
   let sight: { of: string; since: number } | undefined;
@@ -995,12 +1001,14 @@ async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal, inD
     if (rule.kind !== "delay" && Date.now() - began >= READY_LIMIT_MS) {
       let what = rule.kind === "log" ? `Waiting for its log to say "${rule.text}".` : "Waiting for it to finish.";
       if (look) what = lacked != null ? `${await look.inUse(lacked)}.` : whyNotUp(look);
-      if (look && auto && r.status !== "starting" && mayBeUp(look, finished)) {
+      if (look && auto && r.status !== "starting" && (!began || mayBeUp(look, finished))) {
         const doubt = `${what} It${finished ? " finished without an error" : "'s still running"}, so the start went on after ${READY_LIMIT_MS / 1000} s.`;
         toast("info", `${name} may not be ready`, doubt);
         // The toast is gone within seconds.
         systemLog(id, `It may not be ready. ${doubt}`);
         inDoubt(doubt);
+        const run = latestRun.get(id);
+        if (run) run.doubted = true;
         return null;
       }
       return `${name} didn't become ready in ${READY_LIMIT_MS / 1000} s. ${what}`;

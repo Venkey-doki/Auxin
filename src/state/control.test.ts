@@ -274,6 +274,25 @@ describe("up", () => {
     expect(late.replies().slice(1)).toEqual(up.replies().slice(3));
   });
 
+  it("says so again for as long as that hasn't changed", async () => {
+    await open();
+    ask("up", { target: "checkout" });
+    await pass(100);
+    print("/w/db", "Starting server on http://localhost:3000");
+    await pass(66_000);
+    for (let i = 0; i < 2; i++) {
+      const again = ask("up", { target: "checkout" });
+      await pass(300);
+      expect(again.replies()[1]).toMatchObject({ event: "doubt", data: { service: "db" } });
+      expect(again.replies().pop()).toEqual({ ok: true, result: { services: ["db", "orders"], inDoubt: ["db"] } });
+    }
+    rust.open.add(3000);
+    const up = ask("up", { target: "checkout" });
+    await pass(300);
+    expect(up.replies()[1]).toEqual({ event: "ready", data: { service: "db" } });
+    expect(up.replies().pop()).toEqual({ ok: true, result: { services: ["db", "orders"] } });
+  });
+
   it("no longer doubts a service that got ready after a restart", async () => {
     await open();
     const up = ask("up", { target: "checkout" });
