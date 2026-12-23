@@ -17,6 +17,7 @@ import {
   useStore,
 } from "../state/store";
 import { LogView } from "./LogView";
+import { ReadyWhen } from "./StartOrder";
 import { Ticket } from "./Ticket";
 import { Button, cx, Field, IconButton, inputClass, Seg, SegButton, Switch, TopBar } from "./ui";
 
@@ -181,7 +182,7 @@ function ServiceSettings({ service }: { service: Service }) {
   };
   const env = service.env;
   // Remembered ports and saved commands aren't customisations to reset.
-  const customized = !!override && Object.keys(override).some((k) => k !== "lastPort" && k !== "savedCommands");
+  const customized = !!override && Object.entries(override).some(([k, v]) => v !== undefined && k !== "lastPort" && k !== "savedCommands");
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
@@ -254,6 +255,17 @@ function ServiceSettings({ service }: { service: Service }) {
               onPick={(c) => saveCommand(c)}
             />
           )}
+        </Block>
+
+        <Block>
+          <div className="grid gap-1">
+            <span className="text-sm font-semibold text-fg-2">When it's ready</span>
+            <span className="text-sm text-fg-3">
+              A group that starts in order waits for this before it starts the services after this one. Automatic goes by its port, or by staying up for 2 s
+              when the port isn't known.
+            </span>
+          </div>
+          <ReadyWhen service={service} />
         </Block>
 
         <Block className="sm:grid-cols-2">

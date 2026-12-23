@@ -27,6 +27,17 @@ export interface DetectedService {
   otelServiceName?: string | null;
 }
 
+/** How to tell that a service a group just started is ready for the ones after it. */
+export type ReadyRule =
+  /** Its port accepts connections; without a known port, it has stayed up for 2 s. */
+  | { kind: "auto" }
+  | { kind: "port"; port: number }
+  /** It printed this text (plain text, any case). */
+  | { kind: "log"; text: string }
+  | { kind: "delay"; ms: number }
+  /** It finished with code 0, like a migration. */
+  | { kind: "exit" };
+
 /** User edits layered over detection; keyed by service id (its path). */
 export interface ServiceOverride {
   name?: string;
@@ -41,6 +52,8 @@ export interface ServiceOverride {
   lastPort?: number;
   /** Send its OpenTelemetry traces to Auxin (defaults to on when it uses an SDK). */
   otel?: boolean;
+  /** When a group start counts it as ready (defaults to automatic). */
+  ready?: ReadyRule;
 }
 
 export interface ManualService {
@@ -56,6 +69,8 @@ export interface Group {
   name: string;
   serviceIds: string[];
   layout: GroupLayout;
+  /** Start order: each stage starts once the one before is ready. Absent: all start together. */
+  stages?: string[][];
 }
 
 /**

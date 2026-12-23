@@ -126,8 +126,13 @@ fn otel_spans(otel: State<'_, Arc<otel::OtelState>>, trace_ids: Vec<String>) -> 
     otel.spans_for(&trace_ids)
 }
 
+/// Off the main thread: Windows takes the whole timeout to report a closed port, and a group start asks often.
 #[tauri::command]
-fn check_port(port: u16) -> bool {
+async fn check_port(port: u16) -> bool {
+    tauri::async_runtime::spawn_blocking(move || port_open(port)).await.unwrap_or_default()
+}
+
+fn port_open(port: u16) -> bool {
     ["127.0.0.1", "::1"].iter().any(|host| {
         let addr: SocketAddr = format!("{}:{port}", if host.contains(':') { format!("[{host}]") } else { host.to_string() }).parse().unwrap();
         TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
@@ -264,6 +269,18 @@ mod tests {
         std::fs::write(&path, r#"{"version":1,"newer":true}"#).unwrap();
         adopt_old_config(&path);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"version":1,"newer":true}"#);
+    }
+
+    #[test]
+    fn a_port_counts_as_open_only_while_something_listens() {
+        // Services listen on either loopback address; a machine without IPv6 has just the first.
+        for host in ["127.0.0.1:0", "[::1]:0"] {
+            let Ok(listener) = std::net::TcpListener::bind(host) else { continue };
+            let port = listener.local_addr().unwrap().port();
+            assert!(tauri::async_runtime::block_on(check_port(port)), "{host} is listening");
+            drop(listener);
+            assert!(!tauri::async_runtime::block_on(check_port(port)), "{host} is closed");
+        }
     }
 
     #[test]

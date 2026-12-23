@@ -7,8 +7,8 @@ import { isLive, navigate, restartService, startService, stopService, useStore }
 import { shownStatus, STATUS_INK, STATUS_LABEL, StatusMark, useNow } from "./status";
 import { cx } from "./ui";
 
-/** Ink-on-paper button used only inside tickets. */
-function TBtn({ go, className, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { go?: boolean }) {
+/** Ink-on-paper button, for tickets and other paper headers. */
+export function TBtn({ go, className, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { go?: boolean }) {
   return (
     <button
       className={cx(
