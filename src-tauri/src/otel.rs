@@ -1,6 +1,7 @@
 //! OTLP/HTTP trace receiver. Services that already use an OpenTelemetry SDK export
 //! spans here (Auxin launches them with `OTEL_EXPORTER_OTLP_ENDPOINT`), and flow runs
-//! read them back by trace id. gRPC (4317) is not served.
+//! read them back by trace id. The Langfuse SDKs send the same thing to a path of their own.
+//! gRPC (4317) is not served.
 
 use crate::topology::{MASK, redact};
 use flate2::read::GzDecoder;
@@ -9,7 +10,8 @@ use hyper::body::{Body as _, Bytes, Incoming};
 use hyper::{Method, Request, Response, StatusCode, header, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
-use opentelemetry_proto::tonic::common::v1::{AnyValue, any_value::Value};
+use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value::Value};
+use opentelemetry_proto::tonic::trace::v1::span::Event;
 use prost::Message as _;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
@@ -22,15 +24,26 @@ use tokio::net::{TcpListener, TcpSocket};
 
 /// Standard OTLP/HTTP port, then a fallback for when the user's own collector holds it.
 pub const PORTS: [u16; 2] = [4318, 4319];
+/// What the Langfuse SDKs add to their base URL.
+const LANGFUSE_TRACES: &str = "/api/public/otel/v1/traces";
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const MAX_SPANS: usize = 50_000;
-const MAX_ATTRS: usize = 40;
+/// All stored spans together: AI spans carry whole prompts.
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ATTRS: usize = 128;
+const MAX_EVENTS: usize = 32;
+const MAX_VALUE: usize = 16 * 1024;
+const CUT: &str = "… (cut at 16 KB)";
+/// Kept before others when a span has more than `MAX_ATTRS`.
+const KEEP_FIRST: [&str; 7] = ["gen_ai.", "llm.", "langfuse.", "openinference.", "db.", "messaging.", "http."];
 /// How far links are followed from the traces asked for: queues in a row, and traces in all.
 const MAX_LEVELS: usize = 8;
 const MAX_TRACES: usize = 200;
 const KINDS: [&str; 6] = ["unspecified", "internal", "server", "client", "producer", "consumer"];
 const STATUSES: [&str; 3] = ["unset", "ok", "error"];
 const SECRET_KEYS: [&str; 5] = ["authorization", "cookie", "password", "secret", "token"];
+/// Where AI SDKs put token counts, which are no secret although "token" is in the name.
+const COUNT_KEYS: [&str; 3] = ["gen_ai.usage.", "llm.token_count.", "langfuse.observation.usage_details"];
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +63,16 @@ pub struct Span {
     /// Span attributes (not resource ones), stringified and redacted.
     pub attributes: Vec<(String, String)>,
     pub links: Vec<Link>,
+    /// What happened during the span; some AI SDKs put prompts and errors here.
+    pub events: Vec<SpanEvent>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpanEvent {
+    pub name: String,
+    pub time_ms: f64,
+    pub attributes: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -79,6 +102,21 @@ struct Store {
     order: VecDeque<String>,
     /// Trace id → stored traces with a span that links to it.
     linked_from: HashMap<String, HashSet<String>>,
+    /// What `traces` takes in memory: the sum of `Span::bytes`.
+    bytes: usize,
+}
+
+impl Span {
+    /// Roughly what it takes in memory.
+    fn bytes(&self) -> usize {
+        let len = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+        let attrs = |a: &[(String, String)]| size_of_val(a) + a.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>();
+        let texts = self.trace_id.len() + self.span_id.len() + len(&self.parent_span_id) + self.name.len() + self.service.len() + len(&self.status_message);
+        let links: usize = self.links.iter().map(|l| size_of_val(l) + l.trace_id.len() + l.span_id.len()).sum();
+        let events: usize = self.events.iter().map(|e| size_of_val(e) + e.name.len() + attrs(&e.attributes)).sum();
+        // Links count twice, for their entries in `linked_from`.
+        size_of_val(self) + texts + attrs(&self.attributes) + 2 * links + events
+    }
 }
 
 impl OtelState {
@@ -88,8 +126,9 @@ impl OtelState {
 
     fn insert(&self, spans: Vec<Span>) {
         let mut g = self.0.lock().unwrap();
-        let Store { status, traces, order, linked_from } = &mut *g;
+        let Store { status, traces, order, linked_from, bytes } = &mut *g;
         for span in spans {
+            *bytes += span.bytes();
             for link in &span.links {
                 linked_from.entry(link.trace_id.clone()).or_default().insert(span.trace_id.clone());
             }
@@ -102,12 +141,13 @@ impl OtelState {
                 .push(span);
             status.spans += 1;
         }
-        while status.spans > MAX_SPANS
+        while (status.spans > MAX_SPANS || *bytes > MAX_BYTES)
             && let Some(oldest) = order.pop_front()
         {
             linked_from.remove(&oldest);
             for span in traces.remove(&oldest).unwrap_or_default() {
                 status.spans -= 1;
+                *bytes -= span.bytes();
                 for link in span.links {
                     if let Entry::Occupied(mut from) = linked_from.entry(link.trace_id) {
                         from.get_mut().remove(&oldest);
@@ -203,8 +243,8 @@ async fn handle(state: Arc<OtelState>, req: Request<Incoming>) -> Result<Respons
     let otlp = json || ctype.starts_with("application/x-protobuf");
     let code = match (req.method(), req.uri().path()) {
         (&Method::POST, _) if from_browser => StatusCode::FORBIDDEN,
-        (&Method::POST, "/v1/traces" | "/v1/metrics" | "/v1/logs") if !otlp => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        (&Method::POST, "/v1/traces") => match receive(req, json).await {
+        (&Method::POST, "/v1/traces" | LANGFUSE_TRACES | "/v1/metrics" | "/v1/logs") if !otlp => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        (&Method::POST, "/v1/traces" | LANGFUSE_TRACES) => match receive(req, json).await {
             Ok(spans) => {
                 state.insert(spans);
                 StatusCode::OK
@@ -256,21 +296,75 @@ fn flatten(req: ExportTraceServiceRequest) -> Vec<Span> {
                 name: s.name,
                 kind: KINDS.get(s.kind as usize).unwrap_or(&KINDS[0]),
                 service: service.clone(),
-                start_ms: (s.start_time_unix_nano / 1_000_000) as f64 + (s.start_time_unix_nano % 1_000_000) as f64 / 1e6,
+                start_ms: millis(s.start_time_unix_nano),
                 duration_ms: s.end_time_unix_nano.saturating_sub(s.start_time_unix_nano) as f64 / 1e6,
                 status: STATUSES.get(status.code as usize).unwrap_or(&STATUSES[0]),
-                status_message: Some(redact(&status.message)).filter(|m| !m.is_empty()),
-                attributes: s.attributes.iter().take(MAX_ATTRS).map(|kv| (kv.key.clone(), redact_attr(&kv.key, &text(kv.value.as_ref())))).collect(),
+                status_message: Some(cut(redact(&status.message))).filter(|m| !m.is_empty()),
+                attributes: attributes(&s.attributes),
                 links: s.links.iter().map(|l| Link { trace_id: hex(&l.trace_id), span_id: hex(&l.span_id) }).collect(),
+                events: events(&s.events),
             });
         }
     }
     out
 }
 
+/// With the sub-millisecond part, which nanoseconds as one `f64` would lose.
+fn millis(nanos: u64) -> f64 {
+    (nanos / 1_000_000) as f64 + (nanos % 1_000_000) as f64 / 1e6
+}
+
+fn attributes(all: &[KeyValue]) -> Vec<(String, String)> {
+    let mut kept: Vec<&KeyValue> = all.iter().collect();
+    if kept.len() > MAX_ATTRS {
+        kept.sort_by_cached_key(|kv| {
+            // One of many messages (`llm.input_messages.3.…`): the model and token counts matter more.
+            let numbered = kv.key.split('.').any(|part| part.parse::<u32>().is_ok());
+            if KEEP_FIRST.iter().any(|p| kv.key.starts_with(p)) { usize::from(numbered) } else { 2 }
+        });
+        kept.truncate(MAX_ATTRS);
+    }
+    kept.iter().map(|kv| (kv.key.clone(), cut(redact_attr(&kv.key, &text(kv.value.as_ref()))))).collect()
+}
+
+fn events(all: &[Event]) -> Vec<SpanEvent> {
+    // The prompt comes first, and the answer or the error last.
+    let half = MAX_EVENTS / 2;
+    let (first, last) = if all.len() > MAX_EVENTS { (&all[..half], &all[all.len() - half..]) } else { (all, &[][..]) };
+    let event = |e: &Event| SpanEvent { name: cut(redact(&e.name)), time_ms: millis(e.time_unix_nano), attributes: attributes(&e.attributes) };
+    first.iter().chain(last).map(event).collect()
+}
+
 fn redact_attr(key: &str, value: &str) -> String {
     let key = key.to_ascii_lowercase();
-    if SECRET_KEYS.iter().any(|w| key.contains(w)) { MASK.into() } else { redact(value) }
+    if COUNT_KEYS.iter().any(|k| key.starts_with(k)) && serde_json::from_str(value).is_ok_and(|v| only_numbers(&v)) {
+        value.into()
+    } else if SECRET_KEYS.iter().any(|w| key.contains(w)) {
+        MASK.into()
+    } else {
+        redact(value)
+    }
+}
+
+/// `1240`, or an object of counts such as `{"input_tokens": 1240}`.
+fn only_numbers(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Number(_) => true,
+        serde_json::Value::Array(a) => a.iter().all(only_numbers),
+        serde_json::Value::Object(o) => o.values().all(only_numbers),
+        _ => false,
+    }
+}
+
+/// Shortens a long text. Mask it first: half a connection string no longer looks like one.
+fn cut(mut s: String) -> String {
+    if s.len() > MAX_VALUE {
+        s.truncate(s.floor_char_boundary(MAX_VALUE));
+        s.push_str(CUT);
+    }
+    // Gives back what the full text took; `MAX_BYTES` doesn't see it.
+    s.shrink_to_fit();
+    s
 }
 
 fn text(v: Option<&AnyValue>) -> String {
@@ -296,7 +390,6 @@ fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use flate2::{Compression, write::GzEncoder};
-    use opentelemetry_proto::tonic::common::v1::KeyValue;
     use opentelemetry_proto::tonic::resource::v1::Resource;
     use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, ScopeSpans, Span as PSpan, Status as PStatus, span};
     use std::io::{Read, Write};
@@ -459,6 +552,7 @@ mod tests {
             (T1, "eee19b7ec3c1b174", None, "server", "ok", "web")
         );
         assert_eq!((s.start_ms, s.duration_ms), (1_729_958_400_123.456_8, 50.0));
+        assert_eq!(s.events.iter().map(|e| (e.name.as_str(), e.time_ms)).collect::<Vec<_>>(), [("handled", 1_729_958_400_133.456_8)]);
         let attrs: Vec<(&str, &str)> = s.attributes.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(
             attrs,
@@ -538,6 +632,7 @@ mod tests {
             status_message: None,
             attributes: vec![],
             links: links.iter().map(|&l| Link { trace_id: tid(l), span_id: "0000000000000001".into() }).collect(),
+            events: vec![],
         }
     }
 
@@ -623,6 +718,190 @@ mod tests {
         }
         assert!(state.spans_for(&[tid(1)]).is_empty());
         assert_eq!(state.spans_for(&[tid(3)]).len(), MAX_SPANS);
+    }
+
+    fn num(key: &str, v: i64) -> KeyValue {
+        KeyValue { key: key.into(), value: Some(AnyValue { value: Some(Value::IntValue(v)) }), ..Default::default() }
+    }
+
+    /// `span` as it is stored after being received.
+    fn received(span: PSpan) -> Span {
+        flatten(ExportTraceServiceRequest { resource_spans: vec![resource(Some("ai"), vec![span])] }).remove(0)
+    }
+
+    fn with_attrs(attributes: Vec<KeyValue>) -> PSpan {
+        pspan(T1, "1111111111111111", "", "chat", span::SpanKind::Client, 0, 1, attributes)
+    }
+
+    fn attr<'a>(s: &'a Span, key: &str) -> Option<&'a str> {
+        s.attributes.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn token_counts_are_not_secrets() {
+        let usage = r#"{"input_tokens":1240,"output_tokens":310,"details":{"cached_tokens":[7,0.5]}}"#;
+        let s = received(with_attrs(vec![
+            num("gen_ai.usage.input_tokens", 1240),
+            kv("gen_ai.usage.completion_tokens", "310"),
+            num("llm.token_count.prompt", 1240),
+            num("llm.token_count.prompt_details.cache_read", 7),
+            kv("langfuse.observation.usage_details", usage),
+            // Not counts, so still secrets.
+            kv("access_token", "abc"),
+            num("access_token.id", 42),
+            kv("gen_ai.request.header.authorization", "Bearer abc"),
+            kv("gen_ai.usage.access_token", "sk-live"),
+            kv("llm.token_count.note", "sk-live"),
+        ]));
+        let attrs: Vec<(&str, &str)> = s.attributes.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(
+            attrs,
+            [
+                ("gen_ai.usage.input_tokens", "1240"),
+                ("gen_ai.usage.completion_tokens", "310"),
+                ("llm.token_count.prompt", "1240"),
+                ("llm.token_count.prompt_details.cache_read", "7"),
+                ("langfuse.observation.usage_details", usage),
+                ("access_token", MASK),
+                ("access_token.id", MASK),
+                ("gen_ai.request.header.authorization", MASK),
+                ("gen_ai.usage.access_token", MASK),
+                ("llm.token_count.note", MASK),
+            ]
+        );
+        let s = received(with_attrs(vec![kv("langfuse.observation.usage_details", r#"{"input":1,"token":"sk-live"}"#)]));
+        assert_eq!(attr(&s, "langfuse.observation.usage_details"), Some(r#"{"input":1,"token":"••••••"}"#));
+    }
+
+    #[test]
+    fn the_langfuse_path_works_like_the_standard_one() {
+        const PATH: &str = "/api/public/otel/v1/traces";
+        let (state, port) = start(&[0]);
+        let port = port.unwrap();
+        let protobuf = ("content-type", "application/x-protobuf");
+        assert_eq!(post(port, PATH, &[protobuf, ("authorization", "Basic cGs6c2s=")], sample().encode_to_vec()), (200, vec![]));
+        assert_eq!(state.spans_for(&[T1.into()]).len(), 5);
+        let json = serde_json::to_vec(&sample()).unwrap();
+        assert_eq!(post(port, PATH, &[("content-type", "application/json")], json), (200, b"{}".to_vec()));
+        assert_eq!(state.status().spans, 12);
+
+        assert_eq!(post(port, PATH, &[protobuf], vec![0xff, 0xff, 0xff]).0, 400);
+        assert_eq!(post(port, PATH, &[("content-type", "text/plain")], vec![]).0, 415);
+        assert_eq!(post(port, PATH, &[protobuf, ("origin", "https://evil.example")], vec![]).0, 403);
+        assert_eq!(state.status().spans, 12);
+    }
+
+    #[test]
+    fn the_attributes_that_matter_are_kept_first() {
+        let own = |n: usize| (0..n).map(|i| kv(&format!("app.item{i}"), "x"));
+        // Up to the limit nothing is dropped or moved.
+        let s = received(with_attrs(own(MAX_ATTRS - 1).chain([num("gen_ai.usage.input_tokens", 5)]).collect()));
+        assert_eq!((s.attributes.len(), s.attributes[0].0.as_str(), s.attributes[127].0.as_str()), (128, "app.item0", "gen_ai.usage.input_tokens"));
+
+        let known = ["gen_ai.request.model", "llm.model_name", "langfuse.trace.name", "openinference.span.kind", "db.system", "messaging.system", "http.route"];
+        let s = received(with_attrs(own(300).chain(known.map(|k| kv(k, "y"))).collect()));
+        assert_eq!(s.attributes.len(), 128);
+        for key in known {
+            assert_eq!(attr(&s, key), Some("y"), "{key}");
+        }
+        assert_eq!((attr(&s, "app.item0"), attr(&s, "app.item299")), (Some("x"), None));
+
+        // A long conversation has an attribute per message; the model and the counts come after them.
+        let messages = (0..300).map(|i| kv(&format!("llm.input_messages.{i}.message.content"), "hi"));
+        let s = received(with_attrs(messages.chain([kv("llm.model_name", "m"), num("llm.token_count.total", 9)]).collect()));
+        assert_eq!((s.attributes.len(), attr(&s, "llm.model_name"), attr(&s, "llm.token_count.total")), (128, Some("m"), Some("9")));
+        assert!(attr(&s, "llm.input_messages.0.message.content").is_some() && attr(&s, "llm.input_messages.299.message.content").is_none());
+    }
+
+    #[test]
+    fn long_values_are_cut_after_secrets_are_masked() {
+        let fits = "a".repeat(MAX_VALUE);
+        // Two-byte characters, off by one, so the limit falls inside one.
+        let long = format!("a{}", "é".repeat(MAX_VALUE));
+        // The limit falls inside the password, before the `@` that shows it is one.
+        let secret = format!("{} postgres://app:devpass@db:5432/app {}", "b".repeat(MAX_VALUE - 20), "c".repeat(1000));
+        let mut span = with_attrs(vec![kv("gen_ai.a", &fits), kv("gen_ai.b", &long), kv("gen_ai.c", &secret)]);
+        span.status = Some(PStatus { code: 2, message: long.clone() });
+        let s = received(span);
+        assert_eq!(attr(&s, "gen_ai.a"), Some(fits.as_str()));
+        let b = attr(&s, "gen_ai.b").unwrap();
+        assert_eq!(b, format!("a{}{CUT}", "é".repeat(MAX_VALUE / 2 - 1)));
+        assert_eq!(s.status_message.as_deref(), Some(b));
+        let c = attr(&s, "gen_ai.c").unwrap();
+        assert!(c.ends_with(CUT) && !c.contains("devp"), "{}", &c[MAX_VALUE - 40..]);
+        assert!(s.attributes.iter().all(|(_, v)| v.capacity() <= MAX_VALUE + CUT.len()), "the memory of the full text is given back");
+    }
+
+    #[test]
+    fn events_are_kept() {
+        let event = |i: u64, name: &str, attributes| span::Event { time_unix_nano: NS + i * 1_500_000, name: name.into(), attributes, ..Default::default() };
+        let mut span = with_attrs(vec![]);
+        span.events = vec![
+            event(0, "gen_ai.user.message", vec![kv("content", &"x".repeat(MAX_VALUE + 1)), num("gen_ai.usage.input_tokens", 3)]),
+            event(1, "login with password=hunter2", (0..200).map(|i| kv(&format!("k{i}"), "v")).collect()),
+            event(2, "exception", vec![kv("exception.message", "redis://:hunter2@cache refused"), kv("api_token", "hunter2")]),
+        ];
+        let s = received(span.clone());
+        assert_eq!(s.events[0].attributes[0].1, format!("{}{CUT}", "x".repeat(MAX_VALUE)));
+        assert_eq!(s.events[0].attributes[1].1, "3");
+        assert_eq!((s.events[1].name.as_str(), s.events[1].attributes.len()), ("login with password=••••••", MAX_ATTRS));
+        assert_eq!(
+            serde_json::to_value(&s.events[2]).unwrap(),
+            serde_json::json!({
+                "name": "exception",
+                "timeMs": 1_700_000_000_003.0,
+                "attributes": [["exception.message", "redis://••••@cache refused"], ["api_token", MASK]],
+            })
+        );
+
+        // A streamed answer can log an event per chunk. The prompt comes first and the error last.
+        span.events = (0..500).map(|i| event(i, &format!("e{i}"), vec![])).collect();
+        let kept: Vec<String> = received(span).events.into_iter().map(|e| e.name).collect();
+        let expected: Vec<String> = (0..16).chain(484..500).map(|i| format!("e{i}")).collect();
+        assert_eq!(kept, expected);
+    }
+
+    #[test]
+    fn memory_is_capped_and_counted_right() {
+        let text = |kb: usize| "x".repeat(kb * 1024);
+        // Traces of three spans, 200 KB or so each, with everything that takes room.
+        let big = |t: usize| {
+            let mut spans = vec![linked(t, &[t + 1, 7]), linked(t, &[]), linked(t, &[t])];
+            spans[0].attributes = (0..8).map(|i| (format!("gen_ai.{i}"), text(12))).collect();
+            spans[1].events = vec![SpanEvent { name: text(1), time_ms: 0.0, attributes: vec![("content".into(), text(90 + t % 20))] }];
+            spans[2].status_message = Some(text(4));
+            spans
+        };
+        // The running totals against a count from scratch.
+        let check = |state: &OtelState| {
+            let g = state.0.lock().unwrap();
+            assert_eq!(g.bytes, g.traces.values().flatten().map(Span::bytes).sum::<usize>());
+            assert_eq!(g.status.spans, g.traces.values().map(Vec::len).sum::<usize>());
+            assert_eq!(g.order.len(), g.traces.len());
+            g.bytes
+        };
+        let one: usize = big(0).iter().map(Span::bytes).sum();
+        assert!((191 * 1024..200 * 1024).contains(&one), "about what its texts take: {one}");
+
+        let state = OtelState::default();
+        for t in 0..500 {
+            // Spans of a trace arrive in separate batches.
+            let mut spans = big(t);
+            let last = spans.split_off(2);
+            state.insert(spans);
+            state.insert(last);
+            assert!(check(&state) <= MAX_BYTES);
+        }
+        let bytes = check(&state);
+        assert!(bytes > MAX_BYTES - 250 * 1024, "nothing is dropped that would have fitted: {bytes}");
+        assert!(state.spans_for(&[tid(0)]).is_empty() && state.status().spans < 1500);
+        assert_eq!(traces_for(&state, 499).iter().filter(|&&t| t == 499).count(), 3);
+
+        // Many small spans push the big ones out through the other limit.
+        state.insert((0..MAX_SPANS).map(|i| linked(1000 + i / 10, &[])).collect());
+        assert_eq!(state.status().spans, MAX_SPANS);
+        check(&state);
+        assert!(state.0.lock().unwrap().linked_from.is_empty());
     }
 
     /// Two services instrumented by the real OpenTelemetry Node SDK (fixtures/otel, `npm ci` there first)
