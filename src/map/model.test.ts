@@ -262,17 +262,18 @@ describe("what runs showed", () => {
       // Keeping one makes no difference to the other, also once it isn't seen any more.
       const kept = keepEdge(byHand, "api", a.to, "cache", withDiscovery(none, [a, b], byHand).nodes);
       for (const seen of [[a, b], [b]]) expect(Object.keys(conf(withDiscovery(none, seen, kept)))).toEqual(both);
-      // A container goes by one other name at most.
+      // Nor is either the container that a file does name.
       const names = [used("api", at("my-redis")), used("worker", at("other-redis"))];
       expect(Object.keys(conf(withDiscovery(composeRedis, names)))).toEqual(["api→redis@my-redis:6379", "worker→redis@other-redis:6379"]);
     });
 
     it("one that was taken for the only server of its kind gets its own node once a file names it", () => {
-      const own = { ...redis, key: "redis@my-redis:6379" };
-      const seen = [used("api", own)];
-      expect(conf(withDiscovery(composeRedis, seen))).toEqual({ "api→cache": "observed" });
-      const env = { ...own, endpoint: "my-redis:6379", evidence: ev("env", "inferred") };
-      expect(conf(withDiscovery({ ...composeRedis, nodes: [...composeRedis.nodes, env] }, seen))).toEqual({ "api→redis@my-redis:6379": "observed" });
+      const seen = [used("api", redis)];
+      // Its port on this machine isn't known.
+      const cache = { ...composeRedis.nodes[0], endpoint: null };
+      expect(conf(withDiscovery({ nodes: [cache], edges: [] }, seen))).toEqual({ "api→cache": "observed" });
+      const env = { ...redis, endpoint: "localhost:6379", evidence: ev("env", "inferred") };
+      expect(conf(withDiscovery({ nodes: [cache, env], edges: [] }, seen))).toEqual({ "api→redis@localhost:6379": "observed" });
     });
   });
 
@@ -372,8 +373,8 @@ describe("what you removed, once discovery finds it under another name", () => {
   });
 
   it("isn't back when a run's server is only taken for it", () => {
-    const only: Discovery = { nodes: [cache], edges: [] };
-    for (const n of [node("my-redis:6379"), node("redis")]) {
+    const only: Discovery = { nodes: [{ ...cache, endpoint: null }], edges: [] };
+    for (const n of [node("localhost:6379"), node("redis")]) {
       expect(on(none, [used("api", n)], only).links).toEqual(["api→cache"]);
       expect(on(removeEdge(none, "api", n.key), [used("api", n), used("worker")], only)).toEqual({ infra: ["cache"], links: ["worker→cache"] });
       expect(on(removeNode(none, n.key), [used("api", n)], only)).toEqual({ infra: ["cache"], links: [] });
