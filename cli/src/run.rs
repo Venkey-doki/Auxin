@@ -209,15 +209,34 @@ impl Link {
 mod signals {
     use std::fs::File;
     use std::os::fd::IntoRawFd;
+    use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
 
     unsafe extern "C" {
-        fn signal(number: i32, handler: usize) -> usize;
+        fn sigaction(number: i32, new: *const Action, old: *mut Action) -> i32;
         fn kill(pid: i32, number: i32) -> i32;
         fn getpgrp() -> i32;
         fn tcgetpgrp(terminal: i32) -> i32;
+        #[cfg(not(target_os = "linux"))]
+        fn getsid(pid: i32) -> i32;
     }
 
+    /// The system's `struct sigaction`. macOS's ends at the flags.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Action {
+        handler: usize,
+        blocked: SignalSet,
+        flags: i32,
+        restorer: usize,
+    }
+    #[cfg(target_os = "linux")]
+    type SignalSet = [u64; 16];
+    #[cfg(not(target_os = "linux"))]
+    type SignalSet = u32;
+
+    /// SA_RESTART, and SA_SIGINFO for a handler that is told where the signal came from.
+    const FLAGS: i32 = if cfg!(target_os = "linux") { 0x1000_0000 | 4 } else { 2 | 0x40 };
     const SIG_IGN: usize = 1;
     const SIGINT: i32 = 2;
     const SIGQUIT: i32 = 3;
@@ -234,12 +253,15 @@ mod signals {
         if let Ok(terminal) = File::open("/dev/tty") {
             TERMINAL.store(terminal.into_raw_fd(), SeqCst);
         }
+        let ours = Action { handler: received as extern "C" fn(i32, *const i32, usize) as usize, flags: FLAGS, ..Action::default() };
         for number in PASSED_ON {
+            let mut before = Action::default();
             // SAFETY: the handler sticks to what a signal handler may do, atomics and system calls.
             unsafe {
+                sigaction(number, null(), &raw mut before);
                 // One that is ignored, as under nohup, stays ignored: here, and by the command, which inherits that.
-                if signal(number, received as extern "C" fn(i32) as usize) == SIG_IGN {
-                    signal(number, SIG_IGN);
+                if before.handler != SIG_IGN {
+                    sigaction(number, &raw const ours, null_mut());
                 }
             }
         }
@@ -254,16 +276,39 @@ mod signals {
         COMMAND.store(0, SeqCst);
     }
 
-    extern "C" fn received(number: i32) {
+    /// `info` is the system's `siginfo_t`, which begins with the numbers si_signo, si_errno and si_code.
+    extern "C" fn received(number: i32, info: *const i32, _context: usize) {
         // SAFETY: system calls without pointers; without a terminal, there is no group to find.
         let in_foreground = || unsafe { tcgetpgrp(TERMINAL.load(SeqCst)) == getpgrp() };
         // The terminal sends Ctrl-C to everything in its foreground, so the command has it already.
         // Many tools take a second one as an order to quit without cleaning up.
-        let typed = (number == SIGINT || number == SIGQUIT) && in_foreground();
+        // SAFETY: the system hands over a siginfo_t that is valid while this runs.
+        let typed = (number == SIGINT || number == SIGQUIT) && in_foreground() && unsafe { is_from_terminal(info) };
         if !typed || COMMAND.load(SeqCst) == 0 {
             WAITING.store(number, SeqCst);
             pass_on();
         }
+    }
+
+    /// Whether a key caused it, and not another program that wants this one to end.
+    #[cfg(target_os = "linux")]
+    unsafe fn is_from_terminal(info: *const i32) -> bool {
+        // SAFETY: up to the caller. si_code is above 0 for what the kernel sends by itself.
+        unsafe { *info.add(2) > 0 }
+    }
+
+    /// Whether a key caused it, and not another program that wants this one to end.
+    ///
+    /// macOS doesn't tell the two apart. It names a sender for both, and for a key that is the program that
+    /// shows the terminal, which is never in the terminal's own session. Scripts that stop what they started
+    /// are. This does take a `kill -INT` from another terminal for a key.
+    #[cfg(not(target_os = "linux"))]
+    unsafe fn is_from_terminal(info: *const i32) -> bool {
+        // SAFETY: up to the caller. si_pid follows si_code.
+        let session = unsafe { getsid(*info.add(3)) };
+        // -1 if the sender is gone already, as `kill` is at once. A terminal stays.
+        // SAFETY: a system call without pointers.
+        session != -1 && session != unsafe { getsid(0) }
     }
 
     fn pass_on() {

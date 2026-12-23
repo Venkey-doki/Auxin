@@ -919,6 +919,24 @@ mod with_the_app {
     }
 
     #[test]
+    fn an_interrupt_sent_by_a_program_in_the_same_terminal_reaches_the_command() {
+        // A script that stops what it started. Nothing is typed but the line that tells it to.
+        const SCRIPT: &str = "alarm 20; my $signal = shift; my $run = fork; exec @ARGV unless $run; <STDIN>; kill $signal, $run; waitpid $run, 0; exit $? >> 8";
+        for signal in ["INT", "QUIT"] {
+            let app = watching(json!([]));
+            let run = app.perl(&format!("$SIG{{{signal}}} = sub {{ exit 5 }}"));
+            let mut script = Command::new("perl");
+            script.args(["-e", SCRIPT, signal]).arg(run.get_program()).args(run.get_args()).env("AUXIN_SOCKET", app.socket());
+            hears_signals(&mut script);
+            let (child, mut screen) = start_in_its_own_terminal(script);
+            read_to(&mut BufReader::new(screen.try_clone().unwrap()), "ready");
+            screen.write_all(b"\n").unwrap();
+            assert_eq!(ended(child, screen).0, Some(5), "{signal}");
+            assert_eq!(app.asked("run.exit"), exits(5), "{signal}");
+        }
+    }
+
+    #[test]
     fn service_output_keeps_its_colours_but_cannot_move_the_cursor() {
         let app = App::start(|_, conn| {
             // Clears the screen, renames the window, jumps up a line and redraws the current one.
