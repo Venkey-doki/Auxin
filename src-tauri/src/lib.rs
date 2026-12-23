@@ -453,11 +453,15 @@ mod tests {
     fn a_port_counts_as_open_only_while_something_listens() {
         // Services listen on either loopback address; a machine without IPv6 has just the first.
         for host in ["127.0.0.1:0", "[::1]:0"] {
-            let Ok(listener) = std::net::TcpListener::bind(host) else { continue };
-            let port = listener.local_addr().unwrap().port();
-            assert!(tauri::async_runtime::block_on(check_port(port)), "{host} is listening");
-            drop(listener);
-            assert!(!tauri::async_runtime::block_on(check_port(port)), "{host} is closed");
+            let closes = |_| {
+                let Ok(listener) = std::net::TcpListener::bind(host) else { return true };
+                let port = listener.local_addr().unwrap().port();
+                assert!(tauri::async_runtime::block_on(check_port(port)), "{host} is listening");
+                drop(listener);
+                !tauri::async_runtime::block_on(check_port(port))
+            };
+            // Another program can take the number, on either address, as soon as it is free. Not ten times in a row.
+            assert!((0..10).any(closes), "{host} is closed");
         }
     }
 
