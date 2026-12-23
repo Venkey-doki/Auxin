@@ -1,0 +1,203 @@
+[
+  {
+    "traceId": "1ce8eecdf88182f45cd66fbd47aae6ca",
+    "spanId": "40ba4fb37bd38bb4",
+    "parentSpanId": null,
+    "name": "planner",
+    "kind": "internal",
+    "service": "assistant",
+    "startMs": 1798033855203.077,
+    "durationMs": 100.202,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["input.value", "Where is order 42?"],
+      ["input.mime_type", "text/plain"],
+      ["output.value", "Order 42 left the warehouse this morning."],
+      ["output.mime_type", "text/plain"],
+      ["session.id", "chat-7"],
+      ["openinference.span.kind", "AGENT"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "1ce8eecdf88182f45cd66fbd47aae6ca",
+    "spanId": "995244a102b5a428",
+    "parentSpanId": "40ba4fb37bd38bb4",
+    "name": "CreateEmbeddings",
+    "kind": "internal",
+    "service": "assistant",
+    "startMs": 1798033855207.721,
+    "durationMs": 38.918,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["server.address", "127.0.0.1"],
+      ["server.port", "57721"],
+      ["input.value", "{\"model\": \"text-embedding-3-small\", \"input\": \"Where is order 42?\", \"encoding_format\": \"base64\"}"],
+      ["input.mime_type", "application/json"],
+      [
+        "output.value",
+        "{\"data\":[{\"embedding\":[0.1,0.2,0.3],\"index\":0,\"object\":\"embedding\"}],\"model\":\"text-embedding-3-small\",\"object\":\"list\",\"usage\":{\"prompt_tokens\":••••••,\"total_tokens\":••••••}}"
+      ],
+      ["output.mime_type", "application/json"],
+      ["embedding.invocation_parameters", "{\"model\": \"text-embedding-3-small\", \"encoding_format\": \"base64\"}"],
+      ["embedding.embeddings.0.embedding.text", "Where is order 42?"],
+      ["llm.token_count.total", "8"],
+      ["llm.token_count.prompt", "8"],
+      ["embedding.model_name", "text-embedding-3-small"],
+      ["embedding.embeddings.0.embedding.vector", "[0.1, 0.2, 0.3]"],
+      ["llm.system", "openai"],
+      ["session.id", "chat-7"],
+      ["openinference.span.kind", "EMBEDDING"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "1ce8eecdf88182f45cd66fbd47aae6ca",
+    "spanId": "a55696aa3e933798",
+    "parentSpanId": "40ba4fb37bd38bb4",
+    "name": "find_policies",
+    "kind": "internal",
+    "service": "assistant",
+    "startMs": 1798033855251.234,
+    "durationMs": 0.092,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["input.value", "Where is order 42?"],
+      ["input.mime_type", "text/plain"],
+      ["output.value", "[\"Orders ship within two days.\"]"],
+      ["output.mime_type", "application/json"],
+      ["session.id", "chat-7"],
+      ["openinference.span.kind", "RETRIEVER"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "1ce8eecdf88182f45cd66fbd47aae6ca",
+    "spanId": "0fedd86f215708bb",
+    "parentSpanId": "40ba4fb37bd38bb4",
+    "name": "ChatCompletion",
+    "kind": "internal",
+    "service": "assistant",
+    "startMs": 1798033855272.66,
+    "durationMs": 14.568,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["server.address", "127.0.0.1"],
+      ["server.port", "57721"],
+      [
+        "input.value",
+        "{\"model\": \"gpt-4o\", \"messages\": [{\"role\": \"user\", \"content\": \"Where is order 42?\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"search_orders\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}}}}}]}"
+      ],
+      ["input.mime_type", "application/json"],
+      [
+        "output.value",
+        "{\"id\":\"chatcmpl-1\",\"choices\":[{\"finish_reason\":\"tool_calls\",\"index\":0,\"message\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"call_1\",\"function\":{\"arguments\":\"{\\\"query\\\":\\\"order 42\\\"}\",\"name\":\"search_orders\"},\"type\":\"function\"}]}}],\"created\":1700000000,\"model\":\"gpt-4o-2024-08-06\",\"object\":\"chat.completion\",\"usage\":{\"completion_tokens\":••••••,\"prompt_tokens\":••••••,\"total_tokens\":••••••}}"
+      ],
+      ["output.mime_type", "application/json"],
+      [
+        "llm.tools.0.tool.json_schema",
+        "{\"type\": \"function\", \"function\": {\"name\": \"search_orders\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}}}}}"
+      ],
+      ["llm.invocation_parameters", "{\"model\": \"gpt-4o\"}"],
+      ["llm.input_messages.0.message.role", "user"],
+      ["llm.input_messages.0.message.content", "Where is order 42?"],
+      ["llm.token_count.total", "1550"],
+      ["llm.token_count.prompt", "1240"],
+      ["llm.token_count.completion", "310"],
+      ["llm.output_messages.0.message.role", "assistant"],
+      ["llm.output_messages.0.message.tool_calls.0.tool_call.id", "call_1"],
+      ["llm.output_messages.0.message.tool_calls.0.tool_call.function.name", "search_orders"],
+      ["llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments", "{\"query\":\"order 42\"}"],
+      ["llm.finish_reason", "tool_calls"],
+      ["llm.system", "openai"],
+      ["session.id", "chat-7"],
+      ["llm.model_name", "gpt-4o-2024-08-06"],
+      ["openinference.span.kind", "LLM"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "1ce8eecdf88182f45cd66fbd47aae6ca",
+    "spanId": "24eab4e1fd712dbb",
+    "parentSpanId": "40ba4fb37bd38bb4",
+    "name": "search_orders",
+    "kind": "internal",
+    "service": "assistant",
+    "startMs": 1798033855289.618,
+    "durationMs": 0.084,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["input.value", "{\"query\": \"order 42\"}"],
+      ["input.mime_type", "application/json"],
+      ["tool.name", "search_orders"],
+      [
+        "tool.parameters",
+        "{\"type\": \"object\", \"title\": \"search_orders\", \"description\": \"Find orders\", \"properties\": {\"query\": {\"type\": \"string\"}}, \"required\": [\"query\"]}"
+      ],
+      ["tool.description", "Find orders"],
+      ["output.value", "{\"id\": 42, \"state\": \"shipped\"}"],
+      ["output.mime_type", "application/json"],
+      ["session.id", "chat-7"],
+      ["openinference.span.kind", "TOOL"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "1ce8eecdf88182f45cd66fbd47aae6ca",
+    "spanId": "ac8fb81692fa1a84",
+    "parentSpanId": "40ba4fb37bd38bb4",
+    "name": "ChatCompletion",
+    "kind": "internal",
+    "service": "assistant",
+    "startMs": 1798033855292.463,
+    "durationMs": 8.276,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["server.address", "127.0.0.1"],
+      ["server.port", "57721"],
+      [
+        "input.value",
+        "{\"model\": \"gpt-4o\", \"messages\": [{\"role\": \"user\", \"content\": \"Where is order 42?\"}, {\"role\": \"assistant\", \"tool_calls\": [{\"id\": \"call_1\", \"function\": {\"arguments\": \"{\\\"query\\\":\\\"order 42\\\"}\", \"name\": \"search_orders\"}, \"type\": \"function\"}]}, {\"role\": \"tool\", \"tool_call_id\": \"call_1\", \"content\": \"{'id': 42, 'state': 'shipped'}\"}]}"
+      ],
+      ["input.mime_type", "application/json"],
+      [
+        "output.value",
+        "{\"id\":\"chatcmpl-2\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Order 42 left the warehouse this morning.\",\"role\":\"assistant\"}}],\"created\":1700000000,\"model\":\"gpt-4o-2024-08-06\",\"object\":\"chat.completion\",\"usage\":{\"completion_tokens\":••••••,\"prompt_tokens\":••••••,\"total_tokens\":••••••}}"
+      ],
+      ["output.mime_type", "application/json"],
+      ["llm.invocation_parameters", "{\"model\": \"gpt-4o\"}"],
+      ["llm.input_messages.0.message.role", "user"],
+      ["llm.input_messages.0.message.content", "Where is order 42?"],
+      ["llm.input_messages.1.message.role", "assistant"],
+      ["llm.input_messages.1.message.tool_calls.0.tool_call.id", "call_1"],
+      ["llm.input_messages.1.message.tool_calls.0.tool_call.function.name", "search_orders"],
+      ["llm.input_messages.1.message.tool_calls.0.tool_call.function.arguments", "{\"query\":\"order 42\"}"],
+      ["llm.input_messages.2.message.role", "tool"],
+      ["llm.input_messages.2.message.tool_call_id", "call_1"],
+      ["llm.input_messages.2.message.content", "{'id': 42, 'state': 'shipped'}"],
+      ["llm.token_count.total", "1604"],
+      ["llm.token_count.prompt", "1580"],
+      ["llm.token_count.completion", "24"],
+      ["llm.output_messages.0.message.role", "assistant"],
+      ["llm.output_messages.0.message.content", "Order 42 left the warehouse this morning."],
+      ["llm.finish_reason", "stop"],
+      ["llm.system", "openai"],
+      ["session.id", "chat-7"],
+      ["llm.model_name", "gpt-4o-2024-08-06"],
+      ["openinference.span.kind", "LLM"]
+    ],
+    "links": [],
+    "events": []
+  }
+]
