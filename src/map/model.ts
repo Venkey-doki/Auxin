@@ -4,11 +4,13 @@
  *
  * Three inputs are merged, never mixed up:
  * - discovered: what the files say (compose, .env, k8s, config, and code when allowed);
- * - observed: what runs actually showed (traced log lines, open connections);
+ * - observed: what runs actually showed (traced log lines, open connections, and the
+ *   databases, caches and queues in their spans);
  * - your edits, saved in `.auxin/topology.json` and shared through git: links you
  *   added or kept, things you removed, nodes you added, and positions.
  * Your edits always win: a removed link stays removed however often it's found again.
  */
+import { currentKey, endpointOf, isSeenOnly, sameNode } from "../flows/targets";
 import type { Service } from "../lib/types";
 
 export type NodeKind = "service" | "frontend" | "database" | "cache" | "queue" | "external";
@@ -29,7 +31,7 @@ export interface Evidence {
 
 /** What the backend found (`discover_topology`). Service nodes come from the service list instead. */
 export interface Discovery {
-  nodes: { key: string; kind: NodeKind; label: string; tech?: string | null; endpoint?: string | null; evidence: Evidence[] }[];
+  nodes: { key: string; kind: NodeKind; label: string; tech?: string | null; endpoint?: string | null; ports?: number[]; evidence: Evidence[] }[];
   edges: { from: string; to: string; kind: EdgeKind; evidence: Evidence[] }[];
 }
 
@@ -39,6 +41,8 @@ export interface Observation {
   source: "traffic" | "connection" | "otel";
   detail: string;
   lastSeen: string;
+  /** What `to` is, when it isn't a service. It's on the map for as long as the observation counts. */
+  node?: { key: string; kind: NodeKind; label: string; tech?: string };
 }
 
 export interface TopologyFile {
@@ -58,6 +62,8 @@ export interface MapNode {
   label: string;
   tech?: string;
   endpoint?: string;
+  /** Every port its container publishes on this machine. */
+  ports?: number[];
   /** For service nodes: the workspace service it is. */
   service?: Service;
   manual: boolean;
@@ -92,7 +98,9 @@ export function parseTopology(text: string): TopologyFile {
   const list = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
   return {
     version: 1,
-    nodes: list<TopologyFile["nodes"][number]>(raw.nodes).filter((n) => n && typeof n.key === "string"),
+    nodes: list<TopologyFile["nodes"][number]>(raw.nodes)
+      .filter((n) => n && typeof n.key === "string")
+      .map((n) => (typeof n.label === "string" ? n : { ...n, label: n.key })),
     edges: list<TopologyFile["edges"][number]>(raw.edges).filter((e) => e && typeof e.from === "string" && typeof e.to === "string"),
     removed: list<string>(raw.removed).filter((k) => typeof k === "string"),
     positions: raw.positions && typeof raw.positions === "object" ? raw.positions : {},
@@ -101,6 +109,37 @@ export function parseTopology(text: string): TopologyFile {
 
 export function serializeTopology(t: TopologyFile): string {
   return JSON.stringify({ version: 1, nodes: t.nodes, edges: t.edges, removed: [...new Set(t.removed)].sort(), positions: t.positions }, null, 2) + "\n";
+}
+
+const NODE_KINDS: NodeKind[] = ["service", "frontend", "database", "cache", "queue", "external"];
+
+/** Reads `.auxin/runs/observed.json`. Runs refill it, so whatever can't be used is just left out. */
+export function parseObserved(text: string): Observation[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  const isText = (...values: unknown[]) => values.every((v) => typeof v === "string");
+  return (Array.isArray(raw) ? (raw as (Observation | null)[]) : []).filter(
+    (o): o is Observation =>
+      !!o &&
+      isText(o.from, o.to, o.source, o.detail) &&
+      !Number.isNaN(Date.parse(o.lastSeen)) &&
+      (!o.node || (isText(o.node.key, o.node.label) && NODE_KINDS.includes(o.node.kind))),
+  );
+}
+
+/** Adds observations, keeping the latest per link and source. Returns the same list when none of them is news. */
+export function addObserved(list: Observation[], more: Observation[]): Observation[] {
+  const next = [...list];
+  for (const o of more) {
+    const i = next.findIndex((x) => x.from === o.from && x.to === o.to && x.source === o.source);
+    if (i < 0) next.push(o);
+    else if (o.lastSeen > next[i].lastSeen) next[i] = o;
+  }
+  return next.length === list.length && next.every((o, i) => o === list[i]) ? list : next;
 }
 
 export function mergeTopology(input: {
@@ -113,7 +152,6 @@ export function mergeTopology(input: {
 }): { nodes: MapNode[]; edges: MapEdge[] } {
   const { root, services, discovery, observed, file } = input;
   const now = input.now ?? Date.now();
-  const removed = new Set(file.removed);
   const nodes = new Map<string, MapNode>();
 
   for (const svc of services) {
@@ -135,17 +173,43 @@ export function mergeTopology(input: {
         label: n.label,
         tech: n.tech ?? undefined,
         endpoint: n.endpoint ?? undefined,
+        ports: n.ports,
         manual: false,
-        evidence: n.evidence,
+        evidence: [...n.evidence],
       });
   }
-  for (const n of file.nodes)
-    if (!nodes.has(n.key)) nodes.set(n.key, { ...n, manual: true, evidence: [{ source: "manual", confidence: "manual", detail: "Added by you" }] });
-  for (const k of removed) if (!file.nodes.some((n) => n.key === k)) nodes.delete(k);
-  // A model provider, which spans name and files seldom do, is an outside service.
-  for (const { from, to, source, detail, lastSeen } of observed)
-    if (to.startsWith("ext:") && nodes.has(from) && !nodes.has(to) && !removed.has(to) && !(now - Date.parse(lastSeen) > OBSERVED_TTL_MS))
-      nodes.set(to, { key: to, kind: "external", label: to.slice(4), manual: false, evidence: [{ source, confidence: "observed", detail, lastSeen }] });
+  // Your edits name a server that a run showed by its address. Discovery can find the same one under another name.
+  const found = [...nodes.values()];
+  const rename = (key: string) => currentKey(key, found);
+  const renameEnds = (link: string) => link.split("→").map(rename).join("→");
+  for (const n of file.nodes) {
+    if (!nodes.has(rename(n.key))) nodes.set(n.key, { ...n, manual: true, evidence: [{ source: "manual", confidence: "manual", detail: "Added by you" }] });
+  }
+  const removed = new Set(file.removed.flatMap((k) => [k, renameEnds(k)]));
+  // Runs name a server by its address. Matched to the nodes above before removals, so that one you
+  // removed is recognised instead of coming back under another name.
+  const known = [...nodes.values()];
+  // Some libraries don't tell the address. Those come last, to be matched to the servers that others named.
+  const isVague = (o: Observation) => !!o.node && !endpointOf(o.node);
+  const recent = observed
+    .filter((o) => nodes.has(o.from) && !(now - Date.parse(o.lastSeen) > OBSERVED_TTL_MS))
+    .sort((a, b) => Number(isVague(a)) - Number(isVague(b)));
+  const servers = recent.flatMap((o) => o.node ?? []);
+  const seen = recent.flatMap((o) => {
+    const evidence: Evidence = { source: o.source, confidence: "observed", detail: o.detail, lastSeen: o.lastSeen };
+    if (!o.node) return { from: o.from, to: o.to, evidence };
+    const to = sameNode(o.node, isVague(o) ? [...nodes.values()] : known, servers)?.key ?? o.node.key;
+    const { kind, label, tech } = o.node;
+    if (!nodes.has(to)) nodes.set(to, { key: to, kind, label, tech, endpoint: endpointOf(o.node), manual: false, evidence: [] });
+    nodes.get(to)!.evidence.push(evidence);
+    // What you removed isn't back either when a guess now takes it for another server.
+    return removed.has(o.to) || removed.has(edgeKey(o)) ? [] : [{ from: o.from, to, evidence }];
+  });
+  for (const k of file.removed) {
+    const now = renameEnds(k);
+    // It stays if you kept it by another of its addresses.
+    if (!file.nodes.some((n) => n.key === k || (now !== k && rename(n.key) === now))) nodes.delete(now);
+  }
 
   const edges = new Map<string, MapEdge>();
   const add = (from: string, to: string, kind: EdgeKind, evidence: Evidence[]) => {
@@ -158,11 +222,13 @@ export function mergeTopology(input: {
     } else edges.set(k, { from, to, kind, confidence: "inferred", evidence: [...evidence] });
   };
   for (const e of discovery?.edges ?? []) add(e.from, e.to, e.kind, e.evidence);
-  for (const o of observed) {
-    if (now - Date.parse(o.lastSeen) > OBSERVED_TTL_MS) continue;
-    add(o.from, o.to, kindTo(nodes.get(o.to)?.kind), [{ source: o.source, confidence: "observed", detail: o.detail, lastSeen: o.lastSeen }]);
+  for (const o of seen) add(o.from, o.to, kindTo(nodes.get(o.to)?.kind), [o.evidence]);
+  for (const e of file.edges) {
+    const [from, to] = [rename(e.from), rename(e.to)];
+    // One you removed since is only listed as removed by its new name; the file still has the old one.
+    if ((from !== e.from || to !== e.to) && file.removed.includes(edgeKey({ from, to }))) continue;
+    add(from, to, e.kind, [{ source: "manual", confidence: "manual", detail: "Added or kept by you" }]);
   }
-  for (const e of file.edges) add(e.from, e.to, e.kind, [{ source: "manual", confidence: "manual", detail: "Added or kept by you" }]);
 
   for (const e of edges.values()) {
     e.confidence = CONFIDENCE_ORDER.find((c) => e.evidence.some((x) => x.confidence === c)) ?? "inferred";
@@ -182,9 +248,17 @@ export function kindTo(kind: NodeKind | undefined): EdgeKind {
 
 /* ---------- edits (pure; the store saves the result) ---------- */
 
-/** Adds a link, or keeps a found one: it then survives even if the evidence goes away. */
-export function keepEdge(t: TopologyFile, from: string, to: string, kind: EdgeKind): TopologyFile {
+/**
+ * Adds a link, or keeps a found one: it then survives even if the evidence goes away. With the
+ * map's `nodes`, an end that only runs showed is kept too: it would be gone in a week, and the
+ * link with it.
+ */
+export function keepEdge(t: TopologyFile, from: string, to: string, kind: EdgeKind, nodes: MapNode[] = []): TopologyFile {
   const k = edgeKey({ from, to });
+  for (const n of nodes) {
+    const { key, kind, label, endpoint } = n;
+    if ((key === from || key === to) && isSeenOnly(n)) t = addNode(t, { key, kind, label, ...(endpoint ? { endpoint } : {}) });
+  }
   return {
     ...t,
     edges: t.edges.some((e) => edgeKey(e) === k) ? t.edges : [...t.edges, { from, to, kind }],

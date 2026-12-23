@@ -35,8 +35,8 @@ vi.mock("../lib/api", () => ({
 }));
 
 import { api } from "../lib/api";
-import { emptyTopology, mergeTopology } from "../map/model";
-import { editTopology, loadTopology, useMap } from "../map/store";
+import { edgeKey, emptyTopology, mergeTopology } from "../map/model";
+import { editTopology, knownNodes, loadTopology, useMap } from "../map/store";
 import { appendLogs } from "../state/logs";
 import { selectServices, useStore } from "../state/store";
 import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
@@ -787,6 +787,133 @@ describe("following a request's trace", () => {
     expect(useMap.getState().observed).toEqual([]);
   });
 
+  it("puts the caches, databases and queues in the spans on the map, once each, as the spans arrive", async () => {
+    const client = (spanId: string, service: string, attributes: Record<string, string>, p: Partial<Span> = {}) =>
+      span(out("a").traceId!, spanId, { kind: "client", service, attributes: Object.entries(attributes), ...p });
+    const redis = { "db.system": "redis", "db.statement": "GET user:42", "net.peer.name": "localhost", "net.peer.port": "6379" };
+    const sqs = { "messaging.system": "aws_sqs", "messaging.destination.name": "emails", "url.full": "https://sqs.us-east-1.amazonaws.com/1/emails" };
+    useMap.setState({ file: emptyTopology(), discovery: { nodes: [], edges: [] } });
+    const nodes = () =>
+      knownNodes()
+        .filter((n) => !n.service)
+        .map((n) => n.key);
+    /** Every set of nodes the map showed. */
+    const shown: string[][] = [];
+    const unsub = useMap.subscribe(() => shown.push(nodes()));
+    const doc = setup([step({ id: "a", url: "{{gw}}/users" })], { services: SERVICES, graceMs: 100 });
+    await sendStep(doc.path, first(doc));
+
+    add(client("get", "gw", redis, { parentSpanId: "server", startMs: 2 }));
+    await pass(300);
+    add(span(out("a").traceId!, "server", { durationMs: 40 }), client("send", "gw", sqs, { parentSpanId: "server", kind: "producer", startMs: 5 }));
+    await pass(300);
+    // From here on the same places are seen again, by another name for this machine or from the other side.
+    add(client("get-2", "model", { ...redis, "net.peer.name": "127.0.0.1" }, { startMs: 60 }));
+    add(client("read", "model", sqs, { parentSpanId: "send", kind: "consumer", startMs: 50 }));
+    // An outside call isn't one of these, and a service that isn't in the workspace has no place on the map.
+    add(client("call", "gw", { "http.request.method": "POST", "url.full": "https://api.stripe.com/v1/charges" }, { startMs: 6 }));
+    add(client("else", "elsewhere", { ...redis, "net.peer.port": "7000" }, { startMs: 7 }));
+    await pass(300);
+    unsub();
+
+    expect(nodes()).toEqual(["redis@localhost:6379", "sqs@emails"]);
+    // Nothing that appeared went away again.
+    expect(shown.every((now, i) => i === 0 || shown[i - 1].every((key) => now.includes(key)))).toBe(true);
+    const links = useMap.getState().observed.filter((o) => o.node);
+    expect(links.map((o) => [o.from, o.to, o.source]).sort()).toEqual([
+      ["gw", "redis@localhost:6379", "otel"],
+      ["gw", "sqs@emails", "otel"],
+      ["model", "redis@localhost:6379", "otel"],
+      ["model", "sqs@emails", "otel"],
+    ]);
+    // Which key was read is the request's business, not the map's.
+    expect(links[0].detail).toBe(`gw used redis in the spans of ${out("a").requestId}`);
+    expect(JSON.stringify(links)).not.toContain("user:42");
+  });
+
+  it("links a server in the spans to the node discovery found for it, also one you removed", async () => {
+    const cache = { key: "cache", kind: "cache" as const, label: "cache", tech: "redis", endpoint: "localhost:6379", evidence: [] };
+    useMap.setState({ file: { ...emptyTopology(), removed: ["cache"] }, discovery: { nodes: [cache], edges: [] } });
+    const doc = setup([step({ id: "a", url: "{{gw}}/users" })], { services: SERVICES, graceMs: 100 });
+    await sendStep(doc.path, first(doc));
+    const attributes: [string, string][] = [
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+    ];
+    add(span(out("a").traceId!, "get", { kind: "client", attributes }));
+    await pass(300);
+    // Recorded by its address, which stays the same when the container gets another name.
+    const { root, observed, discovery } = useMap.getState();
+    expect(observed).toEqual([expect.objectContaining({ from: "gw", to: "redis@localhost:6379" })]);
+    expect(knownNodes().filter((n) => !n.service)).toHaveLength(1);
+    const onMap = (file = emptyTopology()) =>
+      mergeTopology({ root: root!, services: selectServices(useStore.getState()), discovery, observed, file }).edges.map(edgeKey);
+    expect(onMap()).toEqual(["gw→cache"]);
+    expect(onMap(useMap.getState().file)).toEqual([]);
+    useMap.setState({ file: emptyTopology(), discovery: null });
+  });
+
+  describe("what the spans of a request put on the map", () => {
+    const uses = (service: string, attributes: Record<string, string>, kind: Span["kind"] = "client") =>
+      span("", `${service} ${Object.values(attributes).join(" ")}`, { kind, service, attributes: Object.entries(attributes) });
+    const postgres = (host: string) => ({ "db.system": "postgresql", "server.address": host, "server.port": "5432" });
+    /** The links there are after sending the request once for each batch of spans. */
+    const linksAfter = async (...batches: Span[][]) => {
+      const doc = setup([step({ id: "a", url: "{{gw}}/users" })], { services: SERVICES, graceMs: 100 });
+      useMap.setState({ observed: [] });
+      for (const batch of batches) {
+        await sendStep(doc.path, first(doc));
+        add(...batch.map((s) => ({ ...s, traceId: out("a").traceId! })));
+        await pass(300);
+      }
+      const { root, file, observed, discovery } = useMap.getState();
+      return mergeTopology({ root: root!, services: selectServices(useStore.getState()), discovery, observed, file }).edges.map(edgeKey);
+    };
+
+    beforeEach(() => useMap.setState({ file: emptyTopology(), discovery: { nodes: [], edges: [] } }));
+    afterEach(() => useMap.setState({ file: emptyTopology(), discovery: null }));
+
+    it.each([
+      ["on the internet", "users-db.example.com", "orders-db.example.com"],
+      ["in the office", "10.0.0.5", "10.0.0.6"],
+      // Nothing says that these two are one.
+      ["here and in a container", "localhost", "db"],
+      ["here and in the office", "localhost", "10.0.0.5"],
+    ])("two servers are two nodes, whether they are seen at once or one after the other: %s", async (_, one, other) => {
+      const [a, b] = [uses("gw", postgres(one)), uses("model", postgres(other))];
+      const both = [`gw→postgres@${one}:5432`, `model→postgres@${other}:5432`];
+      expect(await linksAfter([a, b])).toEqual(both);
+      expect(await linksAfter([a], [b])).toEqual(both);
+      expect(await linksAfter([b], [a])).toEqual(both);
+      useMap.setState({ file: { ...emptyTopology(), removed: [`postgres@${one}:5432`] } });
+      expect(await linksAfter([a], [b])).toEqual([both[1]]);
+    });
+
+    it("a server that a file names isn't taken for another one", async () => {
+      const db = (key: string, endpoint: string) => ({ key, kind: "database" as const, label: "postgres", tech: "postgres", endpoint, evidence: [] });
+      // model's .env names a server in the office, and gw has one here that no file mentions.
+      useMap.setState({ discovery: { nodes: [db("postgres@10.0.0.5:5432", "10.0.0.5:5432")], edges: [] } });
+      const [here, office, other] = [uses("gw", postgres("localhost")), uses("model", postgres("10.0.0.5")), uses("gw", postgres("10.0.0.6"))];
+      expect(await linksAfter([here, office])).toEqual(["gw→postgres@localhost:5432", "model→postgres@10.0.0.5:5432"]);
+      // Compose has one here, and both use servers in the office.
+      useMap.setState({ discovery: { nodes: [db("db", "localhost:5432")], edges: [] } });
+      expect(await linksAfter([office], [other])).toEqual(["gw→postgres@10.0.0.6:5432", "model→postgres@10.0.0.5:5432"]);
+    });
+
+    it("a call to SQS or SNS that names no queue adds none", async () => {
+      const sqs = { "messaging.system": "aws_sqs", "rpc.system": "aws-api", "rpc.service": "SQS" };
+      const calls = [
+        uses("gw", { ...sqs, "rpc.method": "GetQueueUrl" }),
+        uses("gw", { ...sqs, "rpc.method": "SendMessage", "messaging.destination.name": "emails" }, "producer"),
+        uses("model", { ...sqs, "rpc.method": "ReceiveMessage", "messaging.destination.name": "emails" }, "consumer"),
+        uses("model", { ...sqs, "rpc.method": "ListQueues" }),
+        uses("model", { "rpc.system": "aws-api", "rpc.service": "SNS", "rpc.method": "ListTopics" }),
+      ];
+      expect(await linksAfter([calls[0], calls[3], calls[4]])).toEqual([]);
+      expect(await linksAfter(calls)).toEqual(["gw→sqs@emails", "model→sqs@emails"]);
+    });
+  });
+
   it("ends waiting when a message is never picked up", async () => {
     const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })]);
     await sendStep(doc.path, first(doc));
@@ -940,6 +1067,26 @@ describe("following a request's trace", () => {
     expect(files.size).toBe(30);
   });
 
+  it("the history panel hears of an older run's file while the flow runs again", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 100 });
+    const p = runFlow(doc.path);
+    await pass(50);
+    http.handler = async () => {
+      await sleep(5000);
+      return res(200, {});
+    };
+    // Started again within the grace period, so before the first run's file is written.
+    const again = runFlow(doc.path);
+    expect(records()).toHaveLength(0);
+    await pass(100);
+    await p;
+    expect(records()).toHaveLength(1);
+    expect(run()).toMatchObject({ status: "running", historySavedAt: expect.any(Number) });
+    expect(run().runId).not.toBe(records()[0].runId);
+    await pass(5000);
+    await again;
+  });
+
   it("a send made after a run doesn't change what the run's history says", async () => {
     const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 100 });
     const p = runFlow(doc.path);
@@ -1047,6 +1194,139 @@ describe("following a request's trace", () => {
     await p;
     expect(spanIds("s0")).toEqual(["server"]);
     expect(records()[0].steps[0].hops).toEqual([{ alias: "gw", ms: 10, ok: true }]);
+  });
+
+  describe("the journey kept in run history", () => {
+    const journey = (i = 0) => records()[0].steps[i].journey;
+    const client = (trace: string, spanId: string, attributes: Record<string, string>, p: Partial<Span> = {}) =>
+      span(trace, spanId, { kind: "client", parentSpanId: "server", startMs: 5, durationMs: 1, attributes: Object.entries(attributes), ...p });
+    const emails = { "messaging.system": "aws_sqs", "messaging.destination.name": "emails" };
+
+    it("is what happened and how long it took, and nothing else from the spans", async () => {
+      const doc = setup([step({ id: "a", method: "POST", url: "{{gw}}/users" })], { services: SERVICES, graceMs: 300 });
+      const p = runFlow(doc.path);
+      await pass(20);
+      const trace = out("a").traceId!;
+      add(
+        span(trace, "server", {
+          durationMs: 41.6,
+          attributes: Object.entries({ "http.request.method": "POST", "http.route": "/users", "user.email": "jo@example.com" }),
+        }),
+        client(trace, "set", { "db.system": "redis", "db.statement": "SET user:42 classified" }),
+        client(
+          trace,
+          "insert",
+          { "db.system": "postgresql", "db.statement": "INSERT INTO users(name) VALUES('Jo')" },
+          { startMs: 7, status: "error", statusMessage: "duplicate key (name)=(Jo)" },
+        ),
+        client(
+          trace,
+          "ask",
+          { "gen_ai.operation.name": "chat", "gen_ai.request.model": "gpt-4o", "gen_ai.input.messages": "Write to Jo", "gen_ai.output.messages": "Dear Jo" },
+          { startMs: 9, durationMs: 20 },
+        ),
+        client(trace, "send", emails, { kind: "producer", startMs: 30 }),
+      );
+      await pass(400);
+      await p;
+      expect(journey()).toEqual([
+        { service: "gw", kind: "received", text: "received POST /users", ms: 42, ok: true },
+        { service: "gw", kind: "cache", text: "stored user:42 in redis", ms: 1, ok: true },
+        { service: "gw", kind: "database", text: "saved in postgres (INSERT users)", ms: 1, ok: false },
+        { service: "gw", kind: "model", text: "asked gpt-4o", ms: 20, ok: true },
+        { service: "gw", kind: "sent", text: 'sent a message to "emails" (SQS)', ms: 1, ok: true },
+        { service: "gw", kind: "wait", text: "nobody has picked it up yet", ms: null, ok: true },
+      ]);
+      expect([...files.values()][0]).not.toMatch(/classified|jo@|Jo\b|duplicate|db\.|gen_ai/);
+    });
+
+    it("goes on with the work that came after the run was saved", async () => {
+      const doc = setup([step({ id: "a", url: "{{gw}}/users" })], { services: SERVICES, graceMs: 300 });
+      const p = runFlow(doc.path);
+      await pass(20);
+      const trace = out("a").traceId!;
+      add(span(trace, "server"), client(trace, "send", emails, { kind: "producer" }));
+      await pass(400);
+      await p;
+      expect(journey()!.map((l) => l.text)).toEqual(["server", 'sent a message to "emails" (SQS)', "nobody has picked it up yet"]);
+      const savedAt = run().historySavedAt!;
+      // From the service that has the hop already, with the same time, so only the journey is news.
+      add(client(trace, "work", emails, { kind: "consumer", parentSpanId: "send", startMs: 306, durationMs: 9 }));
+      await pass(8000);
+      expect(journey()!.slice(2)).toEqual([
+        { service: "gw", kind: "wait", text: 'waited 300 ms in "emails"', ms: 300, ok: true },
+        { service: "gw", kind: "picked-up", text: 'picked up a message from "emails" (SQS)', ms: 9, ok: true },
+      ]);
+      expect(run().historySavedAt).toBeGreaterThan(savedAt);
+    });
+
+    it("is kept for a request that got no answer, with its hops", async () => {
+      http.handler = async () => {
+        await sleep(3000);
+        throw "Request to localhost:4000 timed out";
+      };
+      const doc = setup([step({ id: "a", url: "{{gw}}/slow" })], { services: SERVICES, graceMs: 300 });
+      const p = runFlow(doc.path);
+      await pass(100);
+      const trace = out("a").traceId!;
+      add(span(trace, "server", { service: "model", status: "error" }));
+      await pass(3000);
+      await p;
+      expect(records()[0].steps[0]).toMatchObject({
+        state: "error",
+        hops: [{ alias: "model", ms: 10, ok: false }],
+        journey: [{ service: "model", text: "server", ok: false }],
+      });
+      // Its own span is sent once it gives up, after the run.
+      add(span(trace, "late", { startMs: 0, durationMs: 3500 }));
+      await pass(8000);
+      expect(records()[0].steps[0].hops.map((h) => h.alias)).toEqual(["gw", "model"]);
+      expect(journey()).toHaveLength(2);
+    });
+
+    it("hides secrets, and what was extracted as a token, wherever a key or a path has them", async () => {
+      http.handler = async (r) => (r.url.endsWith("/login") ? res(200, { t: "abcd/1234" }) : res(200, {}));
+      const doc = setup([step({ id: "a", url: "{{gw}}/login", extract: [{ key: "accessToken", value: "body.t" }] }), step({ id: "b", url: "{{gw}}/verify" })], {
+        services: SERVICES,
+        graceMs: 300,
+      });
+      const p = runFlow(doc.path);
+      await pass(50);
+      const trace = out("b").traceId!;
+      add(
+        span(trace, "server", { attributes: Object.entries({ "http.request.method": "GET", "url.path": "/verify/abcd%2F1234" }) }),
+        client(trace, "get", { "db.system": "redis", "db.statement": "GET session:s3cret-token" }),
+        client(trace, "get-2", { "db.system": "redis", "db.statement": "GET token:abcd/1234" }),
+      );
+      await pass(400);
+      await p;
+      expect(journey(1)!.map((l) => l.text)).toEqual(["received GET /verify/••••••", "read session:•••••• from redis", "read token:•••••• from redis"]);
+    });
+
+    it("says how often a repeated command ran, and stops at 500 steps", async () => {
+      const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 300 });
+      const p = runFlow(doc.path);
+      await pass(20);
+      const trace = out("a").traceId!;
+      const gets = Array.from({ length: 300 }, (_, i) => client(trace, `get${i}`, { "db.system": "redis", "db.statement": "GET a" }, { startMs: 10 + i }));
+      const calls = Array.from({ length: 600 }, (_, i) =>
+        span(trace, `call${i}`, { kind: "internal", parentSpanId: "server", startMs: 400 + i, durationMs: 1 }),
+      );
+      add(span(trace, "server", { durationMs: 2000 }), ...gets, ...calls);
+      await pass(400);
+      await p;
+      expect(journey()![1]).toEqual({ service: "gw", kind: "cache", text: "read a from redis × 300", ms: 300, ok: true });
+      expect(journey()).toHaveLength(500);
+    });
+
+    it("isn't there without spans", async () => {
+      const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 300 });
+      const p = runFlow(doc.path);
+      await pass(8000);
+      await p;
+      expect(records()[0].steps[0]).not.toHaveProperty("journey");
+      expect(http.writes.filter(([path]) => path.startsWith("runs/"))).toHaveLength(1);
+    });
   });
 
   describe("when no running service of the flow sends traces", () => {

@@ -1087,6 +1087,19 @@ describe("journey shape", () => {
     expect(steps).toMatchObject([{ text: "saved in mongodb (save users)", endMs: 5 }]);
   });
 
+  it("an ORM that doesn't say where its server is takes the address from its driver", () => {
+    const orm = { name: "prisma:client:db_query", spanId: "orm", durationMs: 5 };
+    const said = { "db.system.name": "postgresql", "db.query.text": "SELECT 1" };
+    const target = (attributes: Attrs, inner: Part) =>
+      buildJourney([span({ ...orm, attributes }), span({ ...inner, parentSpanId: "orm", startMs: 1 })], [T1]).map((s) => s.target);
+    expect(target(said, pg("SELECT 1"))).toEqual([{ kind: "database", tech: "postgres", label: "postgres", host: "localhost", port: 5432 }]);
+    // What it says itself counts, and another server's address never does.
+    expect(target({ ...said, "server.address": "db" }, pg("SELECT 1"))).toMatchObject([{ host: "db" }]);
+    const queue = { "messaging.system": "bullmq", "messaging.destination.name": "emails" };
+    const sent = buildJourney([span({ ...orm, kind: "producer", attributes: queue }), span({ ...ioredis("EVALSHA"), parentSpanId: "orm", startMs: 1 })], [T1]);
+    expect(sent[0].target).toEqual({ kind: "queue", tech: "bullmq", label: "emails" });
+  });
+
   it("a hidden layer that failed shows, unless the step above already failed", () => {
     const retried = (parent: Span["status"]) =>
       buildJourney(

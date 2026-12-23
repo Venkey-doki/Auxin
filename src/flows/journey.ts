@@ -75,7 +75,7 @@ const keyOf = (traceId: string, spanId: string) => `${traceId}:${spanId}`;
 const DATABASES: Record<string, string> = { postgresql: "postgres", "microsoft.sql_server": "mssql", "oracle.db": "oracle" };
 /** Compatible servers the project map files under one technology. */
 const SAME_TECH: Record<string, string> = { mariadb: "mysql", valkey: "redis", keydb: "redis", opensearch: "elasticsearch" };
-const QUEUES: Record<string, string> = {
+export const QUEUES: Record<string, string> = {
   sqs: "SQS",
   sns: "SNS",
   kafka: "Kafka",
@@ -452,7 +452,12 @@ function connect(spans: Span[], own: Set<string>): Node[] {
     }
   }
   // Inner spans first, so what they say reaches the outermost one.
-  for (const n of [...nodes].reverse()) if (n.ai && n.into?.ai) fillIn(n.into, n.ai);
+  for (const n of [...nodes].reverse()) {
+    if (n.ai && n.into?.ai) fillIn(n.into, n.ai);
+    // An ORM may not say where its server is; its driver does.
+    const outer = n.into?.target;
+    if (outer && !outer.host && n.target?.host && n.target.tech === outer.tech) n.into!.target = { ...outer, host: n.target.host, port: n.target.port };
+  }
   return nodes;
 }
 

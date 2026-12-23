@@ -138,7 +138,9 @@ A start ends early, saying why and what never started, when a service crashes or
 
 ### 2.3 Run history
 
-Each run is saved as a version 2 record: status and timing per request; the request and response headers and bodies, the request as it was sent with its variables filled in (secret values, token-like JSON fields such as `accessToken` or `password`, and values extracted into token-like variables such as `{{accessToken}}` hidden, in the URL too; credential headers hidden; each body cut at 64 KB); the lane each if block took; and a snapshot of the flow as this run sent it. The record is written once the log lines are matched; when spans come later (§5.0), its hops are updated, unless the file has been deleted or pushed out by newer runs since. Requests edited while a run is going are sent as edited if they hadn't been sent yet, and the snapshot has them that way. **Replay** in run history runs that snapshot again with the current environment and saves a new record linked to the old one by `replayOf`. Records from before this version have no snapshot and can't be replayed.
+Each run is saved as a version 2 record: status and timing per request; the request and response headers and bodies, the request as it was sent with its variables filled in (secret values, token-like JSON fields such as `accessToken` or `password`, and values extracted into token-like variables such as `{{accessToken}}` hidden, in the URL too; credential headers hidden; each body cut at 64 KB); the lane each if block took; and a snapshot of the flow as this run sent it. The record is written once the log lines are matched; when spans come later (§5.0), its hops and journey are updated, unless the file has been deleted or pushed out by newer runs since. Requests edited while a run is going are sent as edited if they hadn't been sent yet, and the snapshot has them that way. **Replay** in run history runs that snapshot again with the current environment and saves a new record linked to the old one by `replayOf`. Records from before this version have no snapshot and can't be replayed.
+
+**Journey.** A request whose services sent spans also keeps its `journey`, at most 500 steps: for each, the service, the kind, the sentence that says what happened (`stored user:42 in redis`), how long it took (`null` if it never finished) and whether it worked. Nothing else from the spans is saved: no attributes, prompts, answers, error texts or stored values. Secrets of the environment and values extracted into token-like variables are hidden in the sentences too, because a cache key or a path can hold one. Records without `journey` open as before.
 
 **Trends.** Run history opens with a trends table: for the whole run and each request, a sparkline of its time in each saved run (oldest on the left, red dots for failed runs, the latest run highlighted; hover a point for the run's time and date), the median (p50) and 95th percentile (p95), and how many runs failed out of those that sent it. Runs that skipped a request leave a gap. Stopped runs leave a gap in the whole-run row, since their time is when Stop was pressed. It's computed from the saved records; nothing extra is stored.
 
@@ -258,7 +260,7 @@ Auxin has a built-in OTLP/HTTP trace receiver on `127.0.0.1:4318` (traces only; 
   - When a `.env` file of the service sets `NODE_OPTIONS` or `PYTHONPATH`, and neither you in Auxin nor your shell do, Auxin leaves that variable alone, because what loads the file would skip a variable that is set already. The log says so: steps in that language then show once they end, unless you set the variable under *Environment variables* in Auxin too. Auxin looks in the service's `.env.local`, `.env.development` and `.env`, in the nearest `.env` above it, and in env files named in the start command or in the shell scripts (`.sh`), `Makefile` and `package.json` scripts it runs. Any script in `package.json` or part of the `Makefile` counts, not only the one that runs. Names are looked up from the folder the service starts in. If another file sets the variable, say one that only a justfile or your code names, the service goes without that value and the log doesn't say so: set the variable in Auxin too.
   - They aren't loaded when the start command, or a script it runs, sets `NODE_OPTIONS` or `PYTHONPATH` itself, when Python is told to ignore its environment (`-I`, `-E`), or when the service runs in a container.
   - `opentelemetry-instrument uvicorn … --reload` sends no spans at all with `opentelemetry-instrumentation` before 0.63, with or without this.
-- Links the spans prove (a parent span in one service, a child in another; a consumer linked to a producer) go to the project map as *Seen in OpenTelemetry spans*. So do the providers of the models they asked, as outside APIs, when the SDK names one (Langfuse doesn't).
+- Links the spans prove (a parent span in one service, a child in another; a consumer linked to a producer) go to the project map as *Seen in OpenTelemetry spans*. So do the databases, caches and queues in them, with a link from each service that used one ([map.md](map.md), *What traces add*). The providers of the models they asked go there too, as outside APIs, when the SDK names one (Langfuse doesn't).
 - A linked trace can link on to more: a request is followed through up to 8 queues in a row and 200 traces. When there are more, failed ones come first, then the nearest and earliest. When one worker reads messages from several requests at once, the other requests' traces are left out.
 - **What is kept:** spans stay in memory only, the latest 50,000 or 64 MB; the oldest trace goes first. A span keeps up to 128 attributes (AI, database, messaging and HTTP ones first, and the answer before a long history) and 32 events, and each value is cut at 16 KB. Secrets are masked before that. Token counts (`gen_ai.usage.*`, `llm.token_count.*`, `langfuse.observation.usage_details`) are shown, as long as there is no text among them.
 - The Langfuse SDKs send the same data to `/api/public/otel/v1/traces`, which the receiver takes under the same rules as `/v1/traces`.
@@ -304,6 +306,11 @@ Matching runs in TypeScript in the webview over the buffers it already holds. Co
 - **Hop time:** the span from that service's first to last matched line. The entry service uses the HTTP response time instead. Spans are labelled "≈" in the tooltip, because log timestamps show when a line was printed, not when work started or ended.
 - **Hop failed** when a matched line is error-level (`error|exception|traceback|fatal|panic`, or stderr containing one of those) or the service crashed during the window.
 - The canvas shows the hops for the open request (others dimmed). It plays them in order, once per send: amber, then green or red. Spans that come later update a service in place, or play the one they add.
+- **With spans**, the path comes from the request's journey (`src/flows/path.ts`), also for a request that got no answer:
+  - The databases, caches, queues and outside APIs it used are on the canvas while that request is shown, next to the service that used them first, if the project map has them. They are never written to the flow file, and neither is where you move one.
+  - A queue shows how long the message waited in it, anything else its longest step.
+  - A failure shows where it happened. When a query fails, the database and its link are red; the service is red only if its own work failed too.
+  - While Auxin is listening, whatever is still running stays amber: a queue whose message nobody has picked up, for example. The label at the top says where the request is (*now at emails*), or else where it was seen last (*last seen at worker*).
 
 ## 6. HTTP client
 
@@ -349,7 +356,7 @@ Additions beyond the prototype:
 - request rows can be reordered by drag;
 - step names are editable inline;
 - ⌘↵ sends the open request; ⌘⇧↵ runs the flow;
-- a run history drawer shows past runs with diffs of status and time.
+- a run history drawer shows past runs with diffs of status and time, and each request's journey.
 
 ## 8. Code layout
 
@@ -365,6 +372,7 @@ Additions beyond the prototype:
   - `src/flows/trace.ts`: matching and hops
   - `src/flows/journey.ts`, `JourneyView.tsx`: a request's spans as plain steps (§5.0)
   - `src/flows/ai.ts`, `AiDetail.tsx`: what AI SDKs say in spans, and how a step shows it (§5.0)
+  - `src/flows/path.ts`: a request's way over the flow's map
   - `src/flows/*.tsx`: UI, promoted from `src/prototype/`, which is then deleted
 - **Tests:**
   - Rust unit tests for `http_send` against a local test server, plus `deps` against fixture folders
