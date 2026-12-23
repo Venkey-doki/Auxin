@@ -372,7 +372,9 @@ export async function rescan() {
 /* ---------- services ---------- */
 
 export function setOverride(id: string, patch: Partial<ServiceOverride>) {
-  updateActiveWorkspace((w) => ({ ...w, overrides: { ...w.overrides, [id]: { ...w.overrides[id], ...patch } } }));
+  // Where it was last time says nothing about another command.
+  const forget = patch.command !== undefined && patch.command !== serviceById(id)?.command && { lastPort: undefined };
+  updateActiveWorkspace((w) => ({ ...w, overrides: { ...w.overrides, [id]: { ...w.overrides[id], ...forget, ...patch } } }));
 }
 
 /**
@@ -426,10 +428,12 @@ async function lookAgain(id: string, run: Run) {
 }
 
 export function resetOverride(id: string) {
+  const { command, detectedCommand } = serviceById(id) ?? {};
   updateActiveWorkspace((w) => {
     // Saved commands survive a reset; everything else returns to detection.
     const overrides = { ...w.overrides };
-    const { savedCommands, lastPort } = overrides[id] ?? {};
+    const { savedCommands } = overrides[id] ?? {};
+    const lastPort = command === detectedCommand ? overrides[id]?.lastPort : undefined;
     if (savedCommands?.length || lastPort) overrides[id] = { savedCommands, lastPort };
     else delete overrides[id];
     return { ...w, overrides };

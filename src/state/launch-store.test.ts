@@ -73,6 +73,7 @@ import {
   endedOutside,
   forgetWorkspace,
   openWorkspace,
+  resetOverride,
   restartService,
   selectServices,
   setOverride,
@@ -1964,6 +1965,37 @@ describe("when a service doesn't become ready", () => {
       await pass(2_300);
       expect(run.result, what).toEqual({ status: "ready" });
       ["orders", "api"].forEach((id) => emit(id, "stopped"));
+    }
+  });
+
+  it("one that names another port no longer wants the one it had last time, whoever has that now", async () => {
+    taken(3000, 7233);
+    await setup([service("jobs"), service("api")], { stages: [["jobs"], ["api"]], lastPort: { jobs: 3000 } });
+    const run = start();
+    await begun("jobs");
+    print("jobs", "Worker started, polling localhost:7233");
+    await pass(62_500);
+    expect(run.result).toEqual({ status: "ready" });
+  });
+
+  it("where it was last time says nothing about another command", async () => {
+    for (const change of [() => setOverride("jobs", { command: "npm run worker" }), () => resetOverride("jobs")]) {
+      useStore.setState({ runtime: {} });
+      rust.started = [];
+      rust.ports.clear();
+      await setup([service("web", { portHint: 3000 }), service("jobs"), service("api")], { stages: [["web"], ["jobs"], ["api"]] });
+      setOverride("jobs", { command: "npm run dev" });
+      setOverride("jobs", { lastPort: 3000 });
+      setOverride("jobs", { command: "npm run dev", ready: { kind: "auto" } }); // the same one
+      expect(useStore.getState().config.workspaces[0].overrides.jobs.lastPort).toBe(3000);
+      change();
+      start();
+      await pass(100);
+      opens("web", 3000);
+      await pass(3_000);
+      expect(rust.started).toEqual(["web", "jobs", "api"]);
+      stopAll();
+      ["web", "jobs", "api"].forEach((id) => emit(id, "stopped"));
     }
   });
 
