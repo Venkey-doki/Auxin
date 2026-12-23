@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { LogEvent, StartSpec, StatusEvent } from "../lib/api";
+import type { Containers, LogEvent, StartSpec, StatusEvent } from "../lib/api";
 import type { DetectedService, ReadyRule } from "../lib/types";
 
 /** Stands in for the Rust side: which ports accept connections, what was started, and its events. */
@@ -996,7 +996,7 @@ describe("ready: containers", () => {
     expect(rust.started).toEqual(["db", "api"]);
     expect(run.result).toEqual({ status: "ready" });
     expect(useStore.getState().runtime.db.port).toBe(5433);
-    expect(vi.mocked(api.composeContainers).mock.lastCall).toEqual(["/w/db", null, []]);
+    expect(vi.mocked(api.composeContainers).mock.lastCall).toEqual(["/w/db", ["docker", "compose"], [], []]);
   });
 
   it("docker compose up -d: is up while its containers are, however often it's started", async () => {
@@ -1013,7 +1013,7 @@ describe("ready: containers", () => {
       expect(run.result).toEqual({ status: "ready" });
       emit("api", "stopped");
     }
-    expect(vi.mocked(api.composeContainers).mock.lastCall).toEqual(["/w/db", "../infra/dev.yml", []]);
+    expect(vi.mocked(api.composeContainers).mock.lastCall).toEqual(["/w/db", ["docker", "compose", "-f", "../infra/dev.yml"], [], []]);
   });
 
   it("docker compose up: with a port rule, its own containers have to publish that port", async () => {
@@ -1067,6 +1067,22 @@ describe("ready: containers", () => {
       stopAll();
       ["db", "api"].forEach((id) => emit(id, "stopped"));
     }
+  });
+
+  it("docker compose up: is asked about with the files it names, as a folder can have several", async () => {
+    const services = [docker("db", "docker compose -f db.yml up"), docker("web", "docker compose -f app.yml up"), service("api")];
+    await setup(services, { stages: [["db"], ["web"], ["api"]], env: { web: [["TAG", "dev"]] } });
+    const up: Record<string, Containers> = { "db.yml": { db: { state: "up", ports: [] } }, "app.yml": {} };
+    const answer = vi.mocked(api.composeContainers).getMockImplementation()!;
+    onTestFinished(() => void vi.mocked(api.composeContainers).mockImplementation(answer));
+    vi.mocked(api.composeContainers).mockImplementation(async (_cwd, command) => up[command[3]]);
+    start();
+    await pass(5_000);
+    expect(rust.started).toEqual(["db", "web"]);
+    expect(vi.mocked(api.composeContainers).mock.lastCall).toEqual(["/w/web", ["docker", "compose", "-f", "app.yml"], [], [["TAG", "dev"]]]);
+    up["app.yml"] = { web: { state: "up", ports: [] } };
+    await pass(300);
+    expect(rust.started).toEqual(["db", "web", "api"]);
   });
 
   it("docker compose up: waits for all the services it names while they come up", async () => {
@@ -1185,10 +1201,14 @@ describe("ready: containers", () => {
     const commands = [
       "docker compose up",
       "podman compose up",
-      "docker compose --project-directory .. up",
       "cd infra && docker compose up",
       "(cd infra && docker compose up)",
       "{ cd infra; docker compose up; }",
+      // Only a shell knows what these come to.
+      "docker compose -f $INFRA/compose.yml up",
+      "docker compose -f ~/infra/compose.yml up",
+      "docker compose -f ../My\\ Infra/compose.yml up",
+      "DOCKER_HOST=$REMOTE docker compose up",
     ];
     for (const command of commands) {
       useStore.setState({ runtime: {} });

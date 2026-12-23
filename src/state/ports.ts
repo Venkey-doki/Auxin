@@ -24,17 +24,34 @@ function runsContainers(cmd: string): boolean {
   return /\b(docker|podman)(-compose)?\s/.test(parts.pop() ?? "");
 }
 
-/** Options of compose that are followed by a value. */
-const TAKES_VALUE =
-  /^(-[fpt]|--(file|project-name|project-directory|profile|env-file|ansi|progress|parallel|scale|timeout|attach|no-attach|exit-code-from|pull|wait-timeout))$/;
+/** A command that starts what's in a compose file. */
+interface ComposeUp {
+  /** Up to the word "up": the program, and which Docker, project and files it goes by. */
+  command: string[];
+  /** The services it names, if any. */
+  services: string[];
+  /** The variables it sets for itself. */
+  env: [string, string][];
+}
 
-/** For a command that starts what's in a compose file: which file, if it says so, and the services it names, if any. */
-export function composeUp(cmd: string): { file: string | null; services: string[] } | null {
+/** Options of docker and compose that are followed by a value. */
+const TAKES_VALUE =
+  /^(-[cfpt]|--(context|config|file|project-name|project-directory|profile|env-file|ansi|progress|parallel|scale|timeout|attach|no-attach|exit-code-from|pull|wait-timeout))$/;
+
+export function composeUp(cmd: string): ComposeUp | null {
+  const unquoted = (s: string) => s.replace(/["']/g, "");
   // "docker compose up -d && docker compose logs -f" does too.
   for (const part of runsContainers(cmd) ? cmd.split(/&&|\|\|?|;/) : []) {
-    const args = /\bcompose\s+(.*)/.exec(part.replace(/["'()]|\s[\d&]*>.*/g, ""))?.[1] ?? "";
-    const [verb, ...services] = args.split(/\s+/).filter((word, i, all) => /^\w[\w.-]*$/.test(word) && !TAKES_VALUE.test(all[i - 1]));
-    if (verb === "up" || verb === "start") return { file: /(?:^|\s)(?:-f|--file)[\s=]+(\S+)/.exec(args)?.[1] ?? null, services };
+    const found = /^(.*?)\b((?:docker|podman)(?:-compose)?)\s(.*)/.exec(part.replace(/[(){}]|\s[\d&]*>.*/g, " "));
+    if (!found) continue;
+    const [, before, program, rest] = found;
+    const args = (rest.match(/(?:[^\s"']|"[^"]*"|'[^']*')+/g) ?? []).map(unquoted);
+    const names = [...args.keys()].filter((i) => /^\w[\w.-]*$/.test(args[i]) && !TAKES_VALUE.test(args[i - 1]));
+    if (!program.endsWith("-compose") && args[names.shift() ?? 0] !== "compose") continue;
+    const [verb, ...services] = names;
+    if (args[verb] !== "up" && args[verb] !== "start") continue;
+    const env = [...before.matchAll(/(\w+)=("[^"]*"|'[^']*'|\S*)/g)].map(([, name, value]): [string, string] => [name, unquoted(value)]);
+    return { command: [program, ...args.slice(0, verb)], services: services.map((i) => args[i]), env };
   }
   return null;
 }
@@ -84,12 +101,14 @@ export async function openPorts(): Promise<number[]> {
   }
 }
 
-/** The containers of the compose file that a service starts. Null if that can't be told, undefined for other services. */
+/** The containers that a service starts with compose. Null if that can't be told, undefined for other services. */
 export async function containersOf({ command, cwd, env }: Service): Promise<Containers | null | undefined> {
   const up = composeUp(command);
   if (!up) return undefined;
-  if (/\bpodman\b|--project-directory\b|\bcd\s/.test(command)) return null;
-  return api.composeContainers(cwd, up.file, env).catch(() => null);
+  // What a shell makes of these is beyond us.
+  const forShell = [...up.command, ...up.env.map(([, value]) => value)].some((word) => /[$`*\\]|^~/.test(word));
+  if (forShell || /\bpodman\b|\bcd\s/.test(command)) return null;
+  return api.composeContainers(cwd, up.command, up.services, [...env, ...up.env]).catch(() => null);
 }
 
 /** Whether a service's own containers publish a port. Undefined if it has none, or that can't be told. */

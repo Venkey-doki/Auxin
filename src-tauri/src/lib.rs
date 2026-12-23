@@ -101,11 +101,11 @@ async fn open_ports() -> Vec<u16> {
     tauri::async_runtime::spawn_blocking(conns::open_ports).await.unwrap_or_default()
 }
 
-/// The services of the Compose project a command in `cwd` starts: how they are doing, and the ports they publish.
+/// The containers a Compose command in `cwd` is about: how they are doing, and the ports they publish.
 #[tauri::command]
-async fn compose_containers(cwd: String, file: Option<String>, env: Vec<(String, String)>) -> Option<conns::Containers> {
+async fn compose_containers(cwd: String, command: Vec<String>, services: Vec<String>, env: Vec<(String, String)>) -> Option<conns::Containers> {
     // The variables the service itself runs with: they can point at another Docker.
-    let look = move || conns::compose_containers(std::path::Path::new(&cwd), file.as_deref(), &[process::shell_env().clone(), env].concat());
+    let look = move || conns::compose_containers(Path::new(&cwd), &command, &services, &[process::shell_env().clone(), env].concat());
     tauri::async_runtime::spawn_blocking(look).await.ok().flatten()
 }
 
@@ -469,8 +469,9 @@ mod tests {
 
     #[test]
     fn a_folder_without_a_compose_file_has_no_containers_to_ask_about() {
-        let folder = tempfile::tempdir().unwrap().path().to_string_lossy().into_owned();
-        assert_eq!(tauri::async_runtime::block_on(compose_containers(folder, None, vec![])), None);
+        let folder = tempfile::tempdir().unwrap();
+        let ask = |cwd: &Path| compose_containers(cwd.to_string_lossy().into_owned(), vec!["docker".into(), "compose".into()], vec![], vec![]);
+        assert_eq!(tauri::async_runtime::block_on(ask(folder.path())), None);
     }
 
     #[test]
