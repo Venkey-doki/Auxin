@@ -88,8 +88,10 @@ const CONTENT = [
   /^gen_ai\.(input\.messages|output\.messages|system_instructions|tool\.definitions|tool\.call\.(arguments|result))$/,
   /^gen_ai\.retrieval\.(query\.text|documents)$/,
   /^((input|output)\.value|traceloop\.entity\.(input|output))$/,
-  // One attribute per message or document, or per part of one. The parts with a role or an id say nothing.
-  /^(gen_ai\.(prompt|completion)|llm\.((input|output)_messages|prompts|completions|tools)|retrieval\.documents|embedding\.embeddings)(\..*\b(content|text|arguments|json_schema))?$/,
+  // One attribute per message or document, or per part of one. Only the parts named here say nothing.
+  /^(gen_ai\.(prompt|completion)|llm\.((input|output)_messages|prompts|completions|choices|tools|prompt_template|function_call)|(retrieval\.|reranker\.(input|output)_)documents|embedding\.embeddings)(\.(?!(.*[._])?(role|id|name|type|reason|score|version)$).*)?$/,
+  // A request's settings can have the system prompt among them.
+  /^(reranker\.query|llm\.invocation_parameters|traceloop\.prompt\.template(_variables(\..*)?)?)$/,
   // The AI SDK's own names, before version 7.
   /^ai\.(prompt(\..*)?|response\.(text|object|reasoning|toolCalls)|toolCall\.(args|result)|values?)$/,
 ];
