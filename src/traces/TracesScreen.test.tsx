@@ -34,6 +34,7 @@ const summary = (p: Partial<TraceSummary>): TraceSummary => ({
   spans: 1,
   running: 0,
   error: false,
+  revision: 1,
   ...p,
 });
 const span = (p: Partial<Span> & { spanId: string }): Span => ({
@@ -193,9 +194,15 @@ describe("which services send traces", () => {
 describe("recent traces", () => {
   const row = (name: string) => button(name).textContent ?? "";
   const openLines = () => [...host.querySelectorAll('[aria-label="Recent traces"] [aria-expanded="true"]')].map((b) => b.textContent);
-  /** The lines of the list from now on, and traces that are kept but have no line. Like the real backend, it gives new objects on every read. */
+  let revision = 1;
+  /**
+   * The lines of the list from now on, and traces that are kept but have no line. Like the real backend, it gives new
+   * objects on every read, and another revision when there is something new.
+   */
   function kept(lines: TraceSummary[], unlisted: (TraceSummary & { line: string })[] = []) {
-    const all = [...lines.map((t) => ({ ...t, line: t.traceId })), ...unlisted];
+    revision++;
+    lines = lines.map((t) => ({ ...t, revision }));
+    const all = [...lines.map((t) => ({ ...t, line: t.traceId })), ...unlisted.map((t) => ({ ...t, revision }))];
     api.otelRecent.mockImplementation(async () => structuredClone(lines));
     api.otelTrace.mockImplementation(async (id: string) => structuredClone(all.find((t) => t.traceId === id) ?? null));
   }
@@ -398,6 +405,23 @@ describe("recent traces", () => {
       expect(row("POST /orders")).toContain("40ms");
       expect(headerOf()).not.toContain("Still running");
       expect(text()).not.toMatch(/working on it|running/);
+    });
+
+    it("of a worker doesn't call its sender's other messages unread once somebody read them", async () => {
+      const mails = span({ ...sent, spanId: "emails send", attributes: [queue[0], ["messaging.destination.name", "emails"]] });
+      const worker = summary({ traceId: B, rootName: "invoices process", service: "worker", spans: 4 });
+      kept([worker]);
+      spansFrom({ [B]: [request, sent, mails, read] });
+      await mount(<TracesScreen />);
+      await click("invoices process");
+      expect(journey().filter((step) => step.includes("nobody"))).toEqual(['"emails": nobody has picked it up yet']);
+
+      // Its reader isn't part of this trace, so nothing else about it changes.
+      kept([worker]);
+      spansFrom({ [B]: [request, sent, { ...mails, readElsewhere: true }, read] });
+      await pass(3000);
+      expect(journey().join()).toContain('sent a message to "emails" (Kafka)');
+      expect(journey().join()).not.toContain("nobody has picked it up");
     });
 
     it("doesn't wait for a message that nobody reads", async () => {

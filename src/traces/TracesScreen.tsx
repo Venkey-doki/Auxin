@@ -143,7 +143,7 @@ function OpenedTrace({ trace, onClose }: { trace: TraceSummary; onClose: () => v
     return () => {
       gone = true;
     };
-  }, [id, trace.spans, trace.running, trace.durationMs, trace.error]);
+  }, [id, trace.revision, trace.spans]);
 
   return (
     <section className="flex min-h-0 min-w-0 flex-col border-t border-line @[860px]:border-t-0 @[860px]:border-l" aria-label="Opened trace">

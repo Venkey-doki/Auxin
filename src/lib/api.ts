@@ -65,6 +65,8 @@ export interface Span {
   events?: { name: string; timeMs: number; attributes: [string, string][] }[];
   /** Begun but not ended yet, as a start helper reports it; `durationMs` is 0. */
   inProgress?: boolean;
+  /** The message it sent was read in a trace that `otelSpans` left out: of another request, or one too many. */
+  readElsewhere?: boolean;
 }
 
 /** A received trace, together with the work its messages led to in other traces. */
@@ -82,6 +84,8 @@ export interface TraceSummary {
   running: number;
   /** Any of its spans failed. */
   error: boolean;
+  /** Changes when `otelSpans` has something new for this trace. */
+  revision: number;
 }
 
 /** The built-in OTLP/HTTP receiver: its port, or why it isn't running. */

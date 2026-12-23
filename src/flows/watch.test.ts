@@ -172,6 +172,7 @@ describe("hasUnreadMessages", () => {
     expect(hasUnreadMessages([server])).toBe(false);
     expect(hasUnreadMessages([server, sent])).toBe(true);
     expect(hasUnreadMessages([server, sent, read])).toBe(false);
+    expect(hasUnreadMessages([server, { ...sent, readElsewhere: true }])).toBe(false);
     expect(hasUnreadMessages([server, sent, span({ spanId: "child", parentSpanId: "sent", kind: "consumer" })])).toBe(false);
   });
 

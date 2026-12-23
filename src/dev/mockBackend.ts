@@ -340,6 +340,7 @@ function sumUp(traceId: string): TraceSummary | null {
   const own = list.filter((s) => s.traceId === traceId);
   if (own.length === 0) return null;
   const root = own.find((s) => !own.some((o) => o.spanId === s.parentSpanId)) ?? own[0];
+  const running = list.filter((s) => s.inProgress).length;
   return {
     traceId,
     rootName: root.name,
@@ -347,8 +348,10 @@ function sumUp(traceId: string): TraceSummary | null {
     startMs: root.startMs,
     durationMs: Math.max(...list.map((s) => s.startMs + s.durationMs)) - root.startMs,
     spans: list.length,
-    running: list.filter((s) => s.inProgress).length,
+    running,
     error: list.some((s) => s.status === "error"),
+    // Goes up when a span begins, and again when it ends.
+    revision: 2 * list.length - running,
   };
 }
 

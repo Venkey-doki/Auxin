@@ -830,6 +830,17 @@ describe("journey shape", () => {
     expect(steps[0].spans).toHaveLength(2);
   });
 
+  it("a message read in a trace that was left out isn't called unread", () => {
+    const add = { name: "add emails", kind: "producer" as const, spanId: "add", attributes: { "bullmq.queue.name": "emails" } };
+    const redis = { ...ioredis("evalsha 1f2e3d 7"), parentSpanId: "add" };
+    // Its reader links to whichever of the message's spans was open when it was sent.
+    for (const spans of [
+      [span({ ...add, readElsewhere: true }), span(redis)],
+      [span(add), span({ ...redis, readElsewhere: true })],
+    ])
+      expect(texts(buildJourney(spans, [T1]))).toEqual(['api: sent a message to "emails" (BullMQ)']);
+  });
+
   it("a call shorter than a millisecond still takes in how it was made", () => {
     // Node takes start times from a clock of whole milliseconds and durations from an exact one, so
     // what ran inside a call at 100.9 ms that took 0.6 ms can seem to start after it.

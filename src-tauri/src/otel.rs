@@ -91,6 +91,10 @@ pub struct Span {
     /// Begun but not ended yet, so `duration_ms` is 0. Left out of the JSON when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub in_progress: bool,
+    /// The message it sent was read in a trace that `spans_for` left out. Without this it would seem to lie unread. Not
+    /// known in the store.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub read_elsewhere: bool,
     /// The process that said so.
     #[serde(skip)]
     pub pid: Option<u32>,
@@ -157,6 +161,8 @@ pub struct TraceSummary {
     pub running: usize,
     /// Any of them failed.
     pub error: bool,
+    /// Changes when opening it has something new to show, like `OtelState::revision`.
+    pub revision: u64,
 }
 
 /// One trace summed up like a line of the list, whether it has one or not.
@@ -202,6 +208,13 @@ impl Changes {
         self.count += 1;
         self.last.insert(trace_id.into(), self.count);
     }
+
+    /// A message of this trace was read, which `Span::read_elsewhere` can say. Nothing to note if the trace isn't stored.
+    fn note_read(&mut self, trace_id: &str) {
+        if self.last.contains_key(trace_id) {
+            self.note(trace_id);
+        }
+    }
 }
 
 impl Span {
@@ -246,6 +259,7 @@ impl Store {
         let id = span.trace_id.clone();
         for link in &span.links {
             self.linked_from.entry(link.trace_id.clone()).or_default().insert(id.clone());
+            self.changes.note_read(&link.trace_id);
         }
         let before = std::mem::replace(known, span);
         for link in before.links {
@@ -323,6 +337,7 @@ impl OtelState {
             *bytes += span.bytes();
             for link in &span.links {
                 linked_from.entry(link.trace_id.clone()).or_default().insert(span.trace_id.clone());
+                changes.note_read(&link.trace_id);
             }
             traces
                 .entry(span.trace_id.clone())
@@ -362,7 +377,11 @@ impl OtelState {
         let wanted: Vec<String> = trace_ids.iter().map(|t| t.to_lowercase()).collect();
         let g = self.0.lock().unwrap();
         let ids = g.related(wanted.iter().map(String::as_str).collect(), MAX_TRACES);
-        let mut out: Vec<Span> = ids.iter().filter_map(|&id| g.traces.get(id)).flatten().cloned().collect();
+        let left_out: HashSet<&str> = ids.iter().flat_map(|id| g.readers(id)).filter(|id| !ids.contains(id)).collect();
+        let read = left_out.iter().flat_map(|&id| &g.traces[id]).flat_map(|s| &s.links);
+        let read: HashSet<(&str, &str)> = read.map(|l| (l.trace_id.as_str(), l.span_id.as_str())).collect();
+        let spans = ids.iter().filter_map(|&id| g.traces.get(id)).flatten();
+        let mut out: Vec<Span> = spans.map(|s| Span { read_elsewhere: read.contains(&(&s.trace_id, &s.span_id)), ..s.clone() }).collect();
         out.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms).then_with(|| a.trace_id.cmp(&b.trace_id)));
         out
     }
@@ -586,6 +605,7 @@ impl Store {
     fn summary(&self, id: &str, related: &HashSet<&str>) -> TraceSummary {
         let root = self.root(id);
         let (mut spans, mut running, mut end, mut error) = (0, 0, root.start_ms, false);
+        let revision = related.iter().filter_map(|&id| self.changes.last.get(id)).max().copied().unwrap_or(0);
         for s in related.iter().filter_map(|&id| self.traces.get(id)).flatten() {
             spans += 1;
             running += usize::from(s.in_progress);
@@ -601,6 +621,7 @@ impl Store {
             spans,
             running,
             error,
+            revision,
         }
     }
 }
@@ -765,6 +786,7 @@ fn flatten(req: ExportTraceServiceRequest) -> Vec<Span> {
                     links: s.links.iter().map(|l| Link { trace_id: hex(&l.trace_id), span_id: hex(&l.span_id) }).collect(),
                     events: events(&s.events),
                     in_progress: false,
+                    read_elsewhere: false,
                     pid: None,
                 });
             }
@@ -797,6 +819,7 @@ fn begun(s: Start) -> Option<Span> {
         links: s.links.into_iter().map(link).collect::<Option<_>>()?,
         events: vec![],
         in_progress: true,
+        read_elsewhere: false,
         pid: s.pid,
     })
 }
@@ -1153,6 +1176,7 @@ pub(crate) mod tests {
             links: links.iter().map(|&l| Link { trace_id: tid(l), span_id: "0000000000000001".into() }).collect(),
             events: vec![],
             in_progress: false,
+            read_elsewhere: false,
             pid: None,
         }
     }
@@ -1232,6 +1256,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_message_counts_as_read_when_its_reader_is_left_out() {
+        let at = |trace: usize, id: usize, links: &[(usize, usize)]| Span {
+            span_id: format!("{id:016x}"),
+            links: links.iter().map(|&(t, s)| Link { trace_id: tid(t), span_id: format!("{s:016x}") }).collect(),
+            ..linked(trace, &[])
+        };
+        // The spans whose message was read by a trace that isn't there.
+        let read_elsewhere = |state: &OtelState, trace: usize| -> Vec<(usize, usize)> {
+            let number = |hex: &str| usize::from_str_radix(hex, 16).unwrap();
+            let sent = serde_json::to_value(state.spans_for(&[tid(trace)])).unwrap();
+            let marked = sent.as_array().unwrap().iter().filter(|s| s.get("readElsewhere").is_some_and(|r| r == true));
+            marked.map(|s| (number(s["traceId"].as_str().unwrap()), number(s["spanId"].as_str().unwrap()))).collect()
+        };
+        // Request 1 sends three messages. 2 reads the first one, and later 3 the second one.
+        let state = OtelState::default();
+        state.insert_new(vec![at(2, 1, &[(1, 1)]), at(1, 1, &[]), at(1, 2, &[]), at(1, 3, &[])]);
+        assert!(read_elsewhere(&state, 1).is_empty() && read_elsewhere(&state, 2).is_empty());
+        let before = state.revision(&[tid(2)]);
+        state.insert_new(vec![Span { in_progress: true, ..at(3, 1, &[]) }]);
+        assert_eq!(state.revision(&[tid(2)]), before);
+        // Also when only its end says so.
+        state.insert_new(vec![at(3, 1, &[(1, 2)])]);
+        assert_eq!((read_elsewhere(&state, 1), read_elsewhere(&state, 2)), (vec![], vec![(1, 2)]));
+        assert_ne!(state.revision(&[tid(2)]), before, "there is something new to read");
+        let before = state.revision(&[tid(2)]);
+        state.insert_new(vec![at(4, 1, &[(1, 3), (99, 1)])]);
+        assert_eq!(read_elsewhere(&state, 2), [(1, 2), (1, 3)]);
+        assert_ne!(state.revision(&[tid(2)]), before);
+        assert_eq!(state.0.lock().unwrap().changes.last.len(), 4, "only of stored traces");
+
+        // More jobs than are shown, and all of them are done.
+        let state = OtelState::default();
+        state.insert_new((1..=300).map(|i| at(1, i, &[])).chain((1..=300).map(|i| at(1 + i, 1, &[(1, i)]))).collect());
+        let shown: HashSet<usize> = traces_for(&state, 1).into_iter().filter(|&t| t > 1).map(|t| t - 1).collect();
+        let elsewhere: HashSet<usize> = read_elsewhere(&state, 1).into_iter().map(|(_, id)| id).collect();
+        assert_eq!((shown.len(), elsewhere.len()), (MAX_TRACES - 1, 300 - (MAX_TRACES - 1)));
+        assert!(shown.is_disjoint(&elsewhere));
+
+        // Two requests that one worker answers. What it told the other one isn't unread.
+        let state = OtelState::default();
+        let request = |id: usize| [at(id, 1, &[]), Span { start_ms: 50.0, ..at(id, 2, &[(3, id + 10)]) }];
+        let worker = [at(3, 1, &[(1, 1), (2, 1)]), Span { start_ms: 40.0, ..at(3, 11, &[]) }, Span { start_ms: 41.0, ..at(3, 12, &[]) }];
+        state.insert_new([&request(1)[..], &request(2), &worker].concat());
+        assert_eq!((read_elsewhere(&state, 1), read_elsewhere(&state, 2)), (vec![(3, 12)], vec![(3, 11)]));
+    }
+
+    #[test]
     fn evicted_traces_leave_no_links() {
         let state = OtelState::default();
         // 1 and 2 link to each other, 2 also to a trace that never arrives, and 3 (which stays) to 1.
@@ -1284,7 +1355,7 @@ pub(crate) mod tests {
         // The worker failed, and that is said here because its trace isn't listed.
         let expected = serde_json::json!({
             "traceId": T1, "rootName": "POST /orders", "service": "web", "startMs": NS as f64 / 1e6, "durationMs": 20.0, "spans": 5, "running": 0,
-            "error": true
+            "error": true, "revision": state.revision(&[T1.into()])
         });
         assert_eq!(serde_json::to_value(request).unwrap(), expected);
         let cron = recent.iter().find(|t| t.trace_id == T3).unwrap();
@@ -1574,7 +1645,7 @@ pub(crate) mod tests {
         // With its sender's span, which opening it shows too.
         let expected = serde_json::json!({
             "traceId": tid(2), "rootName": "", "service": "s", "startMs": 2.0, "durationMs": 0.0, "spans": 3, "running": 0, "error": true,
-            "line": tid(1)
+            "revision": state.revision(&[tid(2)]), "line": tid(1)
         });
         assert_eq!(serde_json::to_value(state.trace(&tid(2))).unwrap(), expected);
         assert_eq!(traces_for(&state, 2).len(), 3);
