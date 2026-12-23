@@ -23,6 +23,20 @@ const KIND_SHORT: Record<Span["kind"], string> = {
   consumer: "consume",
 };
 
+/** What a span or something that happened in it says about itself. `hidden` are the names of what shows only when asked for. */
+function Attributes({ of, hidden }: { of: [string, string][]; hidden: Set<string> }) {
+  return of.map(([k, v]) => (
+    <span key={k} className="flex gap-3">
+      <span className="w-48 flex-none truncate text-fg-3">{k}</span>
+      {hidden.has(k) || k === "exception.stacktrace" ? (
+        <Folded label={hidden.has(k) ? "Hidden text" : "Stack trace"} text={v} />
+      ) : (
+        <span className="min-w-0 break-all whitespace-pre-wrap text-fg select-text">{v}</span>
+      )}
+    </span>
+  ));
+}
+
 /** Every span, below the journey that they make up. */
 export function AllSpans({ spans, traceId }: { spans: Span[]; traceId?: string }) {
   return (
@@ -97,11 +111,15 @@ export function SpanWaterfall({ spans, traceId }: { spans: Span[]; traceId?: str
                   {summary && ` · ${summary}`}
                   {s.statusMessage && <span className="text-bad-soft"> · {s.statusMessage}</span>}
                 </span>
-                {s.attributes.map(([k, v]) => (
-                  <span key={k} className="flex gap-3">
-                    <span className="w-48 flex-none truncate text-fg-3">{k}</span>
-                    {hidden?.has(k) ? <Folded label="Hidden text" text={v} /> : <span className="min-w-0 break-all text-fg select-text">{v}</span>}
-                  </span>
+                <Attributes of={s.attributes} hidden={hidden!} />
+                {s.events?.map((e, i) => (
+                  <div key={i} className="mt-1 grid gap-1 border-t border-line pt-1.5">
+                    <span className="text-fg-2">
+                      {e.name}
+                      {e.timeMs >= s.startMs && <span className="text-fg-3"> · after {formatMs(Math.round(e.timeMs - s.startMs))}</span>}
+                    </span>
+                    <Attributes of={e.attributes} hidden={hidden!} />
+                  </div>
                 ))}
               </div>
             )}

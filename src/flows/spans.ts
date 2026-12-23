@@ -12,8 +12,8 @@ import type { Hop } from "./trace";
 /** The first of these attributes that has a value. */
 export type Read = (...names: string[]) => string | undefined;
 
-/** Looks up a span's attributes, so a caller can list every name a value goes by. */
-export function reader(s: Span): Read {
+/** Looks up the attributes of a span or an event, so a caller can list every name a value goes by. */
+export function reader(s: Pick<Span, "attributes">): Read {
   const attributes = new Map(s.attributes);
   return (...names) => names.map((n) => attributes.get(n)).find(Boolean);
 }

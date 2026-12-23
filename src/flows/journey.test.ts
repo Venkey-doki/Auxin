@@ -136,6 +136,36 @@ const httpClient = (url: string, status = "200"): Part => ({
   },
 });
 
+describe("why a step failed", () => {
+  const thrown = (message: string, type = "CardError"): Span["events"] => [
+    { name: "retrying", timeMs: 0, attributes: [["exception.message", "not this"]] },
+    {
+      name: "exception",
+      timeMs: 1,
+      attributes: [
+        ["exception.type", type],
+        ["exception.message", message],
+        ["exception.stacktrace", `${type}: ${message}\n    at pay (/app/pay.js:4:9)`],
+      ],
+    },
+  ];
+  const failed = (p: Part) => only({ kind: "internal", status: "error", ...p });
+
+  it("is what was thrown, when the status doesn't say", () => {
+    expect(failed({ events: thrown("card 4242 was declined by the bank") }).error).toBe("card 4242 was declined by the bank");
+    expect(failed({ events: thrown("", "TimeoutError") }).error).toBe("TimeoutError");
+    expect(failed({ events: thrown("declined"), statusMessage: "payment failed" }).error).toBe("payment failed");
+    // It says more than the answer's status does.
+    expect(failed({ ...httpServer("/pay", "500"), events: thrown("declined") }).error).toBe("declined");
+    // The last one is what ended it.
+    expect(failed({ events: [...thrown("first try")!, ...thrown("second try")!] }).error).toBe("second try");
+  });
+
+  it("isn't asked of a step that coped with it", () => {
+    expect(only({ kind: "internal", events: thrown("declined") })).toMatchObject({ state: "ok", error: undefined });
+  });
+});
+
 describe("asking a queue", () => {
   const count = (n: string): Part => ({ ...sqsReceive, traceId: T1, attributes: { ...sqsReceive.attributes, "messaging.batch.message_count": n } });
 

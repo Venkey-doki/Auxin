@@ -301,7 +301,9 @@ const pathOf = (address: string | undefined) => (address?.startsWith("/") ? addr
 function errorOf(s: Span): string | undefined {
   const read = reader(s);
   const status = read("http.response.status_code", "http.status_code");
-  return s.statusMessage || (status ? `HTTP ${status}` : read("error.type"));
+  // Several can have been thrown and dealt with; the last one ended it.
+  const thrown = s.events?.filter((e) => e.name === "exception").pop();
+  return s.statusMessage || (thrown && reader(thrown)("exception.message", "exception.type")) || (status ? `HTTP ${status}` : read("error.type"));
 }
 
 function duration(ms: number): string {
