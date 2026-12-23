@@ -209,11 +209,13 @@ Goal: when services are added to a flow, the canvas already shows plausible arro
 
 Ports are taken from, in order:
 1. the port announced in its logs while running (existing `detectPorts`), corrected to one it really listens on when the log names another one first
-2. `PORT` in its `.env*` files (existing scanner)
-3. `--port`/`-p`/`PORT=` in its start command
-4. `port=` in a Python `__main__` block (existing scanner)
+2. `--port`/`-p`/`PORT=` in its start command
+3. the `PORT` variable set on the service in Auxin
+4. `PORT` in its `.env*` files, or else `port=` in a Python `__main__` block (existing scanner)
+5. the port it had last time with the same command (§13)
+6. a variable like `SERVER_PORT=` in its start command. It's most likely the service's own, so it is shown and used, but no start waits for it (§1.1)
 
-This gives a `port → service` table.
+Everything that shows or uses the port of a service that isn't running goes by this order. It gives a `port → service` table.
 
 ### 4.2 Static scan
 
@@ -479,7 +481,7 @@ Each can come later without changing the file format; `version` is bumped if it 
 
 - **Rust module names:** `workspace_files.rs` (not `flows.rs`), plus `deps.rs` and `conns.rs`.
 - **JSON bodies with unquoted placeholders** (`{"n": {{count}}}`) are saved as `{"jsonText": "…"}` so they round-trip exactly.
-- **Remembered ports:** Auxin remembers the last port each service announced, unless something else has that port (`lastPort` in its settings), so `{{service}}` resolves while the service is stopped. Another command makes it forget that.
+- **Remembered ports:** Auxin remembers the last port each service announced, unless something else has that port (`lastPort` in its settings), so `{{service}}` still resolves while the service is stopped and nothing else says which port it uses (§4.1). Another command makes it forget that.
 - **Default pass/fail:** a request with no checks passes when its status is below 400 (shown as an implicit "status < 400" check). A failed `extract` also fails the request, so later requests never run with a missing value.
 - **Single Send:** single Send reuses values extracted by earlier single sends, as well as by runs, so requests can be tried one by one.
 - **Excluded trace lines:** a log line tagged with a *different* `aux-…` request id is excluded from a trace, even if it shares a value (e.g. a job id) with this request.

@@ -19,9 +19,9 @@ import {
   movedPort,
   onItsWay,
   openPorts,
-  portFromCommand,
   publishedPorts,
   publishes,
+  toldPort,
   whyNotUp,
   type Expected,
   type Look,
@@ -128,7 +128,7 @@ export function selectServices(s: State): Service[] {
         venv: d.venv,
         useVenv: o.useVenv ?? true,
         color: o.color ?? hashColor(d.id),
-        portHint: d.portHint ?? o.lastPort ?? likelyPort(o.command ?? d.defaultCommand ?? ""),
+        portHint: toldPort(o.command ?? d.defaultCommand ?? "", o.env, d.portHint) ?? o.lastPort ?? likelyPort(o.command ?? d.defaultCommand ?? ""),
         manual: ws.manual.some((m) => m.id === d.id),
         otel: d.otel === true,
         otelEndpoint: d.otelEndpoint === true,
@@ -1093,9 +1093,7 @@ export function expectedPort(svc: Service): number | null {
 
 /** The port a service is told to use. Null when all we have is where it last ran. */
 function setPort(svc: Service): number | null {
-  // Its command and variables override the .env file.
-  const own = Number(svc.env.find(([k]) => k === "PORT")?.[1]);
-  return portFromCommand(svc.command) ?? (own || (get().detected.find((d) => d.id === svc.id)?.portHint ?? null));
+  return toldPort(svc.command, svc.env, get().detected.find((d) => d.id === svc.id)?.portHint);
 }
 
 /** Whether the service's latest run printed this text. */
