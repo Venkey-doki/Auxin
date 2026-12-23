@@ -323,12 +323,15 @@ function owner(n: Node): Node {
 }
 
 /**
- * The step to show `n` under. Whatever else happened during a call to a service was the
- * caller's doing (an attempt that failed, say), so it stands beside that service's step.
+ * The step to show `n` under. What the caller did during a call to a service (an attempt that
+ * failed, say) stands beside that service's step, and so does a second answer. The service's own
+ * work stays under it: a handler that restores the context by hand has the call as its parent too.
  */
 function above(n: Node): Node | undefined {
   const step = n.cause && owner(n.cause);
-  return n.cause?.kind === "called" && step?.kind === "received" ? step.cause && owner(step.cause) : step;
+  const isAnswered = n.cause?.kind === "called" && step?.kind === "received";
+  const isBeside = isAnswered && (n.kind === "received" || n.span.service === n.cause?.span.service);
+  return isBeside ? step.cause && owner(step.cause) : step;
 }
 
 /** Makes `n` part of `p`'s step, unless it's part of one already or `p` is part of its own. Either would make a loop. */

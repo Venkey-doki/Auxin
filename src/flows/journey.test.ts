@@ -891,6 +891,31 @@ describe("journey shape", () => {
     ]);
   });
 
+  it("what a service did for a call is under its step, even when it took the call itself as the parent", () => {
+    // The handler restored the caller's context by hand, so its spans don't name its own server span.
+    const theirs = (p: Part) => span({ service: "billing", ...p });
+    const steps = buildJourney(
+      [
+        span({ ...httpServer("/orders"), spanId: "root", durationMs: 50 }),
+        span({ ...httpClient("http://localhost:4001/charge"), spanId: "call", parentSpanId: "root", startMs: 1, durationMs: 40 }),
+        span({ name: "tcp.connect", kind: "internal", parentSpanId: "call", startMs: 2, status: "error", statusMessage: "ECONNREFUSED" }),
+        theirs({ ...httpServer("/charge"), parentSpanId: "call", startMs: 3, durationMs: 30 }),
+        theirs({ name: "charge card", kind: "internal", spanId: "charge", parentSpanId: "call", startMs: 4, durationMs: 20 }),
+        theirs({ ...pg("INSERT INTO charges"), parentSpanId: "charge", startMs: 5 }),
+        theirs({ ...pg("UPDATE cards SET used = true"), parentSpanId: "call", startMs: 30, status: "error" }),
+      ],
+      [T1],
+    );
+    expect(steps.map((s) => `${"  ".repeat(s.depth)}${s.service}: ${s.text}`)).toEqual([
+      "api: received POST /orders",
+      "  api: tcp.connect",
+      "  billing: received POST /charge",
+      "    billing: charge card",
+      "      billing: saved in postgres (INSERT charges)",
+      "    billing: saved in postgres (UPDATE cards)",
+    ]);
+  });
+
   it("puts the request's own trace first", () => {
     const steps = buildJourney([span({ name: "cron", kind: "internal", traceId: T2, startMs: -50 }), server], [T1.toUpperCase()]);
     expect(texts(steps)).toEqual(["user-service: received POST /users", "api: cron"]);
