@@ -1830,6 +1830,30 @@ describe("when a service doesn't become ready", () => {
     }
   });
 
+  it("a job that says what is there already has done its work", async () => {
+    const logs = [
+      ["LocalStack is ready at http://localhost:4566", "Queue already exists: http://localhost:4566/000000000000/emails"],
+      ["Schema server at localhost:4566 is already up to date"],
+      ["wait-for-it.sh: localhost:4566 is available after 0 seconds", "Migrated localhost:4566, time taken: 1.2 s"],
+    ];
+    for (const lines of logs) {
+      useStore.setState({ runtime: {} });
+      rust.started = [];
+      rust.ports.clear();
+      await setup([service("localstack", { portHint: 4566 }), service("init"), service("api")], { stages: [["localstack"], ["init"], ["api"]] });
+      const run = start();
+      await pass(100);
+      opens("localstack", 4566);
+      await begun("init");
+      lines.forEach((line) => print("init", line));
+      emit("init", "exited", 0);
+      await pass(3_000);
+      expect(run.result, lines[0]).toEqual({ status: "ready" });
+      stopAll();
+      ["localstack", "api"].forEach((id) => emit(id, "stopped"));
+    }
+  });
+
   it("a job that waited for another service to come up runs again the next time", async () => {
     await setup([service("db", { defaultCommand: "docker compose up" }), service("migrate")]); // both at once
     rust.unseen = new Set(["db"]);

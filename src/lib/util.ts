@@ -41,12 +41,14 @@ export function refusedPort(plain: string): number | undefined {
   return portsIn(plain, /['"], (\d{2,5})\b/g, PORT_WORD, PORT_URL).pop() ?? 0;
 }
 
+const TAKEN = /\b(in use|already (running|listening))\b|\bport\W*\d*( (is|was|has|been|already))* (taken|occupied|allocated)\b/i;
+
 /**
- * The ports a line says are taken, in whatever words: "Something is already running on port 3000". Only good for telling
- * why a service has quit: one that runs on may just as well mean something it uses.
+ * The ports a line says are taken: "Something is already running on port 3000", but not "Queue already exists: ...:4566".
+ * Only good for telling why a service has quit: one that runs on may just as well mean something it uses.
  */
 export function takenPorts(plain: string): number[] {
-  return /\b(already|in use|taken)\b/i.test(plain) ? portsIn(plain, PORT_WORD, PORT_URL) : [];
+  return TAKEN.test(plain) ? portsIn(plain, PORT_WORD, PORT_URL) : [];
 }
 
 export function formatUptime(ms: number): string {

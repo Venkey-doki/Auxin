@@ -67,6 +67,14 @@ describe("takenPorts", () => {
       ["wait-for-it.sh: localhost:5432 is available after 0 seconds", []],
       ["Schema server at http://localhost:8080 is ready", []],
       ["Migrations have already been applied", []],
+      ["Port 3000 is in use, giving up", [3000]],
+      ["LocalStack is already running at http://localhost:4566", [4566]],
+      ["port 3000 has already been taken", [3000]],
+      ["Bind for 0.0.0.0:5432 failed: port is already allocated", [5432]],
+      ["Queue already exists: http://localhost:4566/000000000000/emails", []],
+      ["Schema at localhost:5432 is already up to date", []],
+      ["Migrated localhost:5432, time taken: 1.2 s", []],
+      ["Backup of port 5432: snapshot already taken", []],
     ];
     for (const [line, ports] of lines) expect(takenPorts(line), line).toEqual(ports);
   });
