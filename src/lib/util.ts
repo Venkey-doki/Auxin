@@ -76,4 +76,5 @@ export function basename(path: string): string {
 }
 
 export const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
+export const isWindows = typeof navigator !== "undefined" && /^Win/i.test(navigator.platform);
 export const MOD = isMac ? "⌘" : "Ctrl";

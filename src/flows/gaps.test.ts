@@ -492,11 +492,19 @@ export NODE_OPTIONS="--require @opentelemetry/auto-instrumentations-node/registe
 opentelemetry-bootstrap -a install
 # in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
 # then, in its terminal, set this variable, or its output loses the lines of Flask and Celery
-export OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
+export OTEL_PYTHON_DISABLED_INSTRUMENTATIONS="logging"
 # and start it again with this before its own command
 auxin run -- opentelemetry-instrument`,
     );
     expect(lines("go")).toBeUndefined();
+  });
+
+  it("sets the variable as PowerShell does on Windows, which has no export", () => {
+    const lines = (kind: string) =>
+      gapsOf([call()], { billing: "none" }, { ...known, kinds: { billing: kind }, outside: ["billing"], isWindows: true })[0].snippet!.split("\n");
+    expect(lines("node")).toContain('$env:NODE_OPTIONS = "--require @opentelemetry/auto-instrumentations-node/register" # in PowerShell');
+    expect(lines("python")).toContain('$env:OTEL_PYTHON_DISABLED_INSTRUMENTATIONS = "logging" # in PowerShell');
+    expect([...lines("node"), ...lines("python")].filter((line) => line.startsWith("export"))).toEqual([]);
   });
 
   it("names the switch when it has no lines for the service's language", () => {

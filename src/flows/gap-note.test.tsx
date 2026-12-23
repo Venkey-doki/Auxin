@@ -1,10 +1,18 @@
 // @vitest-environment happy-dom
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const { receiver } = vi.hoisted(() => ({ receiver: { otelLastSeen: vi.fn(), otelRecent: vi.fn(), otelSpans: vi.fn() } }));
 vi.mock("../lib/api", () => ({ api: { saveConfig: vi.fn(async () => undefined), ...receiver } }));
+/** The computer the app runs on. */
+const computer = vi.hoisted(() => ({ isWindows: false }));
+vi.mock("../lib/util", async (original) => ({
+  ...(await original<typeof import("../lib/util")>()),
+  get isWindows() {
+    return computer.isWindows;
+  },
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -224,6 +232,16 @@ describe("a service without OpenTelemetry", () => {
     await render(call("localhost"), "done");
     await press("How to show it");
     expect(host.querySelector("pre")!.textContent).toContain("auxin run -- opentelemetry-instrument");
+    expect(host.querySelector("pre")!.textContent).toContain("\nexport OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=");
+  });
+
+  it("that runs outside Auxin on Windows has lines for PowerShell", async () => {
+    computer.isWindows = true;
+    onTestFinished(() => void (computer.isWindows = false));
+    useStore.setState({ runtime: { ...onlyApi, "/w/mailer": { status: "running", external: true, port: 4003 } } });
+    await render(call("localhost"), "done");
+    await press("How to show it");
+    expect(host.querySelector("pre")!.textContent).toContain("\n$env:OTEL_PYTHON_DISABLED_INSTRUMENTATIONS = ");
   });
 
   it("isn't named when another server or no running service of this workspace is at that address", async () => {
