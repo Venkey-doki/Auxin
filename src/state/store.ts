@@ -397,6 +397,7 @@ export function withOtelEnv(env: [string, string][], name: string, port: number 
   return [...env, ...add.filter(([k]) => !env.some(([x]) => x === k))];
 }
 
+/** In the order the SDKs prefer them. */
 const LANGFUSE_URLS = ["LANGFUSE_BASE_URL", "LANGFUSE_HOST", "LANGFUSE_BASEURL"];
 const LANGFUSE_KEYS = ["LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"];
 
@@ -411,10 +412,12 @@ function langfuseState(d: DetectedService, o: ServiceOverride): Pick<Service, "l
 
 /** Where a service's own settings send its traces, without any login. Undefined if that isn't a web address. */
 function ownLangfuseUrl(d: DetectedService, o: ServiceOverride): string | undefined {
-  const set = LANGFUSE_URLS.map((k) => o.env?.find(([x]) => x.trim() === k)?.[1].trim()).find(Boolean);
+  // A variable set here replaces the same one from .env or the shell, and no other.
+  const own = [...(o.env ?? []), ...(d.langfuseUrls ?? [])];
+  const set = LANGFUSE_URLS.map((k) => own.find(([x]) => x.trim() === k)?.[1].trim()).find(Boolean);
   try {
     // Without an address, every SDK version uses Langfuse's cloud.
-    const url = new URL(set ?? (d.langfuseUrl || "https://cloud.langfuse.com"));
+    const url = new URL(set ?? "https://cloud.langfuse.com");
     return /^https?:$/.test(url.protocol) ? url.origin + url.pathname.replace(/\/+$/, "") : undefined;
   } catch {
     return undefined;

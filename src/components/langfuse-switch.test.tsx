@@ -69,7 +69,7 @@ describe("Langfuse setting", () => {
   });
 
   it("offers to pass on the traces of a service with its own Langfuse, off at first, naming where they go", () => {
-    mount({ langfuse: true, langfuseKeys: true, langfuseUrl: "https://user:hunter2@langfuse.example/" });
+    mount({ langfuse: true, langfuseKeys: true, langfuseUrls: [["LANGFUSE_BASE_URL", "https://user:hunter2@langfuse.example/"]] });
     expect(section()!.textContent).toContain("Also show this service's Langfuse traces in Auxin");
     expect(section()!.textContent).toContain("They still go to https://langfuse.example.");
     expect(host.innerHTML).not.toContain("hunter2");
@@ -86,7 +86,7 @@ describe("Langfuse setting", () => {
   });
 
   it("offers no switch when the service's Langfuse address can't be used, and says why", () => {
-    mount({ langfuse: true, langfuseKeys: true, langfuseUrl: "langfuse.example" });
+    mount({ langfuse: true, langfuseKeys: true, langfuseUrls: [["LANGFUSE_BASE_URL", "langfuse.example"]] });
     expect(toggle()).toBeNull();
     expect(section()!.textContent).toContain("doesn't start with http:// or https://");
   });

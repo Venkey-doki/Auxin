@@ -27,8 +27,8 @@ export interface DetectedService {
   langfuse?: boolean;
   /** It has a Langfuse key of its own, in its `.env` or your shell. */
   langfuseKeys?: boolean;
-  /** The Langfuse address from the same places. */
-  langfuseUrl?: string | null;
+  /** The Langfuse addresses from the same places, each with its variable. */
+  langfuseUrls?: [string, string][];
 }
 
 /** User edits layered over detection; keyed by service id (its path). */

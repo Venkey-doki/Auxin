@@ -40,12 +40,12 @@ pub struct DetectedService {
     /// It has a Langfuse key of its own, so Auxin leaves its Langfuse setup alone.
     /// Only whether one exists: the value never leaves this file.
     pub langfuse_keys: bool,
-    /// The Langfuse address from its own settings.
-    pub langfuse_url: Option<String>,
+    /// The Langfuse addresses in its own settings, each with its variable: which one the SDK uses
+    /// also depends on the variables set in Auxin.
+    pub langfuse_urls: Vec<(String, String)>,
 }
 
 const LANGFUSE_KEYS: &[&str] = &["LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"];
-/// In the order the SDKs prefer them.
 const LANGFUSE_URLS: &[&str] = &["LANGFUSE_BASE_URL", "LANGFUSE_HOST", "LANGFUSE_BASEURL"];
 
 const SKIP_DIRS: &[&str] =
@@ -165,7 +165,7 @@ fn detect(dir: &Path) -> Option<DetectedService> {
         otel_service_name: env_var(dir, "OTEL_SERVICE_NAME"),
         langfuse: uses_langfuse(dir),
         langfuse_keys: LANGFUSE_KEYS.iter().any(|k| env_var(dir, k).is_some()),
-        langfuse_url: LANGFUSE_URLS.iter().find_map(|k| env_var(dir, k)),
+        langfuse_urls: langfuse_urls(|k| env_var(dir, k)),
     })
 }
 
@@ -173,12 +173,16 @@ fn detect(dir: &Path) -> Option<DetectedService> {
 /// when a service uses the SDK, because reading the shell's variables can take seconds.
 pub fn add_shell_langfuse<'a>(found: &mut [DetectedService], shell: impl Fn() -> &'a [(String, String)]) {
     for s in found.iter_mut().filter(|s| s.langfuse) {
-        let var = |key: &str| shell().iter().find(|(k, v)| k == key && !v.is_empty()).map(|(_, v)| v);
+        let var = |key: &str| shell().iter().find(|(k, v)| k == key && !v.is_empty()).map(|(_, v)| v.clone());
         s.langfuse_keys |= LANGFUSE_KEYS.iter().any(|k| var(k).is_some());
-        // Traces are passed on to this address, so it has to be the one the SDK would use itself:
+        // Traces are passed on to one of these, so they have to be what the SDK would see itself:
         // .env loaders leave a variable that the shell has already set alone.
-        s.langfuse_url = LANGFUSE_URLS.iter().find_map(|k| var(k).cloned().or_else(|| env_var(Path::new(&s.path), k)));
+        s.langfuse_urls = langfuse_urls(|k| var(k).or_else(|| env_var(Path::new(&s.path), k)));
     }
+}
+
+fn langfuse_urls(var: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    LANGFUSE_URLS.iter().filter_map(|k| Some((k.to_string(), var(k)?))).collect()
 }
 
 /// Looks for an OpenTelemetry dependency in the folder's own manifests (not subfolders).
@@ -548,8 +552,16 @@ mod tests {
             ("template/requirements.txt", SDK),
             ("template/.env", "LANGFUSE_PUBLIC_KEY=\nLANGFUSE_SECRET_KEY=\"\"\n# LANGFUSE_SECRET_KEY=sk-1\nLANGFUSE_HOST=http://localhost:3000\n"),
         ]);
-        let own: Vec<(&str, bool, Option<&str>)> = found.iter().map(|s| (s.name.as_str(), s.langfuse_keys, s.langfuse_url.as_deref())).collect();
-        assert_eq!(own, [("both", true, Some("http://langfuse.example")), ("half", true, None), ("template", false, Some("http://localhost:3000"))]);
+        let url = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let own: Vec<_> = found.iter().map(|s| (s.name.as_str(), s.langfuse_keys, &s.langfuse_urls[..])).collect();
+        assert_eq!(
+            own,
+            [
+                ("both", true, &[url("LANGFUSE_BASE_URL", "http://langfuse.example"), url("LANGFUSE_HOST", "http://old.example")][..]),
+                ("half", true, &[]),
+                ("template", false, &[url("LANGFUSE_HOST", "http://localhost:3000")]),
+            ]
+        );
         let sent = serde_json::to_string(&found).unwrap();
         assert!(!sent.contains("pk-1") && !sent.contains("sk-1"), "{sent}");
     }
@@ -609,22 +621,22 @@ PORT = 4000 # local
         let with = |shell: &[(String, String)]| {
             let mut found = scan(dir.path());
             add_shell_langfuse(&mut found, || shell);
-            found.into_iter().map(|s| (s.name, s.langfuse_keys, s.langfuse_url)).collect::<Vec<_>>()
+            found.into_iter().map(|s| (s.name, s.langfuse_keys, s.langfuse_urls)).collect::<Vec<_>>()
         };
-        let row = |name: &str, keys: bool, url: Option<&str>| (name.to_string(), keys, url.map(String::from));
+        let row = |name: &str, keys: bool, urls: &[(&str, &str)]| (name.to_string(), keys, urls.iter().map(|(k, v)| var(k, v)).collect::<Vec<_>>());
 
         assert_eq!(
             with(&[var("LANGFUSE_PUBLIC_KEY", "pk-1"), var("LANGFUSE_HOST", "http://shell.example")]),
             [
-                row("agent", true, Some("http://shell.example")),
+                row("agent", true, &[("LANGFUSE_HOST", "http://shell.example")]),
                 // Both set LANGFUSE_HOST: .env loaders keep the shell's.
-                row("own", true, Some("http://shell.example")),
-                row("plain", false, None),
-                // Different variables: the SDK looks for LANGFUSE_BASE_URL first.
-                row("preferred", true, Some("http://preferred.example")),
+                row("own", true, &[("LANGFUSE_HOST", "http://shell.example")]),
+                row("plain", false, &[]),
+                // Different variables: the SDK sees both.
+                row("preferred", true, &[("LANGFUSE_BASE_URL", "http://preferred.example"), ("LANGFUSE_HOST", "http://shell.example")]),
             ]
         );
-        assert_eq!(with(&[var("LANGFUSE_PUBLIC_KEY", ""), var("PATH", "/bin")])[0], row("agent", false, None));
+        assert_eq!(with(&[var("LANGFUSE_PUBLIC_KEY", ""), var("PATH", "/bin")])[0], row("agent", false, &[]));
     }
 
     /// Reading the login shell's variables can take seconds, so other workspaces must not wait for it.

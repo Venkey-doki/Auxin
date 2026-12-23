@@ -43,6 +43,8 @@ async function startedWith(...args: Parameters<typeof setup>) {
   expect(await startService("planner")).toBe(true);
   return start.mock.lastCall![0].env;
 }
+/** A Langfuse address as the scan reports it. */
+const at = (url: string): [string, string][] => [["LANGFUSE_BASE_URL", url]];
 const langfuseVars = (env: [string, string][]) => env.filter(([k]) => k.startsWith("LANGFUSE_"));
 
 const service = (...args: Parameters<typeof setup>) => {
@@ -128,7 +130,7 @@ describe("receiving a Langfuse SDK's traces", () => {
 });
 
 describe("passing traces on to a service's own Langfuse", () => {
-  const own: Partial<DetectedService> = { langfuseKeys: true, langfuseUrl: "https://langfuse.example" };
+  const own: Partial<DetectedService> = { langfuseKeys: true, langfuseUrls: at("https://langfuse.example") };
 
   it("starts the service with Auxin's local address, and its own keys", async () => {
     const keys: [string, string][] = [
@@ -173,10 +175,26 @@ describe("passing traces on to a service's own Langfuse", () => {
     expect(langfuseVars(env).map(([, v]) => v)).toEqual(Array(3).fill("http://127.0.0.1:50123"));
   });
 
+  it("goes by the variable the SDK prefers, wherever it is set", async () => {
+    const url = (langfuseUrls: [string, string][], env: [string, string][]) => service({ langfuseKeys: true, langfuseUrls }, { env }).langfuseUrl;
+    const cloud: [string, string] = ["LANGFUSE_BASE_URL", "https://cloud.langfuse.com"];
+    const old: [string, string] = ["LANGFUSE_HOST", "http://old.example"];
+    // Set in Auxin, but the SDK never gets to it.
+    expect(url([cloud], [["LANGFUSE_HOST", "http://localhost:3000"]])).toBe("https://cloud.langfuse.com");
+    expect(url([old], [["LANGFUSE_BASE_URL", "http://localhost:3000"]])).toBe("http://localhost:3000");
+    // The same variable in both places: .env loaders keep the one the service was started with, even if empty.
+    expect(url([cloud], [["LANGFUSE_BASE_URL", "http://localhost:3000"]])).toBe("http://localhost:3000");
+    expect(url([old, cloud], [["LANGFUSE_BASE_URL", ""]])).toBe("http://old.example");
+
+    await startedWith({ langfuseKeys: true, langfuseUrls: [cloud] }, { langfuse: "proxy", env: [["LANGFUSE_HOST", "http://localhost:3000"]] });
+    expect(proxy.mock.calls).toEqual([["https://cloud.langfuse.com"]]);
+  });
+
   it("knows where a service's traces go", () => {
-    const url = (langfuseUrl: string | undefined, env: [string, string][] = []) => service({ langfuseKeys: true, langfuseUrl }, { env }).langfuseUrl;
+    const url = (address?: string, env: [string, string][] = []) =>
+      service({ langfuseKeys: true, langfuseUrls: address ? at(address) : [] }, { env }).langfuseUrl;
     // The SDKs' own default.
-    expect(url(undefined)).toBe("https://cloud.langfuse.com");
+    expect(url()).toBe("https://cloud.langfuse.com");
     expect(url("https://us.cloud.langfuse.com/")).toBe("https://us.cloud.langfuse.com");
     expect(url("https://langfuse.example", [["LANGFUSE_BASE_URL", "http://mine.example"]])).toBe("http://mine.example");
     // It's shown on screen, so it never has a login in it.
@@ -185,13 +203,13 @@ describe("passing traces on to a service's own Langfuse", () => {
   });
 
   it("keeps the path of the address, which the SDK puts before its own", async () => {
-    const env = await startedWith({ langfuseKeys: true, langfuseUrl: "https://tools.example/langfuse/" }, { langfuse: "proxy" });
+    const env = await startedWith({ langfuseKeys: true, langfuseUrls: at("https://tools.example/langfuse/") }, { langfuse: "proxy" });
     expect(env).toContainEqual(["LANGFUSE_BASE_URL", "http://127.0.0.1:50123/langfuse"]);
   });
 
   it("leaves the service's settings alone when the pass-through can't start, and says so", async () => {
     proxy.mockRejectedValueOnce("Couldn't open a local port");
-    const env: [string, string][] = [["LANGFUSE_HOST", "http://user:hunter2@localhost:3000"]];
+    const env: [string, string][] = [["LANGFUSE_BASE_URL", "http://user:hunter2@localhost:3000"]];
     expect(await startedWith(own, { langfuse: "proxy", env })).toEqual(env);
     const log = getLogs("planner").map((l) => l.text);
     expect(log[log.length - 1]).toContain("Couldn't open a local port");
@@ -202,7 +220,7 @@ describe("passing traces on to a service's own Langfuse", () => {
     expect(service(own, {}).langfuse).toBe("own");
     expect(service(own, { langfuse: "proxy" }).langfuse).toBe("proxy");
     // Nowhere to pass traces on to.
-    expect(service({ ...own, langfuseUrl: "nonsense" }, { langfuse: "proxy" }).langfuse).toBe("own");
+    expect(service({ ...own, langfuseUrls: at("nonsense") }, { langfuse: "proxy" }).langfuse).toBe("own");
     // Its keys are gone: it never starts sending placeholders or prompts to Langfuse's cloud by itself.
     expect(service({}, { langfuse: "proxy" }).langfuse).toBe("off");
   });
