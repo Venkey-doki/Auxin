@@ -303,4 +303,21 @@ describe("a service without OpenTelemetry", () => {
     await act(async () => useStore.setState({ runtime: onlyApi }));
     expect(notes()).toEqual([]);
   });
+
+  it("isn't taken for one at another server of the same kind, also when you removed the right one from the map", async () => {
+    const sent = span({
+      kind: "producer",
+      attributes: { "messaging.system": "rabbitmq", "messaging.destination.name": "emails", "server.address": "localhost", "server.port": "5672" },
+    });
+    const server = (key: string, endpoint?: string) => ({ key, kind: "queue" as const, label: key, tech: "rabbitmq", endpoint, evidence: [] });
+    const discovery: Discovery = {
+      nodes: [server("rabbitmq", "localhost:5672"), server("broker")],
+      edges: [{ from: "mailer", to: "broker", kind: "queue", evidence: [{ source: "env", confidence: "inferred", detail: "mailer/.env:1  AMQP_URL" }] }],
+    };
+    useMap.setState({ discovery });
+    await render(buildJourney([sent], [T1]), "waiting");
+    expect(notes()).toEqual([]);
+    await act(async () => useMap.setState({ file: { ...emptyTopology(), removed: ["rabbitmq"] } }));
+    expect(notes()).toEqual([]);
+  });
 });

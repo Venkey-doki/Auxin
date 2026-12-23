@@ -38,7 +38,7 @@ export function useGaps(steps: JourneyStep[], state?: JourneyState): Gap[] {
   const isOver = state === "done" || state === "waiting";
   const services = useStore(selectServices);
   const runtime = useStore((s) => s.runtime);
-  const { nodes, edges } = useTopology();
+  const { nodes, edges, known } = useTopology();
   const [found, setFound] = useState<Around>();
   useEffect(() => {
     if (!isOver) return;
@@ -60,7 +60,8 @@ export function useGaps(steps: JourneyStep[], state?: JourneyState): Gap[] {
     const running = services.filter((s) => runtime[s.id]?.status === "running");
     const servicesAt = (target: JourneyTarget) => {
       if (target.kind === "external") return isLocal(target.host) ? running.filter((s) => (runtime[s.id].port ?? s.portHint) === target.port) : [];
-      const key = resolveTarget(target, nodes);
+      // Matched to removed nodes too, so what you removed isn't taken for another server of its kind.
+      const key = resolveTarget(target, known);
       const users = new Set(edges.filter((e) => e.to === key).map((e) => e.from));
       const ids = new Set(nodes.filter((n) => users.has(n.key)).map((n) => n.service?.id));
       return running.filter((s) => ids.has(s.id));
@@ -71,7 +72,7 @@ export function useGaps(steps: JourneyStep[], state?: JourneyState): Gap[] {
       servicesAt: (target) => servicesAt(target).map((s) => s.name),
       taken,
     });
-  }, [isOver, steps, found, services, runtime, nodes, edges]);
+  }, [isOver, steps, found, services, runtime, nodes, edges, known]);
 }
 
 const isLocal = (host = "") => /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[?::1\]?)$/i.test(host);
