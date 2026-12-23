@@ -1,0 +1,202 @@
+[
+  {
+    "traceId": "060f801abc0f556fadd6722f5a553297",
+    "spanId": "06c353640dfa1840",
+    "parentSpanId": null,
+    "name": "invoke_agent claude-sonnet-4-5",
+    "kind": "internal",
+    "service": "assistant",
+    "startMs": 1798033854665.0,
+    "durationMs": 63.405791,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.operation.name", "invoke_agent"],
+      ["gen_ai.provider.name", "anthropic"],
+      ["gen_ai.request.model", "claude-sonnet-4-5"],
+      ["gen_ai.agent.name", "planner"],
+      ["gen_ai.system_instructions", "[{\"type\":\"text\",\"content\":\"You help customers find their orders.\"}]"],
+      ["gen_ai.input.messages", "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Where is order 42?\"}]}]"],
+      ["gen_ai.response.finish_reasons", "[stop]"],
+      ["gen_ai.usage.input_tokens", "2820"],
+      ["gen_ai.usage.output_tokens", "334"],
+      ["gen_ai.usage.cache_read.input_tokens", "0"],
+      ["gen_ai.usage.cache_creation.input_tokens", "0"],
+      [
+        "gen_ai.output.messages",
+        "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"tool_call\",\"id\":\"toolu_1\",\"name\":\"search_orders\",\"arguments\":{\"query\":\"order 42\"}},{\"type\":\"tool_call_response\",\"id\":\"toolu_1\",\"response\":{\"id\":42,\"state\":\"shipped\"}},{\"type\":\"text\",\"content\":\"Order 42 left the warehouse this morning.\"}],\"finish_reason\":\"stop\"}]"
+      ]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "060f801abc0f556fadd6722f5a553297",
+    "spanId": "39ce1b0c158c477f",
+    "parentSpanId": "2c62a1b793d9b7cb",
+    "name": "chat claude-sonnet-4-5",
+    "kind": "client",
+    "service": "assistant",
+    "startMs": 1798033854668.0,
+    "durationMs": 39.957375,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.operation.name", "chat"],
+      ["gen_ai.provider.name", "anthropic"],
+      ["gen_ai.request.model", "claude-sonnet-4-5"],
+      ["gen_ai.system_instructions", "[{\"type\":\"text\",\"content\":\"You help customers find their orders.\"}]"],
+      ["gen_ai.input.messages", "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Where is order 42?\"}]}]"],
+      [
+        "gen_ai.tool.definitions",
+        "[{\"type\":\"function\",\"name\":\"search_orders\",\"inputSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"],\"additionalProperties\":false},\"description\":\"Find orders\"}]"
+      ],
+      ["gen_ai.client.operation.duration", "0.03891554199999996"],
+      ["gen_ai.response.finish_reasons", "[tool-calls]"],
+      ["gen_ai.response.id", "msg_1"],
+      ["gen_ai.response.model", "claude-sonnet-4-5-20250929"],
+      ["gen_ai.usage.input_tokens", "1240"],
+      ["gen_ai.usage.output_tokens", "310"],
+      ["gen_ai.usage.cache_read.input_tokens", "0"],
+      ["gen_ai.usage.cache_creation.input_tokens", "0"],
+      [
+        "gen_ai.output.messages",
+        "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"tool_call\",\"id\":\"toolu_1\",\"name\":\"search_orders\",\"arguments\":{\"query\":\"order 42\"}}],\"finish_reason\":\"tool_call\"}]"
+      ]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "060f801abc0f556fadd6722f5a553297",
+    "spanId": "2c62a1b793d9b7cb",
+    "parentSpanId": "06c353640dfa1840",
+    "name": "step 1",
+    "kind": "internal",
+    "service": "assistant",
+    "startMs": 1798033854668.0,
+    "durationMs": 46.153,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [["gen_ai.operation.name", "agent_step"]],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "060f801abc0f556fadd6722f5a553297",
+    "spanId": "99147b6a39f8656a",
+    "parentSpanId": "2c62a1b793d9b7cb",
+    "name": "execute_tool search_orders",
+    "kind": "internal",
+    "service": "assistant",
+    "startMs": 1798033854711.0,
+    "durationMs": 2.370792,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.operation.name", "execute_tool"],
+      ["gen_ai.tool.name", "search_orders"],
+      ["gen_ai.tool.call.id", "toolu_1"],
+      ["gen_ai.tool.type", "function"],
+      ["gen_ai.tool.call.arguments", "{\"query\":\"order 42\"}"],
+      ["gen_ai.execute_tool.duration", "0.00006195800000000418"],
+      ["gen_ai.tool.call.result", "{\"id\":42,\"state\":\"shipped\"}"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "060f801abc0f556fadd6722f5a553297",
+    "spanId": "5973f3ef2f5b8400",
+    "parentSpanId": "d8ffb2f0766f792e",
+    "name": "chat claude-sonnet-4-5",
+    "kind": "client",
+    "service": "assistant",
+    "startMs": 1798033854715.0,
+    "durationMs": 11.980625,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.operation.name", "chat"],
+      ["gen_ai.provider.name", "anthropic"],
+      ["gen_ai.request.model", "claude-sonnet-4-5"],
+      ["gen_ai.system_instructions", "[{\"type\":\"text\",\"content\":\"You help customers find their orders.\"}]"],
+      [
+        "gen_ai.input.messages",
+        "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Where is order 42?\"}]},{\"role\":\"assistant\",\"parts\":[{\"type\":\"tool_call\",\"id\":\"toolu_1\",\"name\":\"search_orders\",\"arguments\":{\"query\":\"order 42\"}}]},{\"role\":\"tool\",\"parts\":[{\"type\":\"tool_call_response\",\"id\":\"toolu_1\",\"response\":{\"id\":42,\"state\":\"shipped\"}}]}]"
+      ],
+      [
+        "gen_ai.tool.definitions",
+        "[{\"type\":\"function\",\"name\":\"search_orders\",\"inputSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"],\"additionalProperties\":false},\"description\":\"Find orders\"}]"
+      ],
+      ["gen_ai.client.operation.duration", "0.011916583000000003"],
+      ["gen_ai.response.finish_reasons", "[stop]"],
+      ["gen_ai.response.id", "msg_2"],
+      ["gen_ai.response.model", "claude-sonnet-4-5-20250929"],
+      ["gen_ai.usage.input_tokens", "1580"],
+      ["gen_ai.usage.output_tokens", "24"],
+      ["gen_ai.usage.cache_read.input_tokens", "0"],
+      ["gen_ai.usage.cache_creation.input_tokens", "0"],
+      [
+        "gen_ai.output.messages",
+        "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"text\",\"content\":\"Order 42 left the warehouse this morning.\"}],\"finish_reason\":\"stop\"}]"
+      ]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "060f801abc0f556fadd6722f5a553297",
+    "spanId": "d8ffb2f0766f792e",
+    "parentSpanId": "06c353640dfa1840",
+    "name": "step 2",
+    "kind": "internal",
+    "service": "assistant",
+    "startMs": 1798033854715.0,
+    "durationMs": 12.578291,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [["gen_ai.operation.name", "agent_step"]],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "06b2387ec20ccdcf7c9b2f701d7f0d47",
+    "spanId": "bcd1634264985657",
+    "parentSpanId": "1aaf557c23243076",
+    "name": "embeddings text-embedding-3-small",
+    "kind": "client",
+    "service": "assistant",
+    "startMs": 1798033854730.0,
+    "durationMs": 12.523625,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.operation.name", "embeddings"],
+      ["gen_ai.provider.name", "openai"],
+      ["gen_ai.request.model", "text-embedding-3-small"],
+      ["gen_ai.usage.input_tokens", "8"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "06b2387ec20ccdcf7c9b2f701d7f0d47",
+    "spanId": "1aaf557c23243076",
+    "parentSpanId": null,
+    "name": "embeddings text-embedding-3-small",
+    "kind": "client",
+    "service": "assistant",
+    "startMs": 1798033854730.0,
+    "durationMs": 13.195666,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.operation.name", "embeddings"],
+      ["gen_ai.provider.name", "openai"],
+      ["gen_ai.request.model", "text-embedding-3-small"]
+    ],
+    "links": [],
+    "events": []
+  }
+]

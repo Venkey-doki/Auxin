@@ -11,9 +11,11 @@
  *   new name first, then the old one.
  *
  * Step texts are kept in run history, so they never contain values: no query strings, no
- * paths of outside calls, no command arguments except a cache key.
+ * paths of outside calls, no command arguments except a cache key, no prompts or answers.
  */
 import type { Span } from "../lib/api";
+import { aiInfo, isAgentRound, type AiInfo } from "./ai";
+import { reader, type Read } from "./spans";
 
 export type JourneyKind = "received" | "called" | "database" | "cache" | "sent" | "wait" | "picked-up" | "work" | "agent" | "model" | "tool";
 
@@ -35,6 +37,8 @@ export interface JourneyStep {
   service: string;
   text: string;
   target?: JourneyTarget;
+  /** What an AI SDK said about an agent, model or tool. Holds whole prompts, so it's never saved. */
+  ai?: AiInfo;
   startMs: number;
   /** null while it's still running. */
   endMs: number | null;
@@ -46,9 +50,7 @@ export interface JourneyStep {
   spans: Span[];
 }
 
-/** The first of these attributes that has a value. */
-type Read = (...names: string[]) => string | undefined;
-type About = Pick<JourneyStep, "kind" | "text" | "target">;
+type About = Pick<JourneyStep, "kind" | "text" | "target" | "ai">;
 
 /** A span on its way to becoming a step, or part of one. */
 interface Node extends About {
@@ -113,7 +115,25 @@ function describe(s: Span, read: Read): About {
     const what = method && path ? `${method} ${path.startsWith("/") ? path : `/${path}`}` : rpc;
     return { kind: "received", text: what ? `received ${what}` : name };
   }
+  // After "server": an MCP server names the tool too, but there the service was asked.
+  const ai = aiInfo(s);
+  if (ai) return describeAi(ai);
   return describeMessage(s, read, name) ?? describeData(s, read) ?? describeCall(s, read, name, method);
+}
+
+function describeAi(ai: AiInfo): About {
+  const { role, name, model, provider } = ai;
+  if (role === "agent") return { kind: "agent", ai, text: name ? `agent ${name} started` : "agent started" };
+  if (role === "tool") return { kind: "tool", ai, text: name ? `used tool ${name}` : "used a tool" };
+  if (role === "retrieval") return { kind: "tool", ai, text: `looked up documents${name ? ` (${name})` : ""}` };
+  const count = (n: number | undefined, way: string) => (n === undefined ? [] : [`${n.toLocaleString("en-US")} ${way}`]);
+  const tokens = [...count(ai.inputTokens, "in"), ...count(ai.outputTokens, "out")].join(" · ");
+  return {
+    kind: "model",
+    ai,
+    target: provider ? { kind: "external", tech: provider, label: provider } : undefined,
+    text: `${role === "embedding" ? "made embeddings with" : "asked"} ${model ?? "a model"}${tokens && ` (${tokens})`}`,
+  };
 }
 
 function describeMessage(s: Span, read: Read, name: string): About | null {
@@ -258,14 +278,9 @@ function duration(ms: number): string {
 
 /* ---------- Which spans make one step ---------- */
 
-function reader(s: Span): Read {
-  const attributes = new Map(s.attributes);
-  return (...names) => names.map((n) => attributes.get(n)).find(Boolean);
-}
-
 /** Layers a framework or connection adds around the work: Express middleware, ASGI events, sockets. */
 const LAYER = /^((express|koa|hapi|connect|restify|router|nestjs|fastify)\.type|asgi\.event\.type)$/;
-const isLayer = (n: Node) => n.span.attributes.some(([k]) => LAYER.test(k)) || /^(dns|tcp|tls|ipc|generic-pool)\./.test(n.span.name);
+const isLayer = (n: Node) => n.span.attributes.some(([k]) => LAYER.test(k)) || /^(dns|tcp|tls|ipc|generic-pool)\./.test(n.span.name) || isAgentRound(n.read);
 
 /**
  * Whether `n` is how the call `p` was made (its HTTP request, the driver under an ORM, the
@@ -273,9 +288,13 @@ const isLayer = (n: Node) => n.span.attributes.some(([k]) => LAYER.test(k)) || /
  * same service with the sending span as its parent, but it starts after the sending ended.
  */
 function isInside(n: Node, p: Node): boolean {
+  if (n.span.service !== p.span.service || n.span.startMs > endOf(p.span)) return false;
+  // Asking a model is its request to the provider, or the same call told by a second library.
+  // Whatever else happens meanwhile is the application's own work.
+  if (p.kind === "model") return n.kind === "called" || n.ai?.role === p.ai?.role;
   // Reading from SQS is a request too; other readers' spans last as long as the work on the message.
   const isCall = p.target && (p.kind !== "picked-up" || p.read("rpc.system.name", "rpc.system") === "aws-api");
-  if (!isCall || n.span.service !== p.span.service || n.span.startMs > endOf(p.span)) return false;
+  if (!isCall) return false;
   if (n.kind === "called" || n.kind === "work") return true;
   return p.kind === "sent" ? n.kind === "cache" || n.kind === "database" || n.kind === "sent" : n.kind === p.kind && n.target?.tech === p.target?.tech;
 }
@@ -336,10 +355,25 @@ function connect(spans: Span[], own: Set<string>): Node[] {
       const layer = isLayer(n) && n.span.service === p.span.service;
       // A failure the step above doesn't report stays visible as its own step.
       const quiet = n.span.status !== "error" || p.span.status === "error";
-      if ((inside && n.kind === p.kind) || ((inside || layer) && quiet)) join(n, p);
+      // So does a model that failed before another one answered.
+      const same = n.kind === p.kind && n.kind !== "model";
+      if ((inside && same) || ((inside || layer) && quiet)) join(n, p);
     }
   }
+  // Inner spans first, so what they say reaches the outermost one.
+  for (const n of [...nodes].reverse()) if (n.ai && n.into?.ai) fillIn(n.into, n.ai);
   return nodes;
+}
+
+/** SDKs may report the tokens of a model call only on the spans inside it: one for the same call, or one per batch. */
+function fillIn(outer: Node, inner: AiInfo) {
+  const own = aiInfo(outer.span);
+  const ai: AiInfo = { ...inner, ...outer.ai };
+  for (const key of ["inputTokens", "outputTokens", "costUsd"] as const) {
+    const before = outer.ai?.[key];
+    if (own?.[key] === undefined && before !== undefined && inner[key] !== undefined) ai[key] = before + inner[key];
+  }
+  Object.assign(outer, describeAi(ai));
 }
 
 /* ---------- Steps ---------- */
@@ -409,6 +443,7 @@ function toStep(n: Node, parent: JourneyStep | null, spans: Span[]): JourneyStep
     service: n.span.service,
     text: n.text,
     target: n.target,
+    ai: n.ai,
     startMs,
     endMs,
     state: failed.length ? "error" : "ok",

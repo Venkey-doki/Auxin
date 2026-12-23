@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Span } from "../lib/api";
+import aiSdk6 from "./fixtures/ai/ai-sdk-6.json";
+import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
+import langfuse from "./fixtures/ai/langfuse-5.json";
+import openinference from "./fixtures/ai/openinference-0.1.json";
+import openllmetry from "./fixtures/ai/openllmetry-0.38.json";
 import { buildJourney, type JourneyStep } from "./journey";
 
 const T1 = "a".repeat(32);
@@ -789,6 +794,218 @@ describe("journey shape", () => {
   it("without a trace of its own, every span belongs", () => {
     expect(buildJourney([receive], [])).toHaveLength(1);
     expect(buildJourney([], [T1])).toEqual([]);
+  });
+});
+
+describe("AI steps", () => {
+  const chat = (attributes: Attrs = {}): Part => ({
+    name: "chat claude-sonnet",
+    attributes: {
+      "gen_ai.operation.name": "chat",
+      "gen_ai.provider.name": "anthropic",
+      "gen_ai.request.model": "claude-sonnet",
+      "gen_ai.usage.input_tokens": "1240",
+      "gen_ai.usage.output_tokens": "310",
+      ...attributes,
+    },
+  });
+  const tool: Part = {
+    name: "execute_tool search_orders",
+    kind: "internal",
+    attributes: { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "search_orders" },
+  };
+  const agent: Part = {
+    name: "invoke_agent planner",
+    kind: "internal",
+    attributes: { "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": "planner" },
+  };
+  /** Each step indented under the one that led to it. */
+  const outline = (spans: unknown) => buildJourney(spans as Span[], []).map((s) => `${"  ".repeat(s.depth)}${s.text}`);
+
+  it.each<[string, Part, string, string]>([
+    ["a model", chat(), "model", "asked claude-sonnet (1,240 in · 310 out)"],
+    ["a tool", tool, "tool", "used tool search_orders"],
+    ["an agent", agent, "agent", "agent planner started"],
+    ["a model that is still answering", chat({ "gen_ai.usage.output_tokens": "" }), "model", "asked claude-sonnet (1,240 in)"],
+    ["no token counts", chat({ "gen_ai.usage.input_tokens": "", "gen_ai.usage.output_tokens": "" }), "model", "asked claude-sonnet"],
+    ["nothing written", chat({ "gen_ai.usage.output_tokens": "0" }), "model", "asked claude-sonnet (1,240 in · 0 out)"],
+    ["no names at all", { attributes: { "openinference.span.kind": "LLM" } }, "model", "asked a model"],
+    ["a tool without a name", { attributes: { "gen_ai.operation.name": "execute_tool" } }, "tool", "used a tool"],
+    ["an agent without a name", { attributes: { "gen_ai.operation.name": "invoke_agent" } }, "agent", "agent started"],
+    ["a retrieval", { attributes: { "gen_ai.operation.name": "retrieval", "gen_ai.data_source.id": "policies" } }, "tool", "looked up documents (policies)"],
+    ["a retrieval without a name", { attributes: { "gen_ai.operation.name": "retrieval" } }, "tool", "looked up documents"],
+    [
+      "an embedding",
+      { attributes: { "gen_ai.operation.name": "embeddings", "gen_ai.request.model": "text-embedding-3-small", "gen_ai.usage.input_tokens": "8" } },
+      "model",
+      "made embeddings with text-embedding-3-small (8 in)",
+    ],
+  ])("%s", (_, part, kind, text) => {
+    expect(only(part)).toMatchObject({ kind, text });
+  });
+
+  it("a model's provider is its target, and the step carries what the SDK said", () => {
+    const step = only(chat());
+    expect(step.target).toEqual({ kind: "external", tech: "anthropic", label: "anthropic" });
+    expect(step.ai).toEqual({ role: "model", model: "claude-sonnet", provider: "anthropic", inputTokens: 1240, outputTokens: 310 });
+    expect(only(tool).target).toBeUndefined();
+    expect(only(httpServer()).ai).toBeUndefined();
+  });
+
+  it("reads what real SDKs send", () => {
+    expect(outline(aiSdk7)).toEqual([
+      "agent planner started",
+      "  asked claude-sonnet-4-5 (1,240 in · 310 out)",
+      "  used tool search_orders",
+      "  asked claude-sonnet-4-5 (1,580 in · 24 out)",
+      "made embeddings with text-embedding-3-small (8 in)",
+    ]);
+    expect(outline(aiSdk6)).toEqual(["ai.generateText", "  asked claude-sonnet-4-5 (1,580 in · 24 out)"]);
+    expect(outline(openllmetry)).toEqual(["made embeddings with text-embedding-3-small (8 in)", "asked gpt-4o (1,580 in · 24 out)"]);
+    const story = [
+      "agent planner started",
+      "  made embeddings with text-embedding-3-small (8 in)",
+      "  looked up documents (find_policies)",
+      "  asked gpt-4o-2024-08-06 (1,240 in · 310 out)",
+      "  used tool search_orders",
+      "  asked gpt-4o-2024-08-06 (1,580 in · 24 out)",
+    ];
+    expect(outline(langfuse)).toEqual(story);
+    expect(outline(openinference)).toEqual(story);
+  });
+
+  it("never shows a prompt or an answer in a step's text", () => {
+    for (const fixture of [aiSdk6, aiSdk7, langfuse, openinference, openllmetry]) {
+      expect(outline(fixture).join("\n")).not.toMatch(/order 42|warehouse|shipped|two days/i);
+    }
+  });
+
+  it("the request to the provider is part of asking, and what a tool did is under the tool", () => {
+    const steps = buildJourney(
+      [
+        span({ ...agent, spanId: "agent", durationMs: 100 }),
+        span({ ...chat(), spanId: "chat", parentSpanId: "agent", startMs: 1, durationMs: 40 }),
+        span({ ...httpClient("https://api.anthropic.com/v1/messages"), parentSpanId: "chat", startMs: 2, durationMs: 38 }),
+        span({ ...tool, spanId: "tool", parentSpanId: "agent", startMs: 50, durationMs: 20 }),
+        span({ ...httpClient("http://localhost:4001/orders"), spanId: "call", parentSpanId: "tool", startMs: 51, durationMs: 18 }),
+        span({ ...httpServer("/orders"), service: "orders-service", spanId: "handle", parentSpanId: "call", startMs: 52, durationMs: 16 }),
+        span({ ...pg("SELECT * FROM orders"), service: "orders-service", parentSpanId: "handle", startMs: 53, durationMs: 6 }),
+      ],
+      [T1],
+    );
+    expect(steps.map((s) => `${"  ".repeat(s.depth)}${s.service}: ${s.text}`)).toEqual([
+      "api: agent planner started",
+      "  api: asked claude-sonnet (1,240 in · 310 out)",
+      "  api: used tool search_orders",
+      "    orders-service: received POST /orders",
+      "      orders-service: read from postgres (SELECT orders)",
+    ]);
+    expect(steps[1].spans).toHaveLength(2);
+  });
+
+  it("a provider that doesn't say its name still takes in its own request", () => {
+    const steps = buildJourney(
+      [
+        span({ ...chat({ "gen_ai.provider.name": "" }), spanId: "chat", durationMs: 40 }),
+        span({ ...httpClient("https://models.example/v1"), parentSpanId: "chat", startMs: 2 }),
+      ],
+      [T1],
+    );
+    expect(texts(steps)).toEqual(["api: asked claude-sonnet (1,240 in · 310 out)"]);
+    expect(steps[0].target).toBeUndefined();
+  });
+
+  it("the application's own work inside a model call stays visible", () => {
+    const steps = buildJourney(
+      [
+        span({ ...chat(), spanId: "chat", durationMs: 40 }),
+        span({ name: "check the answer", kind: "internal", parentSpanId: "chat", startMs: 2 }),
+        span({ ...tool, parentSpanId: "chat", startMs: 5 }),
+        span({ ...ioredis("get user:42"), parentSpanId: "chat", startMs: 9 }),
+      ],
+      [T1],
+    );
+    expect(steps.map((s) => [s.depth, s.text])).toEqual([
+      [0, "asked claude-sonnet (1,240 in · 310 out)"],
+      [1, "check the answer"],
+      [1, "used tool search_orders"],
+      [1, "read user:42 from redis"],
+    ]);
+  });
+
+  it("one model call reported by two libraries counts once", () => {
+    const outer: Part = { name: "ChatOpenAI", kind: "internal", attributes: { "openinference.span.kind": "LLM", "llm.model_name": "gpt-4o" } };
+    const inner = chat({ "gen_ai.provider.name": "openai", "gen_ai.request.model": "gpt-4o-mini", "gen_ai.response.finish_reasons": "[stop]" });
+    const asked = (attributes: Attrs) =>
+      buildJourney(
+        [
+          span({ ...outer, attributes: { ...outer.attributes, ...attributes }, spanId: "outer", durationMs: 50 }),
+          span({ ...inner, parentSpanId: "outer", startMs: 1, durationMs: 40 }),
+        ],
+        [T1],
+      );
+    // The outer one is what the code called; the inner one fills in what it leaves out.
+    expect(asked({ "llm.token_count.prompt": "1200", "llm.token_count.completion": "300" })).toMatchObject([
+      { text: "asked gpt-4o (1,200 in · 300 out)", target: { label: "openai" }, ai: { finishReason: "stop" }, spans: [{}, {}] },
+    ]);
+    expect(texts(asked({}))).toEqual(["api: asked gpt-4o (1,240 in · 310 out)"]);
+  });
+
+  it("fills in through every library the call went through", () => {
+    const wrapper = (spanId: string, parentSpanId: string | null, startMs: number) =>
+      span({ kind: "internal", attributes: { "openinference.span.kind": "LLM" }, spanId, parentSpanId, startMs, durationMs: 50 });
+    const steps = buildJourney([wrapper("outer", null, 0), wrapper("middle", "outer", 1), span({ ...chat(), parentSpanId: "middle", startMs: 2 })], [T1]);
+    expect(texts(steps)).toEqual(["api: asked claude-sonnet (1,240 in · 310 out)"]);
+  });
+
+  it("an embedding made while asking a model is a step of its own", () => {
+    const embedding: Part = { attributes: { "gen_ai.operation.name": "embeddings", "gen_ai.request.model": "small", "gen_ai.usage.input_tokens": "8" } };
+    const steps = buildJourney([span({ ...chat(), spanId: "chat", durationMs: 50 }), span({ ...embedding, parentSpanId: "chat", startMs: 1 })], [T1]);
+    expect(texts(steps)).toEqual(["api: asked claude-sonnet (1,240 in · 310 out)", "api: made embeddings with small (8 in)"]);
+  });
+
+  it("adds up the calls inside one that reports no tokens itself", () => {
+    const embeddings = (attributes: Attrs = {}): Part => ({
+      attributes: { "gen_ai.operation.name": "embeddings", "gen_ai.request.model": "small", ...attributes },
+    });
+    const batch = embeddings({ "gen_ai.usage.input_tokens": "1000", "llm.cost.total": "0.25" });
+    const steps = buildJourney(
+      [
+        span({ ...embeddings(), spanId: "all", durationMs: 50 }),
+        // Clocks are coarse, so the first batch can seem to start with the whole.
+        span({ ...batch, parentSpanId: "all", durationMs: 9 }),
+        span({ ...batch, parentSpanId: "all", startMs: 10 }),
+        span({ ...batch, parentSpanId: "all", startMs: 20 }),
+      ],
+      [T1],
+    );
+    expect(steps).toMatchObject([{ text: "made embeddings with small (3,000 in)", ai: { inputTokens: 3000, costUsd: 0.75 } }]);
+    expect(steps[0].ai).not.toHaveProperty("outputTokens");
+  });
+
+  it("a model that failed before another one answered is a step of its own", () => {
+    const steps = buildJourney(
+      [
+        span({ ...chat(), spanId: "outer", durationMs: 50 }),
+        span({ ...chat({ "gen_ai.request.model": "first-choice" }), parentSpanId: "outer", startMs: 1, status: "error", statusMessage: "overloaded" }),
+        span({ ...chat({ "gen_ai.request.model": "second-choice" }), parentSpanId: "outer", startMs: 9 }),
+      ],
+      [T1],
+    );
+    expect(steps.map((s) => [s.depth, s.text, s.state, s.error])).toEqual([
+      [0, "asked claude-sonnet (1,240 in · 310 out)", "ok", undefined],
+      [1, "asked first-choice (1,240 in · 310 out)", "error", "overloaded"],
+    ]);
+  });
+
+  it("a service that is asked to run a tool received a request", () => {
+    // What an MCP server reports for a tool call.
+    const served: Part = { ...tool, name: "tools/call search_orders", kind: "server", service: "orders-mcp" };
+    const steps = buildJourney([span({ ...tool, spanId: "tool", durationMs: 9 }), span({ ...served, parentSpanId: "tool", startMs: 1 })], [T1]);
+    expect(steps.map((s) => [s.kind, s.text])).toEqual([
+      ["tool", "used tool search_orders"],
+      ["received", "tools/call search_orders"],
+    ]);
   });
 });
 

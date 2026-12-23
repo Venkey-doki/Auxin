@@ -9,6 +9,15 @@
 import type { Span } from "../lib/api";
 import type { Hop } from "./trace";
 
+/** The first of these attributes that has a value. */
+export type Read = (...names: string[]) => string | undefined;
+
+/** Looks up a span's attributes, so a caller can list every name a value goes by. */
+export function reader(s: Span): Read {
+  const attributes = new Map(s.attributes);
+  return (...names) => names.map((n) => attributes.get(n)).find(Boolean);
+}
+
 export interface SpanRow {
   span: Span;
   /** Nesting under its parent, for indentation. */
