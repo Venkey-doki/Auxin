@@ -3,7 +3,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const api = vi.hoisted(() => ({ saveConfig: vi.fn(async () => undefined), otelRecent: vi.fn(), otelLastSeen: vi.fn(), otelSpans: vi.fn() }));
+const api = vi.hoisted(() => ({
+  saveConfig: vi.fn(async () => undefined),
+  otelRecent: vi.fn(),
+  otelLastSeen: vi.fn(),
+  otelSpans: vi.fn(),
+  otelTrace: vi.fn(),
+}));
 vi.mock("../lib/api", () => ({ api }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -85,6 +91,7 @@ beforeEach(() => {
   api.otelRecent.mockResolvedValue([]);
   api.otelLastSeen.mockResolvedValue({});
   api.otelSpans.mockResolvedValue([]);
+  api.otelTrace.mockResolvedValue(null);
   setServices([{ id: "web", otel: true }]);
 });
 afterEach(() => {
@@ -181,6 +188,15 @@ describe("which services send traces", () => {
 
 describe("recent traces", () => {
   const row = (name: string) => button(name).textContent ?? "";
+  const openLines = () => [...host.querySelectorAll('[aria-label="Recent traces"] [aria-expanded="true"]')].map((b) => b.textContent);
+  /** The lines of the list from now on, and traces that are kept but have no line. Like the real backend, it gives new objects on every read. */
+  function kept(lines: TraceSummary[], unlisted: (TraceSummary & { line: string })[] = []) {
+    const all = [...lines.map((t) => ({ ...t, line: t.traceId })), ...unlisted];
+    api.otelRecent.mockImplementation(async () => structuredClone(lines));
+    api.otelTrace.mockImplementation(async (id: string) => structuredClone(all.find((t) => t.traceId === id) ?? null));
+  }
+  const spansFrom = (byTrace: Record<string, Span[]>) =>
+    api.otelSpans.mockImplementation(async (ids: string[]) => structuredClone(ids.flatMap((id) => byTrace[id] ?? [])));
 
   it("lists what each one was, whose it was and whether it failed, in the backend's order", async () => {
     setServices([{ id: "web", otelServiceName: "web-prod" }], { web: { name: "Website" } });
@@ -216,26 +232,78 @@ describe("recent traces", () => {
   });
 
   it("reads an open trace again only when it changed, and keeps what was dropped since", async () => {
-    api.otelRecent.mockResolvedValue([summary({})]);
-    api.otelSpans.mockResolvedValue([span({ spanId: "POST /orders" })]);
+    kept([summary({})]);
+    spansFrom({ [A]: [span({ spanId: "POST /orders" })] });
     await mount(<TracesScreen />);
     await click("POST /orders");
     await pass(10_000);
     expect(api.otelRecent.mock.calls.length).toBeGreaterThan(3);
     expect(api.otelSpans).toHaveBeenCalledTimes(1);
 
-    api.otelRecent.mockResolvedValue([summary({ spans: 2 })]);
-    api.otelSpans.mockResolvedValue([span({ spanId: "INSERT orders" })]);
+    kept([summary({ spans: 2 })]);
+    spansFrom({ [A]: [span({ spanId: "INSERT orders" })] });
     await pass(3000);
     expect(api.otelSpans).toHaveBeenCalledTimes(2);
     expect(text()).toContain("INSERT orders");
     expect(host.querySelectorAll('[aria-label="OpenTelemetry spans"] button')).toHaveLength(2);
 
-    // Pushed out of the list by newer traces: what was read stays on screen.
-    api.otelRecent.mockResolvedValue([]);
-    api.otelSpans.mockResolvedValue([]);
+    // No longer kept, because of newer traces: what was read stays on screen.
+    kept([]);
+    spansFrom({});
     await pass(3000);
     expect(text()).toContain("INSERT orders");
+  });
+
+  it("follows an open trace that became part of its sender's line", async () => {
+    // The worker's spans came first, so its trace had a line of its own.
+    const worker = summary({ traceId: B, rootName: "orders process", service: "worker" });
+    const process = span({ traceId: B, spanId: "orders process", kind: "consumer" });
+    kept([worker]);
+    spansFrom({ [B]: [process] });
+    await mount(<TracesScreen />);
+    await click("orders process");
+
+    kept([summary({ spans: 2 })], [{ ...worker, spans: 2, line: A }]);
+    await pass(3000);
+    expect(openLines()).toEqual([expect.stringContaining("POST /orders")]);
+
+    kept([summary({ spans: 3, error: true })], [{ ...worker, spans: 3, error: true, line: A }]);
+    spansFrom({ [B]: [process, span({ traceId: B, spanId: "charge card", status: "error" })] });
+    await pass(3000);
+    expect(text()).toContain("charge card");
+    const reads = api.otelSpans.mock.calls.length;
+    await pass(10_000);
+    expect(api.otelSpans).toHaveBeenCalledTimes(reads);
+
+    await click("POST /orders");
+    expect(openLines()).toEqual([]);
+    expect(text()).not.toContain("charge card");
+  });
+
+  it("follows an open trace that newer ones pushed out of the list", async () => {
+    kept([summary({})]);
+    spansFrom({ [A]: [span({ spanId: "POST /orders" })] });
+    await mount(<TracesScreen />);
+    await click("POST /orders");
+    kept([summary({ traceId: B, rootName: "nightly report" })], [{ ...summary({ spans: 2 }), line: A }]);
+    spansFrom({ [A]: [span({ spanId: "INSERT orders" })] });
+    await pass(3000);
+    expect(text()).toContain("INSERT orders");
+    expect(openLines()).toEqual([]);
+  });
+
+  it("shows only the second trace when another one is opened after it", async () => {
+    kept([summary({}), summary({ traceId: B, rootName: "nightly report" })]);
+    spansFrom({ [A]: [span({ spanId: "INSERT orders" })], [B]: [span({ traceId: B, spanId: "send mails" })] });
+    await mount(<TracesScreen />);
+    await click("POST /orders");
+    expect(text()).toContain("INSERT orders");
+    await click("nightly report");
+    expect(openLines()).toEqual([expect.stringContaining("nightly report")]);
+    expect(text()).toContain("send mails");
+    expect(text()).not.toContain("INSERT orders");
+    await pass(3000);
+    expect(text()).not.toContain("INSERT orders");
   });
 
   it("says when an opened trace is more than it shows", async () => {

@@ -114,6 +114,15 @@ pub struct TraceSummary {
     pub error: bool,
 }
 
+/// One trace summed up like a line of the list, whether it has one or not.
+#[derive(Debug, Clone, Serialize)]
+pub struct OneTrace {
+    #[serde(flatten)]
+    pub summary: TraceSummary,
+    /// The trace whose line it is part of: its sender's, or its own.
+    pub line: String,
+}
+
 /// The store, and a lock that lets one batch in at a time.
 #[derive(Default)]
 pub struct OtelState(Mutex<Store>, Mutex<()>);
@@ -249,6 +258,13 @@ impl OtelState {
         }
         out.sort_by(|a, b| b.start_ms.total_cmp(&a.start_ms));
         out
+    }
+
+    /// Follows one trace whose line may be gone: newer ones took its place, or it became part of its
+    /// sender's. `None` when it is no longer kept.
+    pub fn trace(&self, id: &str) -> Option<OneTrace> {
+        let g = self.0.lock().unwrap();
+        g.traces.contains_key(id).then(|| OneTrace { summary: g.summary(id, &g.related(HashSet::from([id]), usize::MAX)), line: g.origin(id).into() })
     }
 
     /// When each service's last spans arrived, by the name in its spans.
@@ -1030,6 +1046,26 @@ mod tests {
         let helper = Span { kind: "consumer", start_ms: 20.0, ..linked(3, &[2]) };
         state.insert(vec![Span { links: vec![], ..request }, linked(2, &[3]), worker, helper]);
         assert_eq!(listed(&state, 10), [1]);
+    }
+
+    #[test]
+    fn a_trace_can_be_followed_when_its_line_is_gone() {
+        let state = OtelState::default();
+        assert!(state.trace(&tid(2)).is_none());
+        // A worker's spans come first, so it has a line of its own.
+        state.insert(vec![linked(2, &[1])]);
+        let own = state.trace(&tid(2)).unwrap();
+        assert_eq!((own.summary.spans, own.summary.error, own.line), (1, false, tid(2)));
+
+        // Then its sender's. The worker goes on, and fails.
+        state.insert(vec![linked(1, &[]), Span { name: "charge card".into(), status: "error", ..linked(2, &[]) }]);
+        assert_eq!(listed(&state, 10), [1]);
+        // With its sender's span, which opening it shows too.
+        let expected = serde_json::json!({
+            "traceId": tid(2), "rootName": "", "service": "s", "startMs": 2.0, "durationMs": 0.0, "spans": 3, "error": true, "line": tid(1)
+        });
+        assert_eq!(serde_json::to_value(state.trace(&tid(2))).unwrap(), expected);
+        assert_eq!(traces_for(&state, 2).len(), 3);
     }
 
     #[test]

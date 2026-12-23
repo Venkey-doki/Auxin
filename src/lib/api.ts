@@ -138,6 +138,8 @@ export const api = {
   otelSpans: (traceIds: string[]) => invoke<Span[]>("otel_spans", { traceIds }),
   /** The newest traces first. One that belongs to another's work is counted there, not listed. */
   otelRecent: (limit: number) => invoke<TraceSummary[]>("otel_recent", { limit }),
+  /** One trace summed up the same way, also when it has no line of its own, and the trace whose line it is part of. Null when it is no longer kept. */
+  otelTrace: (traceId: string) => invoke<(TraceSummary & { line: string }) | null>("otel_trace", { traceId }),
   /** When spans last arrived (ms since the epoch), by the `service.name` they came with. */
   otelLastSeen: () => invoke<Record<string, number>>("otel_last_seen"),
   /** The local port that passes requests on to this Langfuse address and shows the traces among them. */

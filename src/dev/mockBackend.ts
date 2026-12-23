@@ -255,16 +255,20 @@ function recentTraces(limit: number) {
   const own = [...spans.entries()].filter(([, list]) => !list.some((s) => s.links.length > 0));
   return own
     .slice(-limit)
-    .map(([traceId, list]) => ({
-      traceId,
-      rootName: list[0].name,
-      service: list[0].service,
-      startMs: list[0].startMs,
-      durationMs: Math.max(...list.map((s) => s.startMs + s.durationMs)) - list[0].startMs,
-      spans: list.length,
-      error: list.some((s) => s.status === "error"),
-    }))
+    .map(([traceId, list]) => sumUp(traceId, list))
     .sort((a, b) => b.startMs - a.startMs);
+}
+
+function sumUp(traceId: string, list: MockSpan[]) {
+  return {
+    traceId,
+    rootName: list[0].name,
+    service: list[0].service,
+    startMs: list[0].startMs,
+    durationMs: Math.max(...list.map((s) => s.startMs + s.durationMs)) - list[0].startMs,
+    spans: list.length,
+    error: list.some((s) => s.status === "error"),
+  };
 }
 
 /**
@@ -395,6 +399,10 @@ export function installMockBackend() {
           return a.traceIds.flatMap((id: string) => spans.get(id) ?? []);
         case "otel_recent":
           return recentTraces(a.limit);
+        case "otel_trace": {
+          const list = spans.get(a.traceId);
+          return list ? { ...sumUp(a.traceId, list), line: a.traceId } : null;
+        }
         case "otel_last_seen":
           return { ...lastSeen };
         case "langfuse_proxy":

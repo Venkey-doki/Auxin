@@ -145,6 +145,12 @@ fn otel_recent(otel: State<'_, Arc<otel::OtelState>>, limit: usize) -> Vec<otel:
     otel.recent(limit)
 }
 
+/// One trace summed up the same way, also when it isn't among the newest.
+#[tauri::command]
+fn otel_trace(otel: State<'_, Arc<otel::OtelState>>, trace_id: String) -> Option<otel::OneTrace> {
+    otel.trace(&trace_id)
+}
+
 /// When each service's last spans arrived, by the name in its spans.
 #[tauri::command]
 fn otel_last_seen(otel: State<'_, Arc<otel::OtelState>>) -> std::collections::HashMap<String, f64> {
@@ -263,6 +269,7 @@ pub fn run() {
             otel_status,
             otel_spans,
             otel_recent,
+            otel_trace,
             otel_last_seen
         ])
         .build(tauri::generate_context!())

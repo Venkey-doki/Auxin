@@ -3,7 +3,7 @@
  * scheduled job, a script. Flows show their own requests; this lists every trace that came in.
  */
 import { CircleAlert, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { cx, IconButton, Seg, SegButton, TopBar } from "../components/ui";
 import { formatMs } from "../flows/parts";
 import { mergeSpans } from "../flows/watch";
@@ -13,8 +13,6 @@ import { selectServices, serviceForSpan, useStore } from "../state/store";
 import { ServicesHealth } from "./health";
 import { usePolled } from "./poll";
 import { TraceView } from "./TraceView";
-
-const readRecent = () => api.otelRecent(100);
 
 export function TracesScreen() {
   const otel = useStore((s) => s.otel);
@@ -55,9 +53,16 @@ export function TracesScreen() {
 
 function Recent({ port }: { port: number }) {
   const services = useStore(selectServices);
-  const recent = usePolled(readRecent);
   const [opened, setOpened] = useState<TraceSummary | null>(null);
+  const openId = opened?.traceId;
+  // The opened trace is asked for as well, because its line can go: newer traces take its place, or it
+  // turns out to be a worker's and becomes part of its sender's line.
+  const read = useCallback(() => Promise.all([api.otelRecent(100), openId ? api.otelTrace(openId) : null]), [openId]);
+  const [recent, one] = usePolled(read) ?? [];
   if (!recent) return null;
+  // Just after another one was opened, `one` is still the trace before it.
+  const latest = one?.traceId === openId ? one : null;
+  const openLine = recent.some((t) => t.traceId === openId) ? openId : latest?.line;
   if (!recent.length && !opened)
     return (
       <div className="min-h-0 flex-1 overflow-y-auto pt-12">
@@ -76,7 +81,7 @@ function Recent({ port }: { port: number }) {
         <div className="min-h-0 overflow-y-auto py-1.5" aria-label="Recent traces">
           {recent.map((t) => {
             const service = serviceForSpan(services, t.service);
-            const isOpen = opened?.traceId === t.traceId;
+            const isOpen = t.traceId === openLine;
             return (
               <button
                 key={t.traceId}
@@ -109,37 +114,33 @@ function Recent({ port }: { port: number }) {
             );
           })}
         </div>
-        {opened && (
-          <OpenedTrace key={opened.traceId} trace={opened} latest={recent.find((t) => t.traceId === opened.traceId)} onClose={() => setOpened(null)} />
-        )}
+        {opened && <OpenedTrace key={openId} trace={latest ?? opened} onClose={() => setOpened(null)} />}
       </div>
     </div>
   );
 }
 
-/** `latest` is its line in the list now, if it still has one. */
-function OpenedTrace({ trace, latest, onClose }: { trace: TraceSummary; latest?: TraceSummary; onClose: () => void }) {
+function OpenedTrace({ trace, onClose }: { trace: TraceSummary; onClose: () => void }) {
   /** What was read, and how many spans the trace had then. */
   const [{ spans, total }, setRead] = useState<{ spans?: Span[]; total: number }>({ total: 0 });
   const [error, setError] = useState<string>();
   const id = trace.traceId;
-  const now = latest ?? trace;
-  // Spans can hold whole prompts, so they are read again only when the list says that something changed.
+  // Spans can hold whole prompts, so they are read again only when the summary says that something changed.
   useEffect(() => {
     let gone = false;
     api.otelSpans([id]).then(
-      (read) => !gone && setRead((before) => ({ spans: mergeSpans(before.spans ?? [], read), total: now.spans })),
+      (read) => !gone && setRead((before) => ({ spans: mergeSpans(before.spans ?? [], read), total: trace.spans })),
       (e) => !gone && setError(String(e)),
     );
     return () => {
       gone = true;
     };
-  }, [id, now.spans, now.durationMs, now.error]);
+  }, [id, trace.spans, trace.durationMs, trace.error]);
 
   return (
     <section className="flex min-h-0 min-w-0 flex-col border-t border-line @[860px]:border-t-0 @[860px]:border-l" aria-label="Opened trace">
       <div className="flex h-11 flex-none items-center gap-2 border-b border-line pr-3 pl-4">
-        <span className="truncate font-semibold">{now.rootName || "unnamed"}</span>
+        <span className="truncate font-semibold">{trace.rootName || "unnamed"}</span>
         <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg-3 select-text">{id}</span>
         <IconButton label="Close trace" onClick={onClose}>
           <X />
