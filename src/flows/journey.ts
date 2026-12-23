@@ -208,27 +208,39 @@ function databaseText(label: string, tech: string, read: Read): string {
   const first = /^[a-z]\w*/i.exec(sql)?.[0];
   const verb = first && /^with$/i.test(first) ? (/\b(select|insert|update|delete|merge)\b/i.exec(sql)?.[0] ?? first) : first;
   const operation = read("db.operation.name", "db.operation") ?? (tech === "mongodb" ? verb : verb?.toUpperCase());
+  const named = /\b(?:into|from|update|table|join)\s+(?:(?:only|table|if\s+(?:not\s+)?exists)\s+)*([\w.$"`[\]?-]+)/i.exec(sql)?.[1].replace(/["`[\]]/g, "");
   const table =
     read("db.collection.name", "db.sql.table", "db.mongodb.collection", "aws.dynamodb.table_names")?.replace(/^\[|\]$/g, "") ??
-    /\b(?:into|from|update|table|join)\s+(?:only\s+)?([\w.$"`[\]-]+)/i.exec(sql)?.[1].replace(/["`[\]]/g, "");
+    (named?.includes("?") ? undefined : named);
   const did = DATABASE_WORDING.find(([operations]) => operations.test(operation ?? ""))?.[1] ?? "used";
   const detail = [operation, table].filter(Boolean).join(" ");
   return `${did} ${label}${detail && ` (${detail})`}`;
 }
 
 /**
- * A statement without comments, text values and anything in brackets, so what's left of
- * `INSERT INTO users(name) VALUES('x')` can only name the verb and the table.
+ * Comments and quoted text, found in one pass so that neither is taken for the other. A backslash
+ * before a quote escapes it only in some databases, so there the rest of the statement counts as
+ * quoted: better to lose a table's name than to show a value.
+ */
+const QUOTED = /\/\*[^]*?(?:\*\/|$)|--[^\n]*|(['"`]|\$(?:[a-z_]\w*)?\$)(?:(?!\1)[^\\]|\1\1|\\(?!\1))*(?:\1|[^]*)/gi;
+/** Elsewhere # is an operator, not a comment. */
+const QUOTED_MYSQL = new RegExp(`#[^\\n]*|${QUOTED.source}`, "gi");
+
+/**
+ * A statement without comments, text values and most of what's in brackets, so what's left of
+ * `INSERT INTO users(name) VALUES('x')` can only name the verb and the table. A "?" keeps the
+ * place of what was taken out, so the word after it isn't read as a name.
  */
 function withoutValues(statement: string, tech: string): string {
-  let sql = statement.slice(0, 4000).replace(/'(?:[^']|'')*(?:'|$)/g, "?");
-  // Only MySQL also writes text in double quotes; elsewhere they hold table names.
-  if (tech === "mysql") sql = sql.replace(/"[^"]*(?:"|$)/g, "?");
-  sql = sql.replace(/\/\*[\s\S]*?\*\/|--[^\n]*/g, " ");
-  // Innermost brackets first.
+  let sql = statement.slice(0, 4000).replace(tech === "mysql" ? QUOTED_MYSQL : QUOTED, (text, quote?: string) => {
+    if (!quote) return " ";
+    // Double quotes and backticks hold names too; a plain one can't be mistaken for anything else.
+    return /^(["`])[\w.$-]+\1$/.test(text) ? text : "?";
+  });
+  // Innermost brackets first. A query that is read from stays, for the table it names.
   for (let before = ""; before !== sql;) {
     before = sql;
-    sql = sql.replace(/\([^()]*\)/g, " ");
+    sql = sql.replace(/(?:\bfrom|^)\s*\((\s*(?:select|with)\b[^()]*)\)|\([^()]*\)/gi, (_, query?: string) => (query ? ` ${query} ` : " ? "));
   }
   return sql.trim();
 }

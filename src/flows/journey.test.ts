@@ -175,6 +175,24 @@ describe("journey wording", () => {
     ["a CTE", pg("WITH old AS (SELECT id FROM carts) INSERT INTO orders SELECT id FROM old"), "saved in postgres (INSERT orders)"],
     ["FROM inside a function", pg("SELECT EXTRACT(EPOCH FROM created_at) FROM orders"), "read from postgres (SELECT orders)"],
     [
+      "sqlalchemy counting a query's rows",
+      pg("SELECT count(*) AS count_1 \nFROM (SELECT users.id AS users_id, lower(users.name) AS name \nFROM users) AS anon_1"),
+      "read from postgres (SELECT users)",
+    ],
+    [
+      "sequelize with a limit and an include",
+      pg('SELECT "User".*, "posts"."id" FROM (SELECT "User"."id" FROM "Users" AS "User" LIMIT 10) AS "User" LEFT OUTER JOIN "Posts" AS "posts" ON true'),
+      "read from postgres (SELECT Users)",
+    ],
+    ["a query in a query in a query", pg("SELECT * FROM (SELECT * FROM (SELECT id FROM carts) a) b"), "read from postgres (SELECT carts)"],
+    ["a union in brackets", pg("(SELECT id FROM users) UNION (SELECT id FROM admins)"), "read from postgres (SELECT users)"],
+    ["a list of values instead of a table", pg("SELECT * FROM (VALUES ($1), ($2)) AS ids JOIN users ON true"), "read from postgres (SELECT)"],
+    ["a table created once", pg("CREATE TABLE IF NOT EXISTS users (id int)"), "used postgres (CREATE users)"],
+    ["a table dropped if it's there", pg('DROP TABLE IF EXISTS "users"'), "used postgres (DROP users)"],
+    ["a name with a space isn't half shown", pg('SELECT * FROM "Order Details" FOR UPDATE SKIP LOCKED'), "read from postgres (SELECT)"],
+    ["an apostrophe in a comment", pg("-- don't lock the table\nSELECT * FROM users"), "read from postgres (SELECT users)"],
+    ["comment marks in text", pg("SELECT '/*', '--' FROM users"), "read from postgres (SELECT users)"],
+    [
       "sqlalchemy",
       {
         name: "INSERT shop",
@@ -373,6 +391,16 @@ describe("journey wording", () => {
     expect(only(pg("SELECT 'copied from secret'")).text).toBe("read from postgres (SELECT)");
     expect(only(pg("SELECT 'from secret")).text).toBe("read from postgres (SELECT)");
     expect(only({ attributes: { "db.system": "mysql", "db.statement": 'SELECT "from secret"' } }).text).toBe("read from mysql (SELECT)");
+    const sql = (system: string, statement: string) => only({ attributes: { "db.system.name": system, "db.query.text": statement } }).text;
+    expect(sql("postgresql", "/* user's orders */ SELECT 1 WHERE note = 'from secret'")).toBe("read from postgres (SELECT)");
+    expect(sql("postgresql", "SELECT $$it's from secret$$, $x$from secret$x$ FROM notes")).toBe("read from postgres (SELECT notes)");
+    expect(sql("mysql", "# user's orders\nSELECT 'from secret' FROM notes")).toBe("read from mysql (SELECT notes)");
+    // Whether a backslash escapes a quote depends on the database and its settings.
+    expect(sql("mysql", "CALL log_note('it\\'s from secret')")).toBe("used mysql (CALL)");
+    expect(sql("mysql", "SELECT 'it\\'s from secret' AS x FROM notes")).toBe("read from mysql (SELECT)");
+    expect(sql("mysql", 'SELECT "it\\"s from secret"')).toBe("read from mysql (SELECT)");
+    expect(sql("postgresql", "SELECT 'C:\\', 'from secret'")).toBe("read from postgres (SELECT)");
+    expect(sql("postgresql", "SELECT 'C:\\temp' FROM notes")).toBe("read from postgres (SELECT notes)");
     expect(only(httpClient("https://hooks.example.com/services/secret?token=secret")).text).toBe("called hooks.example.com (POST)");
   });
 });
