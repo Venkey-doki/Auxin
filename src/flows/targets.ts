@@ -88,16 +88,18 @@ export function endpointOf({ key, label }: Pick<ObservedNode, "key" | "label">):
 /** Nodes that can be a server. One named after its queue is that queue, never the server of another one. */
 const serversIn = (nodes: MapNode[]) => nodes.filter((n) => !n.service && !n.key.endsWith(`@${n.label}`));
 
+function addressesOf(n: MapNode): Address[] {
+  const main = parseAddress(n.endpoint, n.tech);
+  return [...(main ? [main] : []), ...(n.ports ?? []).map((port) => ({ host: "localhost", port }))];
+}
+
 /** The node itself, or the one with its address. */
 function findKnown(node: ObservedNode, at: Address | undefined, nodes: MapNode[]): MapNode | undefined {
   const exact = nodes.find((n) => n.key === node.key);
   if (exact || !at) return exact;
   const servers = serversIn(nodes);
   return (
-    servers.find((n) => {
-      const its = parseAddress(n.endpoint, n.tech);
-      return at.host === its?.host && at.port === its.port;
-    }) ??
+    servers.find((n) => addressesOf(n).some((its) => its.host === at.host && its.port === at.port)) ??
     // Containers reach each other by their compose or Kubernetes name.
     servers.find((n) => isSameHost(n.key.toLowerCase(), at.host))
   );
@@ -109,9 +111,9 @@ export const isSeenOnly = ({ evidence }: MapNode) => evidence.length > 0 && evid
 function canBe(n: MapNode, at: Address): boolean {
   // Otherwise the order in which runs showed two servers would decide whether they are one.
   if (isSeenOnly(n)) return false;
-  const its = parseAddress(n.endpoint, n.tech);
+  const its = addressesOf(n);
   // One without an address is a container that publishes no port, unless you added it.
-  return its ? !isElsewhere(at, its) : n.manual || !isPublic(at.host);
+  return its.length ? its.some((x) => !isElsewhere(at, x)) : n.manual || !isPublic(at.host);
 }
 
 /** The only node with that technology that it can be. */

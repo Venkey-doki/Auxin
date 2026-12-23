@@ -32,7 +32,7 @@ When a service sends OpenTelemetry spans, the databases, caches and queues in th
 
 The same server goes by several names, so Auxin first looks for a node that is on the map already, in this order:
 
-1. the same address. All names of this machine count as one (`localhost`, `127.0.0.1`, `host.docker.internal`, a socket), and a missing port is the technology's usual one. A host name that is a compose or Kubernetes name is that node;
+1. the same address. All names of this machine count as one (`localhost`, `127.0.0.1`, `host.docker.internal`, a socket), and a missing port is the technology's usual one. A container is known by every port it publishes, and by its compose or Kubernetes name;
 2. the only node with that technology that it can be. Two different addresses are two servers, with these exceptions: a server on this machine can also be known by a container's name, or by an IP address with the same port; and a MongoDB Atlas cluster is known by the domain of its servers;
 3. otherwise a new node.
 

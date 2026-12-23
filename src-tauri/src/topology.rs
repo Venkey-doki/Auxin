@@ -39,6 +39,9 @@ pub struct Node {
     pub tech: Option<String>,
     /// "localhost:5432"
     pub endpoint: Option<String>,
+    /// Every port compose publishes on this machine. The endpoint has the first, which may be the admin page's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<u16>,
     pub evidence: Vec<Evidence>,
 }
 
@@ -158,6 +161,7 @@ impl Graph<'_> {
             label: label.into(),
             tech: None,
             endpoint: None,
+            ports: Vec::new(),
             evidence: Vec::new(),
         });
         if n.kind == "service" {
@@ -225,12 +229,15 @@ impl Graph<'_> {
                 let header = header_line(&text, name);
                 let image = def.get("image").and_then(Value::as_str);
                 let (kind, tech) = image.and_then(image_tech).map_or(("service", None), |(k, t)| (k, Some(t)));
-                let port = def.get("ports").and_then(Value::as_sequence).and_then(|p| p.iter().find_map(host_port));
-                if let Some(p) = port {
-                    self.ports.entry(p).or_insert_with(|| key.clone());
+                let ports: Vec<u16> = def.get("ports").and_then(Value::as_sequence).into_iter().flatten().filter_map(host_port).collect();
+                for p in &ports {
+                    self.ports.entry(*p).or_insert_with(|| key.clone());
                 }
                 let line = image.and_then(|i| line_of(&text, header, i)).unwrap_or(header);
-                self.node(&key, kind, name, tech, port.map(|p| format!("localhost:{p}")), ev("compose", true, &rel, &text, line));
+                self.node(&key, kind, name, tech, ports.first().map(|p| format!("localhost:{p}")), ev("compose", true, &rel, &text, line));
+                if let Some(n) = self.nodes.get_mut(&key) {
+                    n.ports.extend(ports);
+                }
             }
             parsed.push((rel, text, svcs, local));
         }
@@ -782,6 +789,23 @@ mod tests {
         assert_eq!(d.edges.len(), 1);
         assert_eq!((d.edges[0].from.as_str(), d.edges[0].to.as_str(), d.edges[0].kind.as_str()), ("apps/web", "db", "database"));
         assert_eq!(d.edges[0].evidence[0].detail, "compose.yaml:5  links: [\"db:database\"]");
+    }
+
+    #[test]
+    fn compose_ports_are_all_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let services = vec![svc(dir.path(), "api", None)];
+        write(
+            dir.path(),
+            "compose.yaml",
+            "services:\n  rabbitmq:\n    image: rabbitmq:3-management\n    ports: [\"15672:15672\", \"5672:5672\"]\n  db:\n    image: postgres:16\n",
+        );
+        write(dir.path(), "api/.env", "AMQP_URL=amqp://localhost:5672\n");
+        let d = discover(dir.path(), &services, false);
+        let nodes: Vec<_> = d.nodes.iter().map(|n| (n.key.as_str(), n.endpoint.as_deref(), n.ports.as_slice())).collect();
+        assert_eq!(nodes, [("db", None, &[][..]), ("rabbitmq", Some("localhost:15672"), &[15672, 5672][..])]);
+        assert_eq!((d.edges[0].from.as_str(), d.edges[0].to.as_str()), ("api", "rabbitmq"));
+        assert!(serde_json::to_string(&d).unwrap().contains("\"ports\":[15672,5672]"));
     }
 
     #[test]

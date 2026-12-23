@@ -212,6 +212,14 @@ describe("what runs showed", () => {
     });
   });
 
+  it("is the broker that discovery found, whichever of its ports compose lists first", () => {
+    const rabbit = { key: "rabbitmq", kind: "queue" as const, label: "rabbitmq", tech: "rabbitmq", endpoint: "localhost:15672", ports: [15672, 5672] };
+    const seen = { key: "rabbitmq@localhost:5672", kind: "queue" as const, label: "rabbitmq", tech: "rabbitmq" };
+    const r = withDiscovery({ nodes: [{ ...rabbit, evidence: ev("compose", "declared") }], edges: [] }, [used("api", seen)]);
+    expect(infra(r)).toEqual(["rabbitmq"]);
+    expect(conf(r)).toEqual({ "api→rabbitmq": "observed" });
+  });
+
   it("fades after a week, and with the service that used it", () => {
     expect(infra(merge(emptyTopology(), [used("api", redis, { lastSeen: "2026-10-01T12:00:00Z" })]))).toEqual(["postgres"]);
     expect(infra(merge(emptyTopology(), [used("left-the-project", redis)]))).toEqual(["postgres"]);

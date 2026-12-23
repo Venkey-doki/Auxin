@@ -101,6 +101,13 @@ describe("resolveTarget", () => {
     expect(resolveTarget(postgres("db.example.com"), [added("Postgres", "database")])).toBe("postgres");
   });
 
+  it("knows a server by every port its container publishes", () => {
+    const broker = { ...found("rabbitmq", "queue", "rabbitmq", "localhost:15672"), ports: [15672, 5672] };
+    expect(resolveTarget(queue("rabbitmq", "emails", "localhost", 5672), [broker])).toBe("rabbitmq");
+    expect(resolveTarget(queue("rabbitmq", "emails", "10.0.0.5", 5672), [broker])).toBe("rabbitmq");
+    expect(resolveTarget(queue("rabbitmq", "emails", "localhost", 5673), [broker])).toBe("rabbitmq@localhost:5673");
+  });
+
   it("knows a Kubernetes service by its short and its full name", () => {
     const full = "cache.default.svc.cluster.local";
     expect(resolveTarget(redis(full), [found("cache", "cache", "redis"), found("sessions", "cache", "redis")])).toBe("cache");
