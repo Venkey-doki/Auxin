@@ -158,11 +158,14 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
         {followed && <Announcer text={spoken(steps, state, note)} />}
       </header>
       {!steps.length && <p className="px-4 py-2 text-sm text-fg-3">{noSteps(state)}</p>}
-      {/* In normal flow between two paddings, so an opened row moves the ones below it at once. */}
+      {/*
+        In normal flow between two paddings, so an opened row moves the ones below it at once. What only a screen
+        reader sees is placed by the nearest `relative`: without one here, outside of what scrolls, below the page.
+      */}
       <div
         ref={list}
         role="list"
-        className="**:scroll-mt-(--header)"
+        className="relative **:scroll-mt-(--header)"
         style={{ paddingTop: drawn[0]?.start ?? 0, paddingBottom: virt.getTotalSize() - (drawn[drawn.length - 1]?.end ?? 0) }}
       >
         {drawn.map(({ key, index, start }, i) => (
