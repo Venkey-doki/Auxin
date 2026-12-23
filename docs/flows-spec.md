@@ -247,7 +247,7 @@ Matching runs in TypeScript in the webview over the buffers it already holds. Co
 - **Hop order:** by the first tier-1 or tier-2 line from each service. The entry service (the URL's target) is always first.
 - **Hop time:** the span from that service's first to last matched line. The entry service uses the HTTP response time instead. Spans are labelled "≈" in the tooltip, because log timestamps show when a line was printed, not when work started or ended.
 - **Hop failed** when a matched line is error-level (`error|exception|traceback|fatal|panic`, or stderr containing one of those) or the service crashed during the window.
-- The canvas shows the hops for the open request (others dimmed). During a run it plays them in order: amber, then green or red.
+- The canvas shows the hops for the open request (others dimmed). It plays them in order, once per send: amber, then green or red. Spans that come later update a service in place, or play the one they add.
 
 ## 6. HTTP client
 

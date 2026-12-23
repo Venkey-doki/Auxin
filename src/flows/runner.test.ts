@@ -688,7 +688,7 @@ describe("following a request's trace", () => {
     expect(out("a")).toBe(before);
     expect(renders).toBe(0);
 
-    // A span that changes no hop leaves the trace as it is, so the map doesn't replay its path.
+    // A span that changes no hop leaves the trace as it is.
     add(span(out("a").traceId!, "db", { parentSpanId: "server", kind: "client", durationMs: 3 }));
     await pass(300);
     expect(spanIds("a")).toEqual(["server", "db"]);

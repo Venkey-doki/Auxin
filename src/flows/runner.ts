@@ -295,7 +295,7 @@ function addSpans(f: Follow, root: string, doc: FlowDoc, key: string, o: StepOut
   observeSpans(root, spans, o.requestId);
 }
 
-/** Spans, when the services send them, replace the log hops with measured ones. The same hops keep the same trace: the map replays a new one. */
+/** Spans, when the services send them, replace the log hops with measured ones. The same hops keep the same trace, so nothing drawn from it is redrawn. */
 function withSpanHops(trace: TraceResult, doc: FlowDoc, spans: Span[]): TraceResult {
   const hops = spanHops(spans, (name) => flowServiceNamed(doc, name));
   return !hops.length || (trace.source === "otel" && sameHops(hops, trace.hops)) ? trace : { ...trace, hops, source: "otel" };
