@@ -17,8 +17,8 @@
     "format:check": "prettier --check . && cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo fmt --manifest-path cli/Cargo.toml --check",
     "prepare": "lefthook install",
     "test:coverage": "vitest run --coverage",
-    "coverage:rust": "node -e \"require('fs').mkdirSync('coverage/rust',{recursive:true})\" && cargo llvm-cov --manifest-path src-tauri/Cargo.toml --lcov --output-path coverage/rust/lcov.info --fail-under-lines 79",
-    "coverage:cli": "node -e \"require('fs').mkdirSync('coverage/rust',{recursive:true})\" && cargo llvm-cov --manifest-path cli/Cargo.toml --lcov --output-path coverage/rust/cli.info --fail-under-lines 90",
+    "coverage:rust": "node -e \"require('fs').mkdirSync('coverage/rust',{recursive:true})\" && cargo llvm-cov --manifest-path src-tauri/Cargo.toml --lcov --output-path coverage/rust/lcov.info --fail-under-lines 89",
+    "coverage:cli": "node -e \"require('fs').mkdirSync('coverage/rust',{recursive:true})\" && cargo llvm-cov --manifest-path cli/Cargo.toml --lcov --output-path coverage/rust/cli.info --fail-under-lines 96",
     "build:demo": "vite build --mode demo --base /demo/ --outDir website/public/demo --emptyOutDir"
   },
   "dependencies": {
