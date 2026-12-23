@@ -746,6 +746,11 @@ mod with_the_app {
         }
     }
 
+    /// Has a command end a second after the last of these signals, with 40 and how many there were.
+    fn counts(signal: &str) -> String {
+        format!("my $n = 40; $SIG{{ALRM}} = sub {{ exit $n }}; $SIG{{{signal}}} = sub {{ $n++; alarm 1 }}")
+    }
+
     fn send(signal: &str, to: u32) {
         assert!(Command::new("sh").args(["-c", &format!("kill -s {signal} {to}")]).status().unwrap().success());
     }
@@ -916,17 +921,24 @@ mod with_the_app {
 
     #[test]
     fn ctrl_c_is_not_sent_to_the_command_a_second_time() {
-        // This one leaves the terminal's foreground, so the terminal doesn't send it anything: what comes is from auxin.
-        const HANDLERS: &str = "setpgrp(0, 0); $SIG{INT} = sub { exit 1 }; $SIG{TERM} = sub { exit 5 }";
         let app = watching(json!([]));
-        let (mut child, mut screen) = start_in_its_own_terminal(app.perl(HANDLERS));
+        let (child, mut screen) = start_in_its_own_terminal(app.perl(&counts("INT")));
         read_to(&mut BufReader::new(screen.try_clone().unwrap()), "ready");
         screen.write_all(b"\x03").unwrap();
-        thread::sleep(std::time::Duration::from_millis(300));
-        assert!(child.try_wait().unwrap().is_none(), "the command got a Ctrl-C from auxin");
-        // This is no key, so it's passed on.
-        send("TERM", child.id());
-        assert_eq!(ended(child, screen).0, Some(5));
+        assert_eq!(ended(child, screen).0, Some(41));
+        assert_eq!(app.asked("run.exit"), exits(41));
+    }
+
+    #[test]
+    fn ctrl_c_reaches_a_command_that_leaves_the_terminals_foreground() {
+        // As GNU timeout does. The terminal only sends Ctrl-C to what's there. Started by a shell instead of auxin, the
+        // command would lead the foreground's group itself, and so stay in it.
+        let app = watching(json!([]));
+        let (child, mut screen) = start_in_its_own_terminal(app.perl(&format!("setpgrp(0, 0); {}", counts("INT"))));
+        read_to(&mut BufReader::new(screen.try_clone().unwrap()), "ready");
+        screen.write_all(b"\x03").unwrap();
+        assert_eq!(ended(child, screen).0, Some(41));
+        assert_eq!(app.asked("run.exit"), exits(41));
     }
 
     #[test]
@@ -966,8 +978,7 @@ mod with_the_app {
             $SIG{$signal} = 'IGNORE'; kill $signal, 0; waitpid $run, 0; exit $? >> 8";
         for signal in ["INT", "QUIT", "TERM", "HUP"] {
             let app = watching(json!([]));
-            // Leaves a second after the last one, and says how many there were.
-            let run = app.perl(&format!("my $n = 40; $SIG{{ALRM}} = sub {{ exit $n }}; $SIG{{{signal}}} = sub {{ $n++; alarm 1 }}"));
+            let run = app.perl(&counts(signal));
             let mut script = Command::new("perl");
             script.args(["-e", SCRIPT, signal]).arg(run.get_program()).args(run.get_args()).env("AUXIN_SOCKET", app.socket());
             hears_signals(&mut script);

@@ -220,6 +220,7 @@ mod signals {
     unsafe extern "C" {
         fn sigaction(number: i32, new: *const Action, old: *mut Action) -> i32;
         fn kill(pid: i32, number: i32) -> i32;
+        fn getpgid(pid: i32) -> i32;
         fn write(file: i32, bytes: *const c_void, count: usize) -> isize;
     }
 
@@ -282,6 +283,7 @@ mod signals {
         /// Ctrl-C and `kill 0` go to everything in the terminal, so the command has them already, and many tools take
         /// a second one as an order to quit without cleaning up. The system doesn't say whether a signal was for this
         /// process alone. So there is one more next to the command, of no other use: a signal for everything ends it.
+        /// A command that has moved to a group of its own, as GNU `timeout` does, isn't part of everything.
         fn pass_on(mut self) {
             let mut note = [0];
             while self.notes.read_exact(&mut note).is_ok() {
@@ -291,7 +293,9 @@ mod signals {
                     self.witness = witness();
                 }
                 let command = COMMAND.load(SeqCst);
-                if command != 0 && (ended_by != Some(number) || note[0] & EARLY != 0) {
+                // SAFETY: system calls without pointers.
+                let next_to_us = unsafe { getpgid(command) == getpgid(0) };
+                if command != 0 && (ended_by != Some(number) || note[0] & EARLY != 0 || !next_to_us) {
                     // SAFETY: a system call without pointers.
                     unsafe { kill(command, number) };
                 }
