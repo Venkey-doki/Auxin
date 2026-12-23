@@ -152,7 +152,7 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
   function unseen(step: JourneyStep): Found | undefined {
     // Without a status it may never have reached the service.
     const isAnswered = step.spans.some((s) => reader(s)("http.response.status_code", "http.status_code"));
-    if (step.kind !== "called" || !step.target || !isAnswered) return;
+    if (step.kind !== "called" || step.target?.kind !== "external" || !isAnswered) return;
     const name = servicesAt(step.target)[0];
     const why = WHY[health[name]]?.(name);
     if (!why) return;

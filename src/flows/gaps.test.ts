@@ -471,6 +471,14 @@ describe("a call to a service without OpenTelemetry", () => {
     });
   const known: Known = { kinds: { billing: "node" }, servicesAt: (t) => (t.port === 4003 ? ["billing"] : []) };
 
+  it("isn't a question to a queue, whoever else uses that", () => {
+    const sqs = { "messaging.system": "aws_sqs", "messaging.destination.name": "emails", "rpc.system": "aws-api", "rpc.service": "SQS" };
+    for (const method of ["ReceiveMessage", "DeleteMessage"]) {
+      const ask = span({ attributes: { ...sqs, "rpc.method": method, "http.response.status_code": "200" } });
+      expect(gapsOf([ask], { mailer: "none" }, { servicesAt: () => ["mailer"] })).toEqual([]);
+    }
+  });
+
   it("says what is known about that service", () => {
     const text = (health: string) => gapsOf([call()], { billing: health }, known).map((g) => [g.reason, g.text]);
     expect(text("none")).toEqual([["no-otel", "Auxin found no OpenTelemetry in billing, so what it did here isn't shown."]]);

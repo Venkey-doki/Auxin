@@ -92,7 +92,8 @@ const CACHE_WORDING: [RegExp, string, string][] = [
   [/^(S(MEMBERS|M?ISMEMBER|CARD|RANDMEMBER)|Z(REV)?RANGE\w*|Z(M?SCORE|CARD|COUNT|(REV)?RANK)|X(REV)?RANGE|XLEN)$/i, "read", "from"],
   [/^(M?SET(NX|EX)?|PSETEX|GETSET|SETRANGE|APPEND|ADD|REPLACE|(INCR|DECR)(BY|BYFLOAT)?|HM?SET|HSETNX|HINCRBY(FLOAT)?|LSET)$/i, "stored", "in"],
   [/^([LR]PUSHX?|LINSERT|[SZX]ADD|ZINCRBY|PFADD|GEOADD)$/i, "added an item to", "in"],
-  [/^(B?[LR]POP|SPOP|B?ZPOP(MIN|MAX)|B?LMOVE|B?RPOPLPUSH)$/i, "took an item from", "in"],
+  // Whether there was one, no library says.
+  [/^(B?[LR]POP|SPOP|B?ZPOP(MIN|MAX)|B?LMOVE|B?RPOPLPUSH)$/i, "asked for an item from", "in"],
   [/^([SZL]REM|ZREMRANGE\w+|HDEL|XDEL)$/i, "removed an item from", "in"],
   [/^(DEL|UNLINK|DELETE|GETDEL)$/i, "deleted", "from"],
   [/^S?PUBLISH$/i, "published to", "in"],
@@ -179,10 +180,18 @@ function queueName(address: string | undefined): string | undefined {
   return address && /^(arn:|https?:)/.test(address) ? address.split(/[:/]/).pop() : address;
 }
 
+/** Its system stands for a queue whose own name isn't known. */
+const systemOf = (t: JourneyTarget) => (t.tech === "queue" ? "" : (QUEUES[t.tech] ?? t.tech));
+
+/** `"emails" (SQS)` */
+function nameOf(t: JourneyTarget): string {
+  const system = systemOf(t);
+  return t.label === system ? system : `"${t.label}"${system && ` (${system})`}`;
+}
+
 function messageText(kind: "sent" | "picked-up", t: JourneyTarget): string {
-  const system = t.tech === "queue" ? "" : (QUEUES[t.tech] ?? t.tech);
   const [verb, preposition] = kind === "sent" ? ["sent", "to"] : ["picked up", "from"];
-  return `${verb} a message${t.label === system ? "" : ` ${preposition} "${t.label}"`}${system && ` (${system})`}`;
+  return `${verb} a message${t.label === systemOf(t) ? ` (${t.label})` : ` ${preposition} ${nameOf(t)}`}`;
 }
 
 function describeData(s: Span, read: Read): About | null {
@@ -551,13 +560,14 @@ function toStep(n: Node, parent: JourneyStep | null, spans: Span[]): JourneyStep
   // A worker polls long before there's a message; that time isn't this request's.
   const polls = /^(receive|poll)/i.test(n.read("messaging.operation.type", "messaging.operation", "rpc.method") ?? "");
   if (polls && parent?.kind === "sent" && parent.endMs !== null) startMs = Math.max(startMs, Math.min(parent.endMs, endMs));
+  const { kind, text } = polls && n.kind === "picked-up" && parent?.kind !== "sent" ? asked(n, spans) : n;
   return {
     id: keyOf(n.span.traceId, n.span.spanId),
     parentId: parent?.id ?? null,
     depth: parent ? parent.depth + 1 : 0,
-    kind: n.kind,
+    kind,
     service: n.span.service,
-    text: n.text,
+    text,
     target: n.target,
     ai: n.ai,
     startMs,
@@ -567,6 +577,16 @@ function toStep(n: Node, parent: JourneyStep | null, spans: Span[]): JourneyStep
     count: 1,
     spans,
   };
+}
+
+/**
+ * What asking a queue for messages came to. A worker asks all day, so only a span that knows of a message proves one:
+ * by its id, how many there were, or a link to whoever sent it.
+ */
+function asked(n: Node, spans: Span[]): Pick<About, "kind" | "text"> {
+  const counts = spans.map((s) => reader(s)("messaging.batch.message_count"));
+  if (spans.some((s) => s.links.length || reader(s)("messaging.message.id")) || counts.some((c) => Number(c) > 0)) return n;
+  return { kind: "called", text: `asked ${n.target ? nameOf(n.target) : "a queue"} for messages${counts.includes("0") ? ", got none" : ""}` };
 }
 
 /** The time a message spent in its queue, if any. */

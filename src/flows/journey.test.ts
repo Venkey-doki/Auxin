@@ -136,6 +136,44 @@ const httpClient = (url: string, status = "200"): Part => ({
   },
 });
 
+describe("asking a queue", () => {
+  const count = (n: string): Part => ({ ...sqsReceive, traceId: T1, attributes: { ...sqsReceive.attributes, "messaging.batch.message_count": n } });
+
+  it("that had nothing isn't told as a message", () => {
+    expect(only(count("0"))).toMatchObject({ kind: "called", text: 'asked "emails" (SQS) for messages, got none' });
+    expect(only(count("2"))).toMatchObject({ kind: "picked-up", text: 'picked up a message from "emails" (SQS)' });
+  });
+
+  // Python's boto3 has a span for each poll, with the request inside. Only the request knows of a message, by its id.
+  it.each([
+    [{}, 'asked "emails" (SQS) for messages'],
+    [{ "messaging.message.id": "m-1" }, 'picked up a message from "emails" (SQS)'],
+  ])("whose answer is known only by a message's id: %o", (id, text) => {
+    const sqs = { "messaging.system": "aws.sqs", "messaging.destination": "emails" };
+    const steps = buildJourney(
+      [
+        span({ name: "emails receive", kind: "consumer", spanId: "receive", durationMs: 1000, attributes: { ...sqs, "messaging.operation": "receive" } }),
+        span({
+          name: "SQS.ReceiveMessage",
+          parentSpanId: "receive",
+          durationMs: 1000,
+          attributes: { ...sqs, "rpc.system": "aws-api", "rpc.service": "SQS", "rpc.method": "ReceiveMessage", ...id },
+        }),
+      ],
+      [T1],
+    );
+    expect(texts(steps)).toEqual([`api: ${text}`]);
+  });
+
+  it("that led to a message, by whoever sent it", () => {
+    const asked = { ...count(""), startMs: 10 };
+    expect(texts(buildJourney([span({ ...sqsSend, spanId: "send" }), span({ ...asked, parentSpanId: "send" })], [T1]))[2]).toBe(
+      'email-worker: picked up a message from "emails" (SQS)',
+    );
+    expect(only({ ...asked, links: [{ traceId: T2, spanId: "send" }] }).kind).toBe("picked-up");
+  });
+});
+
 describe("journey wording", () => {
   it.each<[string, Part, string]>([
     ["ioredis", ioredis("set user:42 [1 other arguments]"), "stored user:42 in redis"],
@@ -160,7 +198,7 @@ describe("journey wording", () => {
     ],
     ["a hash", ioredis("hset user:42 name [1 other arguments]"), "stored user:42 in redis"],
     ["a list used as a queue", ioredis("lpush jobs [1 other arguments]"), "added an item to jobs in redis"],
-    ["taking from that list", ioredis("brpop jobs 0"), "took an item from jobs in redis"],
+    ["taking from that list", ioredis("brpop jobs 0"), "asked for an item from jobs in redis"],
     ["removing a key", ioredis("del user:42"), "deleted user:42 from redis"],
     ["removing part of a key", ioredis("srem online 42"), "removed an item from online in redis"],
     ["pub/sub", ioredis("publish news [1 other arguments]"), "published to news in redis"],
@@ -288,6 +326,7 @@ describe("journey wording", () => {
           "rpc.method": "ReceiveMessage",
           "messaging.system": "aws.sqs",
           "messaging.destination": "emails",
+          "messaging.message.id": "m-1",
         },
       },
       'picked up a message from "emails" (SQS)',
