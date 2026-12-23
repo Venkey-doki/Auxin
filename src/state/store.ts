@@ -100,7 +100,7 @@ export function selectServices(s: State): Service[] {
         spanName: d.otelServiceName || o.name?.trim() || d.name,
         // A service that exports somewhere of its own keeps doing so unless you switch this on.
         sendTraces: o.otel ?? (d.otel === true && d.otelEndpoint !== true),
-        langfuse: langfuseState(d, o),
+        ...langfuseState(d, o),
       };
     });
   return cacheVal;
@@ -369,6 +369,7 @@ export async function startService(id: string): Promise<boolean> {
     const port = get().otel?.port ?? null;
     let env = withOtelEnv(svc.env, svc.spanName, svc.sendTraces ? port : null);
     if (svc.langfuse === "receive") env = withLangfuseEnv(env, svc.spanName, port);
+    if (svc.langfuse === "proxy") env = await withLangfuseProxy(env, svc);
     await api.start({ id, command: svc.command, cwd: svc.cwd, env, venv: svc.useVenv ? svc.venv : null });
     return true;
   } catch (e) {
@@ -399,12 +400,25 @@ export function withOtelEnv(env: [string, string][], name: string, port: number 
 const LANGFUSE_URLS = ["LANGFUSE_BASE_URL", "LANGFUSE_HOST", "LANGFUSE_BASEURL"];
 const LANGFUSE_KEYS = ["LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"];
 
-function langfuseState(d: DetectedService, o: ServiceOverride): Service["langfuse"] {
-  if (!d.langfuse) return undefined;
+function langfuseState(d: DetectedService, o: ServiceOverride): Pick<Service, "langfuse" | "langfuseUrl"> {
+  if (!d.langfuse) return {};
   // An address set here counts as its own too: placeholder keys must not be sent there.
   const own = d.langfuseKeys || (o.env ?? []).some(([k]) => [...LANGFUSE_URLS, ...LANGFUSE_KEYS].includes(k.trim()));
-  if (own) return "own";
-  return o.langfuse === "receive" ? "receive" : "off";
+  if (!own) return { langfuse: o.langfuse === "receive" ? "receive" : "off" };
+  const langfuseUrl = ownLangfuseUrl(d, o);
+  return { langfuse: o.langfuse === "proxy" && langfuseUrl ? "proxy" : "own", langfuseUrl };
+}
+
+/** Where a service's own settings send its traces, without any login. Undefined if that isn't a web address. */
+function ownLangfuseUrl(d: DetectedService, o: ServiceOverride): string | undefined {
+  const set = LANGFUSE_URLS.map((k) => o.env?.find(([x]) => x.trim() === k)?.[1].trim()).find(Boolean);
+  try {
+    // Without an address, every SDK version uses Langfuse's cloud.
+    const url = new URL(set ?? (d.langfuseUrl || "https://cloud.langfuse.com"));
+    return /^https?:$/.test(url.protocol) ? url.origin + url.pathname.replace(/\/+$/, "") : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -421,9 +435,31 @@ function langfuseState(d: DetectedService, o: ServiceOverride): Service["langfus
  */
 export function withLangfuseEnv(env: [string, string][], name: string, port: number | null): [string, string][] {
   if (!port) return env;
+  return pointLangfuse(env, name, `http://127.0.0.1:${port}`, LANGFUSE_KEYS);
+}
+
+/**
+ * Has a service's Langfuse SDK go through Auxin to its own Langfuse, with its own keys. Everything is
+ * passed on, because prompts, scores and datasets use the same address as traces.
+ */
+export async function withLangfuseProxy(env: [string, string][], svc: Service): Promise<[string, string][]> {
+  const upstream = svc.langfuseUrl!;
+  try {
+    const port = await api.langfuseProxy(upstream);
+    // The path stays in the address the SDK is given, so it asks for exactly what it would without Auxin.
+    const url = `http://127.0.0.1:${port}${new URL(upstream).pathname.replace(/\/$/, "")}`;
+    const others = env.filter(([k]) => !LANGFUSE_URLS.includes(k.trim()));
+    return pointLangfuse(others, svc.spanName, url);
+  } catch (e) {
+    systemLog(svc.id, `Its Langfuse traces won't show in Auxin this time: ${e}`);
+    return env;
+  }
+}
+
+function pointLangfuse(env: [string, string][], name: string, url: string, placeholders: string[] = []): [string, string][] {
   const add: [string, string][] = [
-    ...LANGFUSE_URLS.map((k): [string, string] => [k, `http://127.0.0.1:${port}`]),
-    ...LANGFUSE_KEYS.map((k): [string, string] => [k, "auxin-placeholder"]),
+    ...LANGFUSE_URLS.map((k): [string, string] => [k, url]),
+    ...placeholders.map((k): [string, string] => [k, "auxin-placeholder"]),
     // The SDK exports through OpenTelemetry, so these name its spans and send them soon rather than after 5 s.
     ["OTEL_SERVICE_NAME", name],
     ["OTEL_BSP_SCHEDULE_DELAY", "200"],

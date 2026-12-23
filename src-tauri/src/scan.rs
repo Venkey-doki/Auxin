@@ -175,7 +175,9 @@ pub fn add_shell_langfuse<'a>(found: &mut [DetectedService], shell: impl Fn() ->
     for s in found.iter_mut().filter(|s| s.langfuse) {
         let var = |key: &str| shell().iter().find(|(k, v)| k == key && !v.is_empty()).map(|(_, v)| v);
         s.langfuse_keys |= LANGFUSE_KEYS.iter().any(|k| var(k).is_some());
-        s.langfuse_url = s.langfuse_url.take().or_else(|| LANGFUSE_URLS.iter().find_map(|k| var(k)).cloned());
+        // Traces are passed on to this address, so it has to be the one the SDK would use itself:
+        // .env loaders leave a variable that the shell has already set alone.
+        s.langfuse_url = LANGFUSE_URLS.iter().find_map(|k| var(k).cloned().or_else(|| env_var(Path::new(&s.path), k)));
     }
 }
 
@@ -503,15 +505,19 @@ mod tests {
         assert_eq!(otel, expect.map(|(n, o)| (n.to_string(), o)));
     }
 
-    /// Writes `files` into a temporary workspace and scans it.
     fn scan_files(files: &[(&str, &str)]) -> Vec<DetectedService> {
+        scan(workspace(files).path())
+    }
+
+    /// A temporary folder with these files in it.
+    fn workspace(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for (path, text) in files {
             let p = dir.path().join(path);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, text).unwrap();
         }
-        scan(dir.path())
+        dir
     }
 
     #[test]
@@ -552,15 +558,17 @@ mod tests {
 
     #[test]
     fn langfuse_settings_in_the_shell_count_as_the_services_own() {
-        let files = [
+        let dir = workspace(&[
             ("agent/requirements.txt", "langfuse>=3\n"),
             ("own/requirements.txt", "langfuse>=3\n"),
             ("own/.env", "LANGFUSE_HOST=http://own.example\n"),
             ("plain/requirements.txt", "fastapi\n"),
-        ];
+            ("preferred/requirements.txt", "langfuse>=3\n"),
+            ("preferred/.env", "LANGFUSE_BASE_URL=http://preferred.example\n"),
+        ]);
         let var = |k: &str, v: &str| (k.to_string(), v.to_string());
         let with = |shell: &[(String, String)]| {
-            let mut found = scan_files(&files);
+            let mut found = scan(dir.path());
             add_shell_langfuse(&mut found, || shell);
             found.into_iter().map(|s| (s.name, s.langfuse_keys, s.langfuse_url)).collect::<Vec<_>>()
         };
@@ -568,7 +576,14 @@ mod tests {
 
         assert_eq!(
             with(&[var("LANGFUSE_PUBLIC_KEY", "pk-1"), var("LANGFUSE_HOST", "http://shell.example")]),
-            [row("agent", true, Some("http://shell.example")), row("own", true, Some("http://own.example")), row("plain", false, None)]
+            [
+                row("agent", true, Some("http://shell.example")),
+                // Both set LANGFUSE_HOST: .env loaders keep the shell's.
+                row("own", true, Some("http://shell.example")),
+                row("plain", false, None),
+                // Different variables: the SDK looks for LANGFUSE_BASE_URL first.
+                row("preferred", true, Some("http://preferred.example")),
+            ]
         );
         assert_eq!(with(&[var("LANGFUSE_PUBLIC_KEY", ""), var("PATH", "/bin")])[0], row("agent", false, None));
     }

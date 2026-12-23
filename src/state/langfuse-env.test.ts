@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../lib/api", () => ({ api: { start: vi.fn(async () => 1) } }));
+vi.mock("../lib/api", () => ({ api: { start: vi.fn(async () => 1), langfuseProxy: vi.fn(async () => 50123) } }));
 
 import { api } from "../lib/api";
 import type { DetectedService, ServiceOverride } from "../lib/types";
+import { getLogs } from "./logs";
 import { selectServices, startService, useStore } from "./store";
 
 const start = vi.mocked(api.start);
+const proxy = vi.mocked(api.langfuseProxy);
 
 /** Puts one detected service in the workspace, with these detection results and overrides. */
 function setup(detected: Partial<DetectedService>, override: ServiceOverride, port: number | null = 4318) {
@@ -43,7 +45,15 @@ async function startedWith(...args: Parameters<typeof setup>) {
 }
 const langfuseVars = (env: [string, string][]) => env.filter(([k]) => k.startsWith("LANGFUSE_"));
 
-beforeEach(() => start.mockClear());
+const service = (...args: Parameters<typeof setup>) => {
+  setup(...args);
+  return selectServices(useStore.getState())[0];
+};
+
+beforeEach(() => {
+  start.mockClear();
+  proxy.mockClear();
+});
 
 describe("receiving a Langfuse SDK's traces", () => {
   it("starts the service with Auxin's address, placeholder keys and its name", async () => {
@@ -108,14 +118,92 @@ describe("receiving a Langfuse SDK's traces", () => {
   });
 
   it("tells the interface what applies", () => {
-    const state = (...args: Parameters<typeof setup>) => {
-      setup(...args);
-      return selectServices(useStore.getState())[0].langfuse;
-    };
+    const state = (...args: Parameters<typeof setup>) => service(...args).langfuse;
     expect(state({}, {})).toBe("off");
     expect(state({}, { langfuse: "receive" })).toBe("receive");
     expect(state({ langfuseKeys: true }, { langfuse: "receive" })).toBe("own");
     expect(state({}, { env: [[" LANGFUSE_HOST ", "x"]] })).toBe("own");
     expect(state({ langfuse: false }, {})).toBeUndefined();
+  });
+});
+
+describe("passing traces on to a service's own Langfuse", () => {
+  const own: Partial<DetectedService> = { langfuseKeys: true, langfuseUrl: "https://langfuse.example" };
+
+  it("starts the service with Auxin's local address, and its own keys", async () => {
+    const keys: [string, string][] = [
+      ["LANGFUSE_PUBLIC_KEY", "pk-test"],
+      ["LANGFUSE_SECRET_KEY", "sk-test"],
+    ];
+    const env = await startedWith(own, { langfuse: "proxy", env: keys });
+    expect(proxy.mock.calls).toEqual([["https://langfuse.example"]]);
+    expect(env).toEqual([
+      ...keys,
+      ["LANGFUSE_BASE_URL", "http://127.0.0.1:50123"],
+      ["LANGFUSE_HOST", "http://127.0.0.1:50123"],
+      ["LANGFUSE_BASEURL", "http://127.0.0.1:50123"],
+      ["OTEL_SERVICE_NAME", "planner"],
+      ["OTEL_BSP_SCHEDULE_DELAY", "200"],
+    ]);
+  });
+
+  it("is off until switched on", async () => {
+    expect(await startedWith(own, {})).toEqual([]);
+    expect(await startedWith(own, { langfuse: "receive" })).toEqual([]);
+    expect(proxy).not.toHaveBeenCalled();
+  });
+
+  it("works without Auxin's own receiver, and next to OpenTelemetry traces", async () => {
+    expect(langfuseVars(await startedWith(own, { langfuse: "proxy" }, null))).toHaveLength(3);
+    const names = (await startedWith({ ...own, otel: true }, { langfuse: "proxy" })).map(([k]) => k);
+    expect(names).toContain("OTEL_EXPORTER_OTLP_ENDPOINT");
+    expect(new Set(names).size).toBe(names.length);
+  });
+
+  it("replaces an address set on the service, and passes traces on to it", async () => {
+    // LANGFUSE_BASE_URL comes first, as in the SDKs, unless it's empty.
+    const env = await startedWith(own, {
+      langfuse: "proxy",
+      env: [
+        ["LANGFUSE_HOST", "http://localhost:3000"],
+        ["LANGFUSE_BASE_URL", " "],
+      ],
+    });
+    expect(proxy).toHaveBeenCalledWith("http://localhost:3000");
+    expect(langfuseVars(env).map(([, v]) => v)).toEqual(Array(3).fill("http://127.0.0.1:50123"));
+  });
+
+  it("knows where a service's traces go", () => {
+    const url = (langfuseUrl: string | undefined, env: [string, string][] = []) => service({ langfuseKeys: true, langfuseUrl }, { env }).langfuseUrl;
+    // The SDKs' own default.
+    expect(url(undefined)).toBe("https://cloud.langfuse.com");
+    expect(url("https://us.cloud.langfuse.com/")).toBe("https://us.cloud.langfuse.com");
+    expect(url("https://langfuse.example", [["LANGFUSE_BASE_URL", "http://mine.example"]])).toBe("http://mine.example");
+    // It's shown on screen, so it never has a login in it.
+    expect(url("https://user:hunter2@tools.example/langfuse/?token=abc")).toBe("https://tools.example/langfuse");
+    for (const bad of ["langfuse.example", "localhost:3000", "${LANGFUSE}", "ftp://langfuse.example"]) expect(url(bad)).toBeUndefined();
+  });
+
+  it("keeps the path of the address, which the SDK puts before its own", async () => {
+    const env = await startedWith({ langfuseKeys: true, langfuseUrl: "https://tools.example/langfuse/" }, { langfuse: "proxy" });
+    expect(env).toContainEqual(["LANGFUSE_BASE_URL", "http://127.0.0.1:50123/langfuse"]);
+  });
+
+  it("leaves the service's settings alone when the pass-through can't start, and says so", async () => {
+    proxy.mockRejectedValueOnce("Couldn't open a local port");
+    const env: [string, string][] = [["LANGFUSE_HOST", "http://user:hunter2@localhost:3000"]];
+    expect(await startedWith(own, { langfuse: "proxy", env })).toEqual(env);
+    const log = getLogs("planner").map((l) => l.text);
+    expect(log[log.length - 1]).toContain("Couldn't open a local port");
+    expect(log.join()).not.toContain("hunter2");
+  });
+
+  it("tells the interface what applies", () => {
+    expect(service(own, {}).langfuse).toBe("own");
+    expect(service(own, { langfuse: "proxy" }).langfuse).toBe("proxy");
+    // Nowhere to pass traces on to.
+    expect(service({ ...own, langfuseUrl: "nonsense" }, { langfuse: "proxy" }).langfuse).toBe("own");
+    // Its keys are gone: it never starts sending placeholders or prompts to Langfuse's cloud by itself.
+    expect(service({}, { langfuse: "proxy" }).langfuse).toBe("off");
   });
 });

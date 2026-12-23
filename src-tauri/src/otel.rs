@@ -81,6 +81,21 @@ impl OtelState {
         self.0.lock().unwrap().status.clone()
     }
 
+    /// Adds only the spans that aren't stored yet, for a sender that repeats itself.
+    pub(crate) fn insert_new(&self, mut spans: Vec<Span>) {
+        {
+            let g = self.0.lock().unwrap();
+            spans.retain(|s| !g.traces.get(&s.trace_id).is_some_and(|t| t.iter().any(|known| known.span_id == s.span_id)));
+        }
+        self.insert(spans);
+    }
+
+    /// Keeps anyone from reading or adding spans until the result is dropped.
+    #[cfg(test)]
+    pub(crate) fn hold(&self) -> impl Drop + '_ {
+        self.0.lock().unwrap()
+    }
+
     fn insert(&self, spans: Vec<Span>) {
         let mut g = self.0.lock().unwrap();
         let Store { status, traces, order } = &mut *g;
@@ -201,12 +216,21 @@ async fn receive(req: Request<Incoming>, json: bool) -> Result<Vec<Span>, Status
     }
     let gzip = req.headers().get(header::CONTENT_ENCODING).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
     let body = match Limited::new(req.into_body(), MAX_BODY).collect().await {
-        Ok(b) => b.to_bytes().to_vec(),
+        Ok(b) => b.to_bytes(),
         Err(e) if e.is::<LengthLimitError>() => return Err(StatusCode::PAYLOAD_TOO_LARGE),
         Err(_) => return Err(StatusCode::BAD_REQUEST),
     };
-    let body = if gzip { gunzip(&body)? } else { body };
-    let req = if json { serde_json::from_slice(&body).ok() } else { ExportTraceServiceRequest::decode(&body[..]).ok() };
+    decode(&body, json, gzip)
+}
+
+/// The spans in the body of an export request.
+pub(crate) fn decode(body: &[u8], json: bool, gzip: bool) -> Result<Vec<Span>, StatusCode> {
+    if body.len() > MAX_BODY {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let unzipped = if gzip { Some(gunzip(body)?) } else { None };
+    let body = unzipped.as_deref().unwrap_or(body);
+    let req = if json { serde_json::from_slice(body).ok() } else { ExportTraceServiceRequest::decode(body).ok() };
     req.map(flatten).ok_or(StatusCode::BAD_REQUEST)
 }
 

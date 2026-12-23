@@ -1,6 +1,7 @@
 mod conns;
 mod deps;
 mod http;
+mod langfuse_proxy;
 mod netpolicy;
 mod otel;
 mod process;
@@ -121,6 +122,12 @@ fn running_services(manager: State<'_, Arc<Manager>>) -> Vec<(String, u32)> {
     manager.running()
 }
 
+/// The local port that passes a service's requests on to its own Langfuse and shows the traces among them.
+#[tauri::command]
+async fn langfuse_proxy(proxies: State<'_, langfuse_proxy::Proxies>, otel: State<'_, Arc<otel::OtelState>>, upstream: String) -> Result<u16, String> {
+    proxies.port_for(&upstream, otel.inner())
+}
+
 #[tauri::command]
 fn otel_status(otel: State<'_, Arc<otel::OtelState>>) -> otel::Status {
     otel.status()
@@ -208,6 +215,7 @@ pub fn run() {
             app.manage(workspace_files::FileWatch::default());
             let traces = Arc::new(otel::OtelState::default());
             app.manage(traces.clone());
+            app.manage(langfuse_proxy::Proxies::default());
             tauri::async_runtime::spawn(otel::run(traces));
             Ok(())
         })
@@ -234,6 +242,7 @@ pub fn run() {
             auxin_read,
             discover_topology,
             sample_connections,
+            langfuse_proxy,
             otel_status,
             otel_spans
         ])

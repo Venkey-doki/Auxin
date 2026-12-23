@@ -45,7 +45,7 @@ function mount(detected: Partial<DetectedService>, otel: Partial<OtelStatus> = {
   act(() => root.render(<ServiceView id="planner" />));
 }
 const section = () => [...host.querySelectorAll("section")].find((s) => s.textContent?.includes("Langfuse"));
-const toggle = () => host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Receive Langfuse traces in Auxin"]');
+const toggle = () => section()?.querySelector<HTMLButtonElement>('[role="switch"]') ?? null;
 
 afterEach(() => {
   act(() => root.unmount());
@@ -55,6 +55,7 @@ afterEach(() => {
 describe("Langfuse setting", () => {
   it("is off at first, and remembers being switched on and off", () => {
     mount({ langfuse: true });
+    expect(toggle()!.getAttribute("aria-label")).toBe("Receive Langfuse traces in Auxin");
     expect(toggle()!.getAttribute("aria-checked")).toBe("false");
     expect(section()!.textContent).toContain("http://127.0.0.1:4318");
 
@@ -67,10 +68,27 @@ describe("Langfuse setting", () => {
     expect(activeWorkspace()!.overrides.planner.langfuse).toBeUndefined();
   });
 
-  it("offers no switch to a service with its own Langfuse settings, and says why", () => {
-    mount({ langfuse: true, langfuseKeys: true });
+  it("offers to pass on the traces of a service with its own Langfuse, off at first, naming where they go", () => {
+    mount({ langfuse: true, langfuseKeys: true, langfuseUrl: "https://user:hunter2@langfuse.example/" });
+    expect(section()!.textContent).toContain("Also show this service's Langfuse traces in Auxin");
+    expect(section()!.textContent).toContain("They still go to https://langfuse.example.");
+    expect(host.innerHTML).not.toContain("hunter2");
+    expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+    expect(toggle()!.getAttribute("aria-label")).toBe("Also show this service's Langfuse traces in Auxin");
+
+    act(() => toggle()!.click());
+    expect(toggle()!.getAttribute("aria-checked")).toBe("true");
+    expect(activeWorkspace()!.overrides.planner.langfuse).toBe("proxy");
+
+    act(() => toggle()!.click());
+    expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+    expect(activeWorkspace()!.overrides.planner.langfuse).toBeUndefined();
+  });
+
+  it("offers no switch when the service's Langfuse address can't be used, and says why", () => {
+    mount({ langfuse: true, langfuseKeys: true, langfuseUrl: "langfuse.example" });
     expect(toggle()).toBeNull();
-    expect(section()!.textContent).toContain("Auxin leaves it alone");
+    expect(section()!.textContent).toContain("doesn't start with http:// or https://");
   });
 
   it("says when the receiver isn't running", () => {

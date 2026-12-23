@@ -45,7 +45,7 @@ export interface ServiceOverride {
   lastPort?: number;
   /** Send its OpenTelemetry traces to Auxin (defaults to on when it uses an SDK). */
   otel?: boolean;
-  /** Receive its Langfuse SDK's traces in Auxin (absent = off). */
+  /** Receive its Langfuse SDK's traces in Auxin, or pass them on to its own Langfuse as well (absent = off). */
   langfuse?: "receive" | "proxy";
 }
 
@@ -125,9 +125,12 @@ export interface Service {
   sendTraces: boolean;
   /**
    * Its Langfuse SDK, if it has one. `receive`: started with the SDK pointed at Auxin. `own`: it has
-   * settings of its own (`.env`, your shell or its variables here), so Auxin leaves it alone.
+   * settings of its own (`.env`, your shell or its variables here), so Auxin leaves it alone. `proxy`:
+   * it has settings of its own, and Auxin shows its traces while passing everything on.
    */
-  langfuse?: "off" | "receive" | "own";
+  langfuse?: "off" | "receive" | "own" | "proxy";
+  /** Where its own settings send its traces, with no login in it. Undefined if that isn't a web address. */
+  langfuseUrl?: string;
 }
 
 export interface Runtime {

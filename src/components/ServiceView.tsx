@@ -322,23 +322,39 @@ function ServiceSettings({ service }: { service: Service }) {
           <Switch checked={service.sendTraces} onChange={() => commit({ otel: !service.sendTraces })} label="Send OpenTelemetry traces to Auxin" />
         </Block>
 
-        {service.langfuse && (
+        {(service.langfuse === "off" || service.langfuse === "receive") && (
           <Block className="grid-cols-[1fr_auto] items-center">
             <div className="grid gap-1">
               <span className="text-sm font-semibold text-fg-2">Receive Langfuse traces in Auxin</span>
               <span className="text-sm text-fg-3">
-                {service.langfuse === "own"
-                  ? "Uses the Langfuse SDK with settings of its own, so Auxin leaves it alone."
-                  : otel?.port
-                    ? `Uses the Langfuse SDK, and Auxin found no keys for it. When on, Auxin starts it with LANGFUSE_BASE_URL=http://127.0.0.1:${otel.port} and placeholder keys, so flows show its AI calls without a Langfuse server. Needs the Python SDK 3 or later, or @langfuse/otel for JavaScript.`
-                    : (otel?.error ?? "Auxin's trace receiver isn't running.")}
+                {otel?.port
+                  ? `Uses the Langfuse SDK, and Auxin found no keys for it. When on, Auxin starts it with LANGFUSE_BASE_URL=http://127.0.0.1:${otel.port} and placeholder keys, so flows show its AI calls without a Langfuse server. Needs the Python SDK 3 or later, or @langfuse/otel for JavaScript.`
+                  : (otel?.error ?? "Auxin's trace receiver isn't running.")}
               </span>
             </div>
-            {service.langfuse !== "own" && (
+            <Switch
+              checked={service.langfuse === "receive"}
+              onChange={() => commit({ langfuse: service.langfuse === "receive" ? undefined : "receive" })}
+              label="Receive Langfuse traces in Auxin"
+            />
+          </Block>
+        )}
+
+        {(service.langfuse === "own" || service.langfuse === "proxy") && (
+          <Block className="grid-cols-[1fr_auto] items-center">
+            <div className="grid gap-1">
+              <span className="text-sm font-semibold text-fg-2">Also show this service's Langfuse traces in Auxin</span>
+              <span className="text-sm text-fg-3">
+                {service.langfuseUrl
+                  ? `They still go to ${service.langfuseUrl}. When on, all it sends to Langfuse passes through Auxin on this computer, unchanged. Has no effect if its code sets the address. Needs the Python SDK 3 or later, or @langfuse/otel for JavaScript.`
+                  : "Its Langfuse address doesn't start with http:// or https://, so Auxin leaves it alone."}
+              </span>
+            </div>
+            {service.langfuseUrl && (
               <Switch
-                checked={service.langfuse === "receive"}
-                onChange={() => commit({ langfuse: service.langfuse === "receive" ? undefined : "receive" })}
-                label="Receive Langfuse traces in Auxin"
+                checked={service.langfuse === "proxy"}
+                onChange={() => commit({ langfuse: service.langfuse === "proxy" ? undefined : "proxy" })}
+                label="Also show this service's Langfuse traces in Auxin"
               />
             )}
           </Block>

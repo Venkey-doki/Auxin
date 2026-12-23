@@ -119,6 +119,8 @@ export const api = {
   otelStatus: () => invoke<OtelStatus>("otel_status"),
   /** Spans of these traces, plus traces linked to them (a queue consumer's, say). */
   otelSpans: (traceIds: string[]) => invoke<Span[]>("otel_spans", { traceIds }),
+  /** The local port that passes requests on to this Langfuse address and shows the traces among them. */
+  langfuseProxy: (upstream: string) => invoke<number>("langfuse_proxy", { upstream }),
   /** Aborts an in-flight step, and closes a consume subscription with this id. */
   stepCancel: (id: string) => invoke<boolean>("step_cancel", { id }),
   httpDropJar: (id: string) => invoke<void>("http_drop_jar", { id }),
