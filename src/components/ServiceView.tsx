@@ -17,6 +17,7 @@ import {
   toast,
   useStore,
 } from "../state/store";
+import { TraceHealth } from "../traces/health";
 import { LogView } from "./LogView";
 import { ReadyWhen } from "./StartOrder";
 import { Ticket } from "./Ticket";
@@ -331,6 +332,7 @@ function ServiceSettings({ service }: { service: Service }) {
                 : (otel?.error ?? "Auxin's trace receiver isn't running.")}
               {otel?.fallback && " Port 4318 is used by another program, so only services Auxin starts reach it."}
             </span>
+            {otel?.port && <TraceHealth service={service} />}
           </div>
           <Switch checked={service.sendTraces} onChange={() => commit({ otel: !service.sendTraces })} label="Send OpenTelemetry traces to Auxin" />
         </Block>

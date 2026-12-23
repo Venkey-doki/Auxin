@@ -67,6 +67,21 @@ export interface Span {
   inProgress?: boolean;
 }
 
+/** A received trace, together with the work its messages led to in other traces. */
+export interface TraceSummary {
+  traceId: string;
+  /** The first span's name, and the `service.name` it came with. */
+  rootName: string;
+  service: string;
+  startMs: number;
+  /** Until the last of its work ended. */
+  durationMs: number;
+  /** All of them, also when that is more than opening it shows. */
+  spans: number;
+  /** Any of its spans failed. */
+  error: boolean;
+}
+
 /** The built-in OTLP/HTTP receiver: its port, or why it isn't running. */
 export interface OtelStatus {
   port: number | null;
@@ -129,6 +144,12 @@ export const api = {
   otelSpans: (traceIds: string[]) => invoke<Span[]>("otel_spans", { traceIds }),
   /** A number that changes when `otelSpans` has something new for these traces. */
   otelRevision: (traceIds: string[]) => invoke<number>("otel_revision", { traceIds }),
+  /** The newest traces first. One that belongs to another's work is counted there, not listed. */
+  otelRecent: (limit: number) => invoke<TraceSummary[]>("otel_recent", { limit }),
+  /** One trace summed up the same way, also when it has no line of its own, and the trace whose line it is part of. Null when it is no longer kept. */
+  otelTrace: (traceId: string) => invoke<(TraceSummary & { line: string }) | null>("otel_trace", { traceId }),
+  /** When spans last arrived (ms since the epoch), by the `service.name` they came with. */
+  otelLastSeen: () => invoke<Record<string, number>>("otel_last_seen"),
   /** The local port that passes requests on to this Langfuse address and shows the traces among them. */
   langfuseProxy: (upstream: string) => invoke<number>("langfuse_proxy", { upstream }),
   /** Aborts an in-flight step, and closes a consume subscription with this id. */

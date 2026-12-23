@@ -1,5 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  ChartGantt,
   Check,
   ChevronsUpDown,
   Eye,
@@ -104,6 +105,14 @@ export function Sidebar() {
             <button className={mainBtn} onClick={() => navigate({ type: "map" })}>
               <Network className="size-4 flex-none text-fg-3" aria-hidden />
               <span className="flex-1 truncate font-medium">Map</span>
+            </button>
+          </div>
+        )}
+        {ws && (
+          <div className={cx(rowBase, view.type === "traces" && rowActive)}>
+            <button className={mainBtn} onClick={() => navigate({ type: "traces" })}>
+              <ChartGantt className="size-4 flex-none text-fg-3" aria-hidden />
+              <span className="flex-1 truncate font-medium">Traces</span>
             </button>
           </div>
         )}
