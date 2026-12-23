@@ -1619,6 +1619,8 @@ describe("ready: containers", () => {
       [["podman compose up"], []],
       [UNSURE, null],
       [UNSURE, [{ name: "infra-db-1", port: null }]],
+      // It may go by another Docker than the one that was asked.
+      [['eval "$(direnv export bash)" && docker compose up'], [{ name: "old-db-1", port: 5432 }]],
     ] as [string[], typeof rust.docker][]) {
       await each(commands, async (command) => {
         rust.docker = docker;
@@ -1715,6 +1717,13 @@ describe("ready: containers", () => {
       ["cd infra && docker --context dev compose -f a.yml up", ["docker", "--context", "dev"], []],
       ["cd infra && DOCKER_HOST=unix:///d.sock docker compose up", ["docker"], [["DOCKER_HOST", "unix:///d.sock"]]],
       ["cd infra && docker-compose -p compose up", ["docker"], []],
+      ["export DOCKER_CONTEXT=colima && docker compose up", ["docker"], [["DOCKER_CONTEXT", "colima"]]],
+      [
+        // Another PATH, as only a shell knows it, would keep Docker from being found.
+        'export PATH=$HOME/bin:$PATH DOCKER_HOST="unix:///d.sock"; docker compose up',
+        ["docker"],
+        [["DOCKER_HOST", "unix:///d.sock"]],
+      ],
     ];
     for (const [command, docker, env] of cases) {
       await each([command], async () => {

@@ -134,11 +134,17 @@ export async function containersOn(port: number, { command, env }: Service): Pro
   if (!up || /\bpodman\b/.test(command)) return null;
   // "docker --context dev compose", or "docker-compose"
   const docker = up.command[0] === "docker" ? up.command.slice(0, up.command.indexOf("compose")) : ["docker"];
-  const all = await api.runningContainers(docker, [...env, ...up.env]).catch(() => null);
+  // "export DOCKER_CONTEXT=dev && docker compose up"
+  const chosen = [...command.matchAll(/\b(DOCKER_\w+)=("[^"]*"|'[^']*'|[^\s;&|"']*)/g)];
+  const all = await api
+    .runningContainers(docker, [...env, ...chosen.map(([, name, value]): [string, string] => [name, value.replace(/["']/g, "")])])
+    .catch(() => null);
   if (!all) return null;
   const on = Object.entries(all).filter(([, container]) => hasPort(container, port));
-  // One on this machine's own network can have any port, and Docker doesn't know which.
-  return on.length || Object.values(all).every(({ ports }) => ports) ? Object.fromEntries(on) : null;
+  // One on this machine's own network can have any port, and Docker doesn't know which. And after an "eval", as for
+  // direnv, the command may go by another Docker.
+  const certain = Object.values(all).every(({ ports }) => ports) && !/\b(eval|unset)\s/.test(command);
+  return on.length || certain ? Object.fromEntries(on) : null;
 }
 
 /** Whether a service's own containers publish a port. Undefined if it has none, or that can't be told. */
