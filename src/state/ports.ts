@@ -119,6 +119,22 @@ export async function containersOf({ command, cwd, env }: Service): Promise<Cont
   return api.composeContainers(cwd, up.command, up.services, [...env, ...up.env]).catch(() => null);
 }
 
+/**
+ * The containers that have a port, for a compose command whose project can't be told: of any project, or only those
+ * with a compose file in one of the folders `within`. Null if Docker can't say.
+ */
+export async function containersOn(port: number, { command, env }: Service, within: string[]): Promise<Containers | null> {
+  const up = composeUp(command);
+  if (!up || /\bpodman\b/.test(command)) return null;
+  // "docker --context dev compose", or "docker-compose"
+  const docker = up.command[0] === "docker" ? up.command.slice(0, up.command.indexOf("compose")) : ["docker"];
+  const all = await api.runningContainers(docker, [...env, ...up.env], within).catch(() => null);
+  if (!all) return null;
+  const on = Object.entries(all).filter(([, { ports }]) => ports?.some(([outside]) => outside === port));
+  // One on this machine's own network can have any port, and Docker doesn't know which.
+  return on.length || Object.values(all).every(({ ports }) => ports) ? Object.fromEntries(on) : null;
+}
+
 /** Whether a service's own containers publish a port. Undefined if it has none, or that can't be told. */
 export async function publishes(svc: Service, port: number): Promise<boolean | undefined> {
   const named = composeUp(svc.command)?.services ?? [];
@@ -164,7 +180,7 @@ export interface Look extends Expected {
   own: number[];
   /** Whether `own` is what the system says. */
   certain: boolean;
-  /** For one that starts a compose file: its containers, if Docker can say. */
+  /** For one that starts a compose file: its containers, or with a port rule maybe those that have the port, if Docker can say. */
   containers: Containers | null | undefined;
   /** The services of that file that its command names. */
   wanted: string[];

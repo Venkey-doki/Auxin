@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { confirm } from "@tauri-apps/plugin-dialog";
-import { api, type OtelStatus } from "../lib/api";
+import { api, type Containers, type OtelStatus } from "../lib/api";
 import type { Config, DetectedService, Group, GroupLayout, ReadyRule, Runtime, Service, ServiceOverride, View, Workspace } from "../lib/types";
 import { basename, detectPorts, hashColor, refusedPort, takenPorts, uid } from "../lib/util";
 import { launchStages, normalizeStages, type LaunchResult } from "./launch";
@@ -9,6 +9,7 @@ import {
   ALIVE_MS,
   composeUp,
   containersOf,
+  containersOn,
   isDebugger,
   isUp,
   lackedPort,
@@ -999,13 +1000,9 @@ async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal, inD
 /** Sees which of the ports a service may be on are open, and which it listens on itself. */
 async function lookAt(svc: Service, rule: ReadyRule): Promise<Look> {
   const expected = expectedPorts(svc, rule);
-  const { told, named, last, refused, taken, outside } = expected;
+  const { told, named, last, refused, taken } = expected;
   const pids = Object.values(get().runtime).flatMap((r) => (isLive(r) && r.pid ? [r.pid] : []));
-  const ofCompose = latestRun.get(svc.id)?.other ? undefined : containersOf(svc);
-  const [answer, { open, listening }] = await Promise.all([ofCompose, lookAtPorts([...told, ...named, ...last], pids)]);
-  // If Compose may have been asked about another project, and knows nothing of the port in a port rule, it can't say.
-  const knows = Object.values(answer ?? {}).some(({ ports }) => ports?.some(([port]) => told.includes(port)));
-  const containers = answer && outside && told.length && !knows ? null : answer;
+  const [containers, { open, listening }] = await Promise.all([containersFor(svc, expected), lookAtPorts([...told, ...named, ...last], pids)]);
   const { runtime } = get();
   const portsOf = (id: string) => {
     const r = runtime[id];
@@ -1025,22 +1022,31 @@ async function lookAt(svc: Service, rule: ReadyRule): Promise<Look> {
 
   // When it can't be told what a service listens on, or it has finished and may have left something running,
   // all there is to go by is that a port is open and no other service has it.
-  const its = runtime[svc.id];
-  const finished = its?.status === "exited";
+  const finished = runtime[svc.id]?.status === "exited";
   const before = latestRun.get(svc.id)?.before;
   // A port in the log of one that has finished may also be what it waited for.
   const left = (p: number) => !before?.has(p) && !others.some((s) => runtime[s.id]?.port === p);
   // If no error says which port the system refused, it's the one the service was told to use, unless its log names that.
   const vague = refused.size === 1 && refused.has(0);
-  // Docker has the ports of a compose project. If Compose can't say which, one that was open before may be that of a
-  // container left running. If another program has it, the command soon fails.
-  const unsaid = containers === null && its?.status !== "crashed";
-  const tooSoon = (p: number) => unsaid && isLive(its) && upFor(its) < ALIVE_MS && (before?.has(p) ?? true);
-  const lost = (p: number) => taken.includes(p) || refused.get(p) === false || (vague && told.includes(p) && !named.includes(p)) || tooSoon(p);
+  const lost = (p: number) => taken.includes(p) || refused.get(p) === false || (vague && told.includes(p) && !named.includes(p));
   const likely = [...told, ...(finished ? named.filter(left) : named)].filter((p) => open.includes(p) && !holder(p) && !lost(p));
-  const seen = finished || unsaid ? null : portsOf(svc.id);
+  const seen = finished ? null : portsOf(svc.id);
   const own = containers ? Object.values(containers).flatMap(({ ports }) => ports?.map(([outside]) => outside) ?? likely) : (seen ?? likely);
   return { ...expected, open, own, certain: seen !== null, containers, wanted: composeUp(svc.command)?.services ?? [], inUse };
+}
+
+/** The containers of a service that starts some with compose: see `Look`. */
+async function containersFor(svc: Service, { told: [port], outside }: Expected): Promise<Containers | null | undefined> {
+  if (latestRun.get(svc.id)?.other || !composeUp(svc.command)) return undefined;
+  // If Compose may be asked about another project, or can't say, Docker still knows who has the port of a port rule.
+  const its = port && outside ? null : await containersOf(svc);
+  if (its || !port) return its;
+  const r = get().runtime[svc.id];
+  // Before the start, one from elsewhere is another program like any other. One from this workspace may have been left running.
+  const found = await containersOn(port, svc, isLive(r) || r?.status === "exited" ? [] : [activeWorkspace()?.root ?? svc.cwd, svc.cwd]);
+  // It may still be another service's. Over that, Compose soon fails.
+  if (isLive(r) && upFor(r) < ALIVE_MS) Object.values(found ?? {}).forEach((c) => (c.state = "down"));
+  return found;
 }
 
 let tick: Promise<unknown> | undefined;

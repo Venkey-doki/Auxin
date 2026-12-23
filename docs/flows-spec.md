@@ -51,7 +51,13 @@ A start fails when a service crashes, is stopped, isn't ready within 60 s (excep
 
 **When the system can't say** what a service listens on (Windows, no `lsof`, or work done by processes elsewhere: Docker inside a script, Gradle's daemon, `sudo`), an open port counts as its own if it was told to use it or its log names it, unless another service is known to have it or the system refused it. This is weaker: a port that something else opens during the start counts too.
 
-**When Compose can't say,** staying up for 2 s has to do: with `podman compose`, on Windows, without `ps --orphans`, and for a command only a shell can read (`cd infra && …`, `export TAG=dev && …`, `-f $DIR/…`). If another program runs the command (`dotenv -- docker compose up`), or a terminal outside Auxin does, Auxin may ask about the wrong project. That none of its containers run is then only a hint: automatic waits for one, and goes on after 60 s, also if the command has finished with code 0. A `port` rule goes by the port being open in all these cases. If it was open before the start, it counts once the command has run for 2 s: it may belong to containers left running, and Compose soon fails if it belongs to another program.
+**When Compose can't say,** staying up for 2 s has to do on automatic: with `podman compose`, on Windows, without `ps --orphans`, and for a command only a shell can read (`cd infra && …`, `export TAG=dev && …`, `-f $DIR/…`). If another program runs the command (`dotenv -- docker compose up`), or a terminal outside Auxin does, Auxin may ask about the wrong project. That none of its containers run is then only a hint: automatic waits for one, and goes on after 60 s, also if the command has finished with code 0.
+
+In all these cases a `port` rule goes by what Docker itself says (`docker ps`), whatever the project:
+
+- **Before the start,** a port that is open is another program's, and the start fails. Only a container with its compose file in the workspace may have been left running, so then the command runs. This has to be checked first, as Docker Desktop publishes a port even if a local server has it on 127.0.0.1, and that one still gets the requests.
+- **After the start,** the service is ready once a container that publishes the port has been running for 2 s, and so has the command, unless that has finished with code 0: Compose soon fails if the container is another service's.
+- **If Docker can't say** (podman, Windows, or a container on this machine's own network), an open port has to do, unless it was open before the start.
 
 What needs a rule of its own:
 

@@ -15,6 +15,8 @@ const rust = vi.hoisted(() => ({
   containers: null as Record<string, [number, number][] | null> | null,
   /** Those of them that aren't up: finished with code 0, or only just started, crashing or failed. */
   notUp: {} as Record<string, "done" | "down">,
+  /** What `docker ps` lists: the port each container publishes (null on this machine's own network), and where its compose file is. */
+  docker: [] as { port: number | null; folder: string; state?: "down" }[] | null,
   started: [] as string[],
   stopped: [] as string[],
   config: "",
@@ -47,6 +49,10 @@ vi.mock("../lib/api", () => ({
     composeContainers: vi.fn(async () => {
       const all = Object.entries(rust.containers ?? {}).map(([name, ports]) => [name, { state: rust.notUp[name] ?? "up", ports }]);
       return rust.containers && Object.fromEntries(all);
+    }),
+    runningContainers: vi.fn(async (_docker: string[], _env: [string, string][], within: string[]) => {
+      const all = rust.docker?.filter(({ folder }) => !within.length || within.some((w) => `${folder}/`.startsWith(`${w}/`)));
+      return all ? Object.fromEntries(all.map(({ port, state = "up" }, i) => [`c${i}`, { state, ports: port ? [[port, 5432]] : null }])) : null;
     }),
     start: vi.fn(async ({ id }: StartSpec) => {
       await rust.onStart(id);
@@ -151,6 +157,7 @@ beforeEach(() => {
   rust.unseen = new Set();
   rust.containers = null;
   rust.notUp = {};
+  rust.docker = [];
   rust.started = [];
   rust.stopped = [];
   rust.onStart = async () => undefined;
@@ -1331,13 +1338,43 @@ describe("ready: containers", () => {
     expect(toasts()).toEqual([["db may not be ready", doubt]]);
   });
 
-  it("compose: with a port rule, goes by the port when it may have been told to use another project", async () => {
-    const rule: ReadyRule = { kind: "port", port: 5433 };
+  /** Containers have these ports. Docker also says where their compose file is. */
+  function published(folder: string, ...ports: number[]) {
+    taken(...ports);
+    rust.docker!.push(...ports.map((port) => ({ port, folder })));
+  }
+  const on5433: ReadyRule = { kind: "port", port: 5433 };
+  /** Which project these use can't be told, or Compose doesn't answer. */
+  const UNSURE = [
+    "cd infra && docker compose up",
+    "export COMPOSE_PROJECT_NAME=shop && docker compose up -d",
+    "dotenv -- docker compose up",
+    "docker compose -f $INFRA/dev.yml up",
+    "docker compose up",
+  ];
+  /** Runs a test for each of these commands, from a clean slate. */
+  async function each(commands: string[], test: (command: string) => Promise<void>) {
+    for (const command of commands) {
+      useStore.setState({ runtime: {}, toasts: [] });
+      rust.started = [];
+      rust.ports.clear();
+      rust.docker = [];
+      await compose(on5433, command);
+      if (command === "docker compose up") rust.containers = null;
+      await test(command);
+      stopAll();
+      ["db", "api"].forEach((id) => emit(id, "stopped"));
+      await pass(300);
+    }
+  }
+
+  it("compose: with a port rule, goes by the container on that port when it may have been told to use another project", async () => {
     await inAnotherProject(async (begin, what) => {
-      const run = await begin(rule);
+      rust.docker = [];
+      const run = await begin(on5433);
       await pass(5_000);
       expect(rust.started, what).not.toContain("api");
-      taken(5433); // by Docker
+      published("/elsewhere", 5433);
       await pass(300);
       expect(rust.started, what).toContain("api");
       await pass(2_300);
@@ -1346,49 +1383,164 @@ describe("ready: containers", () => {
     });
     // The user has said where it will be, so that is no guess.
     await inAnotherProject(async (begin, what) => {
-      const run = await begin(rule);
+      rust.docker = [];
+      const run = await begin(on5433);
       await pass(60_300);
       expect(run.result, what).toMatchObject({ why: "db didn't become ready in 60 s. Waiting for port 5433." });
     });
   });
 
-  it("compose: with a port rule, still goes by a container that has the port", async () => {
-    await compose({ kind: "port", port: 5433 }, "dotenv -- docker compose up");
-    rust.containers = { db: [[5433, 5432]] };
-    rust.notUp = { db: "down" }; // it keeps crashing
-    taken(5433);
-    const run = start();
-    await pass(5_000);
-    expect(rust.started).toEqual(["db"]);
-    rust.notUp = {};
-    await pass(2_600);
-    expect(run.result).toEqual({ status: "ready" });
+  it("compose: with a port rule, one that keeps crashing isn't up, though its port is open", async () => {
+    await each(UNSURE, async (command) => {
+      const run = start();
+      await pass(100);
+      taken(5433);
+      rust.docker = [{ port: 5433, folder: "/w/db", state: "down" }];
+      await pass(5_000);
+      expect(rust.started, command).toEqual(["db"]);
+      rust.docker = [{ port: 5433, folder: "/w/db" }];
+      await pass(2_600);
+      expect(run.result, command).toEqual({ status: "ready" });
+    });
   });
 
-  it("compose: with a port rule, one that was left running is no other program's, as far as we know", async () => {
-    for (const [command, containers] of [
-      ["dotenv -- docker compose up", {}],
-      ["podman compose up", null],
-      ["export COMPOSE_PROJECT_NAME=shop && docker compose up", null],
-    ] as [string, typeof rust.containers][]) {
-      for (const theirs of [false, true]) {
-        useStore.setState({ runtime: {}, toasts: [] });
-        rust.started = [];
-        rust.ports.clear();
-        await compose({ kind: "port", port: 5433 }, command);
-        rust.containers = containers;
+  it("compose: with a port rule, a port that another program has is not ready, whatever the command", async () => {
+    // Docker can publish a port that another program has on 127.0.0.1, and that one gets the requests.
+    const why = "Port 5433 is already in use by another program";
+    const cases: [string, () => void][] = [
+      ["no container has it", () => (rust.docker = [{ port: 5432, folder: "/w/db" }])],
+      ["Docker doesn't run", () => (rust.docker = null)],
+      ["it may be one on this machine's own network", () => (rust.docker = [{ port: null, folder: "/w/db" }])],
+      ["another project's container has it", () => (rust.docker = [{ port: 5433, folder: "/w-old/db" }])],
+    ];
+    for (const [what, act] of cases) {
+      await each([...UNSURE, "podman compose up"], async (command) => {
         taken(5433);
+        act();
         const run = start();
-        await pass(1_700);
-        expect(rust.started, command).toEqual(["db"]);
-        // Compose gives up soon if the port isn't free.
-        if (theirs) emit("db", "crashed", 1);
+        await pass(2_600);
+        expect(run.result, `${command}, ${what}`).toEqual({ status: "failed", serviceId: "db", why, notStarted: ["api"] });
+        expect(rust.started, `${command}, ${what}`).toEqual([]);
+      });
+    }
+  });
+
+  it("compose: with a port rule, nor is one that another program takes after the start", async () => {
+    await each(UNSURE, async (command) => {
+      const run = start();
+      await pass(3_000); // it's still building
+      taken(5433);
+      await pass(58_000);
+      const why = "db didn't become ready in 60 s. Port 5433 is already in use by another program.";
+      expect(run.result, command).toMatchObject({ why, notStarted: ["api"] });
+    });
+  });
+
+  it("compose: with a port rule, says so when the command fails over a port that another project has", async () => {
+    await each(UNSURE, async (command) => {
+      published("/w-old/db", 5433);
+      await startService("db"); // by hand, which doesn't ask who has the port
+      const run = start();
+      await pass(1_700);
+      expect(rust.started, command).toEqual(["db"]);
+      emit("db", "crashed", 1); // "Bind for 0.0.0.0:5433 failed: port is already allocated"
+      await pass(300);
+      expect(run.result, command).toMatchObject({ why: "db crashed with exit code 1. Port 5433 is already in use by another program" });
+    });
+  });
+
+  it("compose: with a port rule, the port being open has to do when Docker can't tell whose it is", async () => {
+    for (const [commands, docker] of [
+      [["podman compose up"], []],
+      [UNSURE, null],
+      [UNSURE, [{ port: null, folder: "/w/db" }]],
+    ] as [string[], typeof rust.docker][]) {
+      await each(commands, async (command) => {
+        rust.docker = docker;
+        start();
         await pass(3_000);
-        const why = "db crashed with exit code 1. Port 5433 is already in use by another program";
-        expect(run.result, command).toEqual(theirs ? { status: "failed", serviceId: "db", why, notStarted: ["api"] } : { status: "ready" });
-        stopAll();
-        ["db", "api"].forEach((id) => emit(id, "stopped"));
+        expect(rust.started, command).toEqual(["db"]);
+        taken(5433);
+        await pass(300);
+        expect(rust.started, command).toEqual(["db", "api"]);
+      });
+    }
+  });
+
+  it("compose: with a port rule, containers left running are its own", async () => {
+    await each(UNSURE, async (command) => {
+      published("/w/infra", 5433); // from before Auxin was opened
+      const run = start();
+      await pass(1_700);
+      expect(rust.started, command).toEqual(["db"]); // Compose may yet fail, if they're another service's
+      if (command.endsWith("-d")) emit("db", "exited", 0);
+      await pass(2_900);
+      expect(run.result, command).toEqual({ status: "ready" });
+      expect(rust.started, command).toEqual(["db", "api"]);
+    });
+  });
+
+  it("compose: with a port rule, is up while its containers are, wherever its compose file is", async () => {
+    await each(["cd ~/infra && docker compose up -d"], async () => {
+      const first = start();
+      await pass(500);
+      published("/home/me/infra", 5433);
+      emit("db", "exited", 0);
+      await pass(2_600);
+      expect(first.result).toEqual({ status: "ready" });
+      emit("api", "stopped");
+      const again = start();
+      await pass(2_600);
+      expect(again.result).toEqual({ status: "ready" });
+      expect(rust.started).toEqual(["db", "api", "api"]);
+    });
+  });
+
+  it("compose: with a port rule, starts again after a job has failed and left the others running", async () => {
+    await each(UNSURE, async (command) => {
+      for (let i = 0; i < 2; i++) {
+        const failed = start();
+        await pass(600);
+        if (!i) published("/w/infra", 5433);
+        await pass(600);
+        emit("db", "crashed", 1);
+        await pass(300);
+        expect(failed.result, command).toEqual({ status: "failed", serviceId: "db", why: "db crashed with exit code 1", notStarted: ["api"] });
       }
+      const fixed = start();
+      await pass(5_000);
+      expect(fixed.result, command).toEqual({ status: "ready" });
+      expect(rust.started, command).toEqual(["db", "db", "db", "api"]);
+    });
+  });
+
+  it("compose: a start that waits for a port ends when its workspace is forgotten", async () => {
+    await each(["cd infra && docker compose up"], async () => {
+      await startService("db");
+      emit("db", "crashed", 1);
+      taken(5433); // maybe still by what's left of that run
+      const run = start();
+      await pass(300);
+      ["w", "other"].forEach(forgetWorkspace);
+      await pass(300);
+      expect(run.result).toEqual({ status: "cancelled" });
+    });
+  });
+
+  it("compose: asks the Docker that the command goes by about the port", async () => {
+    const cases: [string, string[], [string, string][]][] = [
+      ["cd infra && docker --context dev compose -f a.yml up", ["docker", "--context", "dev"], []],
+      ["cd infra && DOCKER_HOST=unix:///d.sock docker compose up", ["docker"], [["DOCKER_HOST", "unix:///d.sock"]]],
+      ["cd infra && docker-compose -p compose up", ["docker"], []],
+    ];
+    for (const [command, docker, env] of cases) {
+      await each([command], async () => {
+        vi.mocked(api.runningContainers).mockClear();
+        start();
+        await pass(300);
+        expect(vi.mocked(api.runningContainers).mock.calls[0], command).toEqual([docker, env, ["/w", "/w/db"]]);
+        expect(vi.mocked(api.runningContainers).mock.lastCall, command).toEqual([docker, env, []]);
+      });
     }
   });
 

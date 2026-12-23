@@ -172,6 +172,11 @@ export const api = {
    */
   composeContainers: (cwd: string, command: string[], services: string[], env: [string, string][]) =>
     invoke<Containers | null>("compose_containers", { cwd, command, services, env }),
+  /**
+   * The containers of any project that run, by name, or only those with a compose file in one of the folders `within`.
+   * `docker` is what a command has before "compose". Null if Docker can't say.
+   */
+  runningContainers: (docker: string[], env: [string, string][], within: string[]) => invoke<Containers | null>("running_containers", { docker, env, within }),
   loadConfig: () => invoke<string | null>("load_config"),
   saveConfig: (json: string) => invoke<void>("save_config", { json }),
   openInEditor: (path: string) => invoke<void>("open_in_editor", { path }),
