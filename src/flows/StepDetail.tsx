@@ -19,6 +19,7 @@ import { cancelStep, sendStep, type StepOutcome } from "./runner";
 import { rk, serviceIdFor, updateStep, useFlows, varSources } from "./store";
 import type { TraceLine } from "./trace";
 import { resolve, resolveHidingSecrets } from "./vars";
+import { hasUnreadMessages } from "./watch";
 
 /* ---------------- request | response ---------------- */
 
@@ -548,6 +549,7 @@ function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: S
         <Button size="sm" onClick={onCancel}>
           <Square /> Cancel
         </Button>
+        <SpansSoFar out={out} />
       </>,
     );
   if (out.state === "error" || (out.state === "cancelled" && !out.res)) {
@@ -568,6 +570,7 @@ function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: S
         <span className="font-mono text-xs break-all text-fg-3">
           {out.method} {out.url}
         </span>
+        <SpansSoFar out={out} />
       </>,
     );
   }
@@ -594,6 +597,7 @@ function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: S
           (out.attempts ?? 1) > 1 && <span className="font-mono text-sm text-fg-3">{out.attempts} attempts</span>
         )}
         <span className="flex-1" />
+        <Listening out={out} />
         {out.state === "polling" && <span className="font-mono text-sm text-warm">polling · try {out.tries}</span>}
         {out.checks.length > 0 && (
           <span className={cx("text-sm", failedChecks.length ? "text-bad-soft" : "text-ok")}>
@@ -652,20 +656,69 @@ const MATCH_HELP = {
   value: "A value from the request or response (like a job id) found in other services' logs.",
 };
 
+/** Spans keep coming after the response, so the results say when they aren't final yet. */
+function Listening({ out }: { out: StepOutcome }) {
+  if (out.journeyState !== "live") return null;
+  return (
+    <span className="flex items-center gap-1.5 text-sm text-fg-3" title="Collecting spans until this request's work goes quiet">
+      <StatusMark status="starting" size={10} className="text-warm" /> Still listening
+    </span>
+  );
+}
+
+function Spans({ out }: { out: StepOutcome }) {
+  if (!out.spans?.length) return null;
+  return (
+    <>
+      <div className="flex items-center gap-2 px-4 pt-2.5 pb-1 text-xs text-fg-3">
+        <span className="font-semibold tracking-wider uppercase">Spans</span>
+        <span>{out.spans.length} from OpenTelemetry · timings are measured</span>
+      </div>
+      <SpanWaterfall spans={out.spans} traceId={out.traceId} />
+    </>
+  );
+}
+
+/** Under a request with no response: where it is now, or how far it got. */
+function SpansSoFar({ out }: { out: StepOutcome }) {
+  if (!out.spans?.length) return null;
+  return (
+    <>
+      {out.state !== "sending" && out.state !== "polling" && <Listening out={out} />}
+      <div className="max-h-[260px] w-full overflow-y-auto border-t border-line text-left">
+        <Spans out={out} />
+      </div>
+    </>
+  );
+}
+
+/** Why listening ended before the work was seen to end; nothing when it ended normally. */
+function endedEarly(out: StepOutcome): string | undefined {
+  if (out.journeyState === "stopped") return "Stopped listening early, so later spans may be missing.";
+  if (out.journeyState !== "waiting") return undefined;
+  return `Stopped listening after 2 minutes. ${hasUnreadMessages(out.spans ?? []) ? "Nobody has picked up a message this request sent." : "Spans were still arriving."}`;
+}
+
 function TraceView({ out, injected }: { out: StepOutcome; injected: boolean }) {
   const [only, setOnly] = useState<string | null>(null);
   const [showNearby, setShowNearby] = useState(false);
   const services = useStore(selectServices);
   const colorOf = (id: string) => SERVICE_COLORS[services.find((s) => s.id === id)?.color ?? 9];
-  if (out.tracing || !out.trace)
+  const early = endedEarly(out);
+  const note = early && <p className="border-b border-line px-4 py-2 text-sm text-warm">{early}</p>;
+  if (!out.trace) {
+    const collecting = out.tracing || out.state === "sending" || out.state === "polling";
     return (
-      <div className="grid h-full place-items-center p-6 text-center text-sm text-fg-3">
-        <span className="grid justify-items-center gap-2">
-          <StatusMark status="starting" size={12} className="text-warm" />
-          Collecting log lines from your services…
-        </span>
+      <div>
+        {note}
+        <Spans out={out} />
+        <p className="flex items-center gap-2 px-4 py-4 text-sm text-fg-3">
+          {collecting && <StatusMark status="starting" size={12} className="text-warm" />}
+          {collecting ? "Collecting log lines from your services…" : "Log lines weren't collected for this request."}
+        </p>
       </div>
     );
+  }
   const t = out.trace;
   const pick = (ls: TraceLine[]) => (only ? ls.filter((l) => l.service === only) : ls);
   const lines = showNearby ? [...pick(t.lines), ...pick(t.nearby)].sort((a, b) => a.ts - b.ts) : pick(t.lines);
@@ -674,6 +727,7 @@ function TraceView({ out, injected }: { out: StepOutcome; injected: boolean }) {
 
   return (
     <div>
+      {note}
       {t.hops.length > 0 && (
         <div className="grid gap-1 border-b border-line px-4 py-3">
           {t.hops.map((h, i) => (
@@ -709,16 +763,8 @@ function TraceView({ out, injected }: { out: StepOutcome; injected: boolean }) {
           ))}
         </div>
       )}
-      {out.spans?.length ? (
-        <>
-          <div className="flex items-center gap-2 px-4 pt-2.5 pb-1 text-xs text-fg-3">
-            <span className="font-semibold tracking-wider uppercase">Spans</span>
-            <span>{out.spans.length} from OpenTelemetry · timings are measured</span>
-          </div>
-          <SpanWaterfall spans={out.spans} traceId={out.traceId} />
-          <div className="px-4 pt-2.5 pb-0.5 text-xs font-semibold tracking-wider text-fg-3 uppercase">Log lines</div>
-        </>
-      ) : null}
+      <Spans out={out} />
+      {!!out.spans?.length && <div className="px-4 pt-2.5 pb-0.5 text-xs font-semibold tracking-wider text-fg-3 uppercase">Log lines</div>}
       {lines.length ? (
         <div className="py-1.5 font-mono text-sm leading-[18px] select-text">
           {lines.map((l, i) => (

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { HttpRequest, HttpResponse } from "../lib/api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HttpRequest, HttpResponse, Span } from "../lib/api";
 
 const http = vi.hoisted(() => ({
   handler: (_r: HttpRequest): Promise<HttpResponse> => Promise.reject("unset"),
@@ -51,7 +51,7 @@ import {
   type IfBlock,
   type ParallelBlock,
 } from "./model";
-import { cancelRun, cancelStep, replayRun, runFlow, sendStep } from "./runner";
+import { cancelRun, cancelStep, replayRun, runFlow, sendStep, type RunRecord } from "./runner";
 import flowSchema from "./flow-2.schema.json";
 import { activeEnvName, createFlow, rk, saveEnv, saveEnvIn, sliceOf, syncWorkspace, updateFlow, useFlows, writeTo } from "./store";
 
@@ -571,6 +571,318 @@ describe("OpenTelemetry spans", () => {
     expect(out("a").spans).toHaveLength(2);
     expect(useMap.getState().observed).toEqual([expect.objectContaining({ from: "gw", to: "model", source: "otel" })]);
     useStore.setState({ otel: null });
+  });
+});
+
+describe("following a request's trace", () => {
+  /** What the receiver holds, by trace id; a test adds spans as time passes. */
+  let received: Record<string, Span[]>;
+  /** Run files on disk. */
+  let files: Map<string, string>;
+  const asked = vi.fn();
+  const SERVICES = [
+    { ref: "gw", alias: "gw" },
+    { ref: "model", alias: "model" },
+  ];
+
+  const span = (traceId: string, spanId: string, p: Partial<Span> = {}): Span => ({
+    traceId,
+    spanId,
+    parentSpanId: null,
+    name: spanId,
+    kind: "server",
+    service: "gw",
+    startMs: 1,
+    durationMs: 10,
+    status: "unset",
+    statusMessage: null,
+    attributes: [],
+    links: [],
+    ...p,
+  });
+  const add = (...spans: Span[]) => spans.forEach((s) => (received[s.traceId] = [...(received[s.traceId] ?? []), s]));
+  const spanIds = (id: string) => out(id).spans?.map((s) => s.spanId);
+  const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  const first = (doc: FlowDoc) => doc.steps.filter(isStep)[0];
+  const records = () => [...files.values()].map((t) => JSON.parse(t) as RunRecord);
+  const run = () => useFlows.getState().runs["flows/e2e.flow.json"];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    received = {};
+    files = new Map();
+    asked.mockClear();
+    http.handler = async () => res(200, {});
+    useStore.setState({ otel: { port: 4318, fallback: false, error: null, spans: 0 } });
+    vi.mocked(api).otelSpans = vi.fn(async (ids: string[]) => {
+      asked(ids[0]);
+      return structuredClone(received[ids[0]] ?? []);
+    });
+    vi.mocked(api.auxinWrite).mockImplementation(async (_root, path, text) => {
+      http.writes.push([path, text]);
+      if (path.startsWith("runs/")) files.set(path, text);
+    });
+    vi.mocked(api.auxinListDir).mockImplementation(async (_root, dir) =>
+      [...files.keys()].filter((p) => p.startsWith(`${dir}/`)).map((p) => p.slice(dir.length + 1)),
+    );
+    vi.mocked(api.auxinDelete).mockImplementation(async (_root, path) => void files.delete(path));
+  });
+  afterEach(async () => {
+    // Whatever is still being followed ends here, so tests don't share watches.
+    useStore.setState({ otel: null });
+    await syncWorkspace(null);
+    await pass(130_000);
+    vi.useRealTimers();
+    vi.mocked(api.auxinWrite).mockImplementation(async (_root, path, text) => void http.writes.push([path, text]));
+    vi.mocked(api.auxinListDir).mockImplementation(async () => []);
+    vi.mocked(api.auxinDelete).mockImplementation(async () => undefined);
+  });
+
+  it("shows spans while a slow request is still being answered", async () => {
+    http.handler = async (r) => {
+      const trace = r.headers.find(([k]) => k === "traceparent")![1].split("-")[1];
+      add(span(trace, "query"));
+      await sleep(20_000);
+      return res(200, {});
+    };
+    const doc = setup([step({ id: "a", url: "{{gw}}/slow" })]);
+    const sending = sendStep(doc.path, first(doc));
+    await pass(300);
+    expect(out("a")).toMatchObject({ state: "sending", journeyState: "live" });
+    expect(spanIds("a")).toEqual(["query"]);
+    // Quiet for far longer than 6 s, but not answered yet.
+    await pass(15_000);
+    expect(out("a").journeyState).toBe("live");
+    await pass(5_000);
+    await sending;
+    expect(out("a")).toMatchObject({ state: "passed", journeyState: "live" });
+    expect(spanIds("a")).toEqual(["query"]);
+    await pass(6_500);
+    expect(out("a").journeyState).toBe("done");
+  });
+
+  it("adds late spans and their hops to a request that already finished, without touching it when nothing is new", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 100 });
+    await sendStep(doc.path, first(doc));
+    add(span(out("a").traceId!, "server", { durationMs: 40 }));
+    await pass(1000);
+    expect(out("a")).toMatchObject({ tracing: false, journeyState: "live", trace: { source: "otel", hops: [{ alias: "gw", ms: 40 }] } });
+
+    const before = out("a");
+    let renders = 0;
+    const unsub = useFlows.subscribe(() => renders++);
+    await pass(2000);
+    unsub();
+    expect(out("a")).toBe(before);
+    expect(renders).toBe(0);
+
+    // A span that changes no hop leaves the trace as it is, so the map doesn't replay its path.
+    add(span(out("a").traceId!, "db", { parentSpanId: "server", kind: "client", durationMs: 3 }));
+    await pass(300);
+    expect(spanIds("a")).toEqual(["server", "db"]);
+    expect(out("a").trace).toBe(before.trace);
+
+    add(span(out("a").traceId!, "score", { parentSpanId: "server", service: "model", startMs: 5, durationMs: 30 }));
+    await pass(300);
+    expect(out("a").trace!.hops.map((h) => [h.alias, h.ms])).toEqual([
+      ["gw", 40],
+      ["model", 30],
+    ]);
+    expect(useMap.getState().observed).toEqual([expect.objectContaining({ from: "gw", to: "model", source: "otel" })]);
+  });
+
+  it("ends waiting when a message is never picked up", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })]);
+    await sendStep(doc.path, first(doc));
+    add(span(out("a").traceId!, "emails", { kind: "producer" }));
+    await pass(119_000);
+    expect(out("a").journeyState).toBe("live");
+    await pass(1500);
+    expect(out("a").journeyState).toBe("waiting");
+    asked.mockClear();
+    await pass(10_000);
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("resending_a_step_stops_the_old_watch", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })]);
+    await sendStep(doc.path, first(doc));
+    const old = out("a").traceId!;
+    await pass(500);
+    // The old watch is in the middle of a read when the request is sent again.
+    let answer: (spans: Span[]) => void = () => undefined;
+    vi.mocked(api.otelSpans).mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    await pass(250);
+    await sendStep(doc.path, first(doc));
+    const second = out("a");
+    expect(second.traceId).not.toBe(old);
+    answer([span(old, "late")]);
+    add(span(old, "later"));
+    asked.mockClear();
+    await pass(3000);
+    expect(new Set(asked.mock.calls.flat())).toEqual(new Set([second.traceId]));
+    expect(out("a")).toMatchObject({ reqId: second.reqId, journeyState: "live" });
+    expect(spanIds("a")).toBeUndefined();
+    await pass(5000);
+    expect(out("a").journeyState).toBe("done");
+  });
+
+  it("history_is_saved_without_waiting", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 300 });
+    const p = runFlow(doc.path);
+    await pass(20);
+    add(span(out("a").traceId!, "server"), span(out("a").traceId!, "emails", { kind: "producer" }));
+    await pass(400);
+    await p;
+    expect(run().historySavedAt).toBeTruthy();
+    expect(out("a").journeyState).toBe("live");
+    expect(records()[0].steps[0].hops).toEqual([{ alias: "gw", ms: 10, ok: true }]);
+  });
+
+  it("late_spans_update_the_saved_run", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" }), step({ id: "b", url: "{{gw}}/other" })], { services: SERVICES, graceMs: 100 });
+    const p = runFlow(doc.path);
+    await pass(200);
+    await p;
+    const savedAt = run().historySavedAt!;
+    // Until spans come, all that's known is how long the service Auxin called took to answer.
+    const fromLogs = [{ alias: "gw", ms: 12, ok: true }];
+    expect(records()[0].steps.map((s) => s.hops)).toEqual([fromLogs, fromLogs]);
+    add(span(out("a").traceId!, "server"), span(out("a").traceId!, "score", { service: "model", status: "error" }));
+    await pass(8000);
+    expect(records()).toHaveLength(1);
+    expect(records()[0]).toMatchObject({ runId: run().runId, status: "passed" });
+    expect(records()[0].steps.map((s) => s.hops)).toEqual([
+      [
+        { alias: "gw", ms: 10, ok: true },
+        { alias: "model", ms: 10, ok: false },
+      ],
+      fromLogs,
+    ]);
+    // The history panel reloads on this.
+    expect(run().historySavedAt).toBeGreaterThan(savedAt);
+    // Written twice in all: "b" had nothing new, so it caused no write.
+    expect(http.writes.filter(([path]) => path.startsWith("runs/"))).toHaveLength(2);
+  });
+
+  it("late spans don't bring back a run file that was pruned", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 100 });
+    const p = runFlow(doc.path);
+    await pass(200);
+    await p;
+    const savedAt = run().historySavedAt;
+    const [file] = files.keys();
+    files.delete(file);
+    add(span(out("a").traceId!, "server"));
+    await pass(8000);
+    expect(out("a").journeyState).toBe("done");
+    expect(files.size).toBe(0);
+    expect(run().historySavedAt).toBe(savedAt);
+  });
+
+  it("a late update waits for the run that is pruning, so the file stays gone", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 100 });
+    const p = runFlow(doc.path);
+    await pass(200);
+    await p;
+    const [file] = files.keys();
+    // 29 newer runs, so the next one pushes this one out.
+    for (let i = 0; i < 29; i++) files.set(`runs/e2e/9999-${String(i).padStart(2, "0")}.json`, "{}");
+    vi.mocked(api.auxinWrite).mockImplementation(async (_root, path, text) => {
+      await sleep(500);
+      files.set(path, text);
+    });
+    // The first journey ends at 6.25 s. By then the second run is saving its own file, and it prunes
+    // the first one at 6.6 s: in the middle of the update's write, if that didn't wait.
+    add(span(out("a").traceId!, "server"));
+    await pass(5810);
+    const again = runFlow(doc.path);
+    await pass(10_000);
+    await again;
+    expect([...files.keys()]).not.toContain(file);
+    expect(files.size).toBe(30);
+  });
+
+  it("a send made after a run doesn't change what the run's history says", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 100 });
+    const p = runFlow(doc.path);
+    await pass(20);
+    add(span(out("a").traceId!, "server", { durationMs: 77 }));
+    await pass(30);
+    // Within the run's grace period, before its history is written.
+    await sendStep(doc.path, first(doc));
+    add(span(out("a").traceId!, "other", { service: "model" }));
+    await pass(9000);
+    await p;
+    expect(records()).toHaveLength(1);
+    expect(records()[0].steps[0].hops).toEqual([{ alias: "gw", ms: 77, ok: true }]);
+    expect(out("a").trace!.hops.map((h) => h.alias)).toEqual(["model"]);
+  });
+
+  it("switching_workspace_stops_watches", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 100 });
+    http.disk = [[doc.path, serializeFlow(doc).text]];
+    const p = runFlow(doc.path);
+    await pass(200);
+    await p;
+    const trace = out("a").traceId!;
+    await syncWorkspace("/other");
+    add(span(trace, "late"));
+    asked.mockClear();
+    await pass(10_000);
+    expect(asked).not.toHaveBeenCalled();
+    expect(useFlows.getState().responses).toEqual({});
+    await syncWorkspace(ROOT);
+    expect(out("a").journeyState).toBe("stopped");
+    expect(spanIds("a")).toBeUndefined();
+  });
+
+  it("follows at most 20 requests at once, and the oldest one still gets the spans of its grace period", async () => {
+    const steps = Array.from({ length: 22 }, (_, i) => step({ id: `s${i}`, url: "{{gw}}/x" }));
+    const doc = setup(steps, { services: SERVICES, graceMs: 1000 });
+    const p = runFlow(doc.path);
+    await pass(400);
+    expect(steps.map((s) => out(s.id).journeyState).filter((s) => s === "stopped")).toHaveLength(2);
+    expect([out("s0").journeyState, out("s1").journeyState, out("s2").journeyState]).toEqual(["stopped", "stopped", "live"]);
+    asked.mockClear();
+    await pass(250);
+    expect(new Set(asked.mock.calls.flat()).size).toBe(20);
+    // Sent after the watch gave way, but before the log lines are matched.
+    add(span(out("s0").traceId!, "server"));
+    await pass(1000);
+    await p;
+    expect(spanIds("s0")).toEqual(["server"]);
+    expect(records()[0].steps[0].hops).toEqual([{ alias: "gw", ms: 10, ok: true }]);
+  });
+
+  it("reads nothing when the receiver is off or the flow sends no trace headers", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/x" })], { injectHeaders: false });
+    await sendStep(doc.path, first(doc));
+    await pass(1000);
+    expect(out("a")).toMatchObject({ state: "passed", tracing: false });
+    useStore.setState({ otel: { port: null, fallback: false, error: "taken", spans: 0 } });
+    const doc2 = setup([step({ id: "a", url: "{{gw}}/x" })]);
+    await sendStep(doc2.path, first(doc2));
+    await pass(1000);
+    expect(out("a").journeyState).toBeUndefined();
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("keeps the spans of a request that got no answer", async () => {
+    http.handler = async () => {
+      await sleep(3000);
+      throw "Request to localhost:4000 timed out";
+    };
+    const doc = setup([step({ id: "a", url: "{{gw}}/slow" })]);
+    const p = sendStep(doc.path, first(doc));
+    await pass(100);
+    add(span(out("a").traceId!, "stuck"));
+    await pass(3000);
+    await p;
+    expect(out("a")).toMatchObject({ state: "error", journeyState: "live" });
+    expect(spanIds("a")).toEqual(["stuck"]);
+    await pass(6500);
+    expect(out("a").journeyState).toBe("done");
   });
 });
 
