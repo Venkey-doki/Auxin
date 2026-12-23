@@ -190,6 +190,13 @@ describe("passing traces on to a service's own Langfuse", () => {
     expect(proxy.mock.calls).toEqual([["https://cloud.langfuse.com"]]);
   });
 
+  it("uses the last of two rows for the same variable, as the started service does", () => {
+    const url = (...env: [string, string][]) => service(own, { env }).langfuseUrl;
+    expect(url(["LANGFUSE_HOST", "http://first.example"], ["LANGFUSE_HOST ", "http://last.example"], ["LANGFUSE_BASE_URL", ""])).toBe("http://last.example");
+    // Emptied by the last row, so the SDK goes on to the next variable.
+    expect(url(["LANGFUSE_BASE_URL", "http://first.example"], ["LANGFUSE_BASE_URL", ""], ["LANGFUSE_HOST", "http://last.example"])).toBe("http://last.example");
+  });
+
   it("goes by the order of the SDK's language", async () => {
     const host: [string, string] = ["LANGFUSE_HOST", "http://localhost:3000"];
     const baseurl: [string, string] = ["LANGFUSE_BASEURL", "https://us.cloud.langfuse.com"];

@@ -414,9 +414,10 @@ function langfuseState(d: DetectedService, o: ServiceOverride): Pick<Service, "l
 
 /** Where a service's own settings send its traces, without any login. Undefined if that isn't a web address. */
 function ownLangfuseUrl(d: DetectedService, o: ServiceOverride): string | undefined {
-  // A variable set here replaces the same one from .env or the shell, and no other.
-  const own = [...(o.env ?? []), ...(d.langfuseUrls ?? [])];
-  const set = (d.langfuseJs ? LANGFUSE_URLS_JS : LANGFUSE_URLS).map((k) => own.find(([x]) => x.trim() === k)?.[1].trim()).find(Boolean);
+  // A variable set here replaces the same one from .env or the shell, and no other. The last of two rows
+  // for one variable is the one the service is started with.
+  const own = new Map([...(d.langfuseUrls ?? []), ...(o.env ?? [])].map(([k, v]) => [k.trim(), v.trim()]));
+  const set = (d.langfuseJs ? LANGFUSE_URLS_JS : LANGFUSE_URLS).map((k) => own.get(k)).find(Boolean);
   try {
     // Without an address, every SDK version uses Langfuse's cloud.
     const url = new URL(set ?? "https://cloud.langfuse.com");
