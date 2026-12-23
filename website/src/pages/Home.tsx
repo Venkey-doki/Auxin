@@ -2,10 +2,8 @@ import { ArrowRight, BookOpen, Check, Copy, Download, ExternalLink, Play, Square
 import { motion, useInView, useReducedMotion, useScroll, useTransform } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import { Ident, Stamp, TicketButton, cx, type State } from "../components/ui";
+import { EASE, Ident, Rail, Stamp, TicketButton, cx, type State } from "../components/ui";
 import { OS_NAME, REPO_URL, SOURCE_COMMANDS, detectOS, downloadsFor, formatSize, useRelease, type OS, type ReleaseState } from "../lib/release";
-
-const EASE = [0.16, 1, 0.3, 1] as const;
 
 export function Home() {
   return (
@@ -225,26 +223,6 @@ function DemoControl() {
   );
 }
 
-/**
- * The steel rail the tickets hang from: a 4px bar on its own dark strip, with a clip
- * (the logo's device) wherever a ticket hangs. `clips` are Tailwind position classes.
- */
-function Rail({ clips, draw, flush }: { clips: string[]; draw: boolean; flush?: boolean }) {
-  return (
-    <div aria-hidden className={cx("relative bg-rail", flush ? "pt-0" : "pt-4")}>
-      <motion.div
-        className="h-1 origin-left rounded-[1px] bg-rail-bar"
-        initial={{ scaleX: draw ? 0 : 1 }}
-        animate={{ scaleX: 1 }}
-        transition={{ duration: 0.5, ease: EASE }}
-      />
-      {clips.map((c) => (
-        <span key={c} className={cx("absolute bottom-[-6px] z-10 h-[6px] w-7 -translate-x-1/2 rounded-b-[2px] bg-rail-bar", c)} />
-      ))}
-    </div>
-  );
-}
-
 function CopyLines({ lines }: { lines: string[] }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -368,7 +346,12 @@ function Uses() {
             </motion.li>
           ))}
         </ol>
-        <p className="mt-4 text-[12.5px] text-fg-3">Sample output.</p>
+        <div className="mt-4 flex flex-wrap items-baseline justify-between gap-3">
+          <p className="text-[12.5px] text-fg-3">Sample output.</p>
+          <Link to="/features" className="inline-flex items-center gap-1.5 text-[15px] font-semibold text-fg hover:underline">
+            Everything Auxin does <ArrowRight className="size-4" />
+          </Link>
+        </div>
       </div>
     </section>
   );
@@ -505,6 +488,9 @@ function Trace() {
         <p className="mt-3.5 max-w-[58ch] text-base leading-[1.6] text-fg-2">
           Hops measured from spans are drawn solid. Hops matched from log lines are dashed: they're approximate, and Auxin says so.
         </p>
+        <Link to="/features/trace" className="mt-6 inline-flex items-center gap-1.5 text-[15px] font-semibold text-fg hover:underline">
+          More on tracing <ArrowRight className="size-4" />
+        </Link>
       </div>
       <div ref={ref} className="overflow-hidden rounded-md border border-line bg-rail">
         <ol className="grid gap-2 p-3.5">

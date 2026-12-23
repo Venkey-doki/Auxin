@@ -7,6 +7,9 @@ import { motion, useReducedMotion } from "motion/react";
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Link } from "react-router";
 
+/** The site's one ease: a fast start that settles. */
+export const EASE = [0.16, 1, 0.3, 1] as const;
+
 export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
 
 export type State = "running" | "starting" | "stopped" | "crashed";
@@ -161,6 +164,26 @@ export function Command({ lines, label = "Copy commands" }: { lines: string[]; l
         {copied ? <Check className="text-ok" /> : <Copy />}
         {copied ? "Copied" : "Copy"}
       </button>
+    </div>
+  );
+}
+
+/**
+ * The steel rail the tickets hang from: a 4px bar on its own dark strip, with a clip
+ * (the logo's device) wherever a ticket hangs. `clips` are Tailwind position classes.
+ */
+export function Rail({ clips, draw, flush }: { clips: string[]; draw: boolean; flush?: boolean }) {
+  return (
+    <div aria-hidden className={cx("relative bg-rail", flush ? "pt-0" : "pt-4")}>
+      <motion.div
+        className="h-1 origin-left rounded-[1px] bg-rail-bar"
+        initial={{ scaleX: draw ? 0 : 1 }}
+        animate={{ scaleX: 1 }}
+        transition={{ duration: 0.5, ease: EASE }}
+      />
+      {clips.map((c) => (
+        <span key={c} className={cx("absolute bottom-[-6px] z-10 h-[6px] w-7 -translate-x-1/2 rounded-b-[2px] bg-rail-bar", c)} />
+      ))}
     </div>
   );
 }
