@@ -79,7 +79,7 @@ function Recent({ port }: { port: number }) {
     <div className="@container min-h-0 flex-1">
       {/* Side by side when there's room, else the opened trace goes below the list. */}
       <div className={cx("grid h-full", opened && "grid-rows-[minmax(0,2fr)_minmax(0,3fr)] @[860px]:grid-cols-2 @[860px]:grid-rows-[minmax(0,1fr)]")}>
-        <div className="min-h-0 overflow-y-auto py-1.5" aria-label="Recent traces">
+        <div className="@container min-h-0 overflow-y-auto py-1.5" aria-label="Recent traces">
           {recent.map((t) => {
             const service = serviceForSpan(services, t.service);
             const isOpen = t.traceId === openLine;
@@ -90,7 +90,7 @@ function Recent({ port }: { port: number }) {
                 aria-expanded={isOpen}
                 title={new Date(t.startMs).toLocaleString()}
                 className={cx(
-                  "grid w-full grid-cols-[60px_minmax(0,1fr)_minmax(0,130px)_60px_64px] items-center gap-3 px-5 py-1.5 text-left text-sm hover:bg-surface-2",
+                  "grid w-full grid-cols-[60px_minmax(0,3fr)_minmax(0,2fr)_60px_64px] items-center gap-3 px-5 py-1.5 text-left text-sm hover:bg-surface-2",
                   isOpen && "bg-surface-3 hover:bg-surface-3",
                 )}
               >
@@ -98,8 +98,10 @@ function Recent({ port }: { port: number }) {
                 <span className="flex min-w-0 items-center gap-2">
                   <span className="truncate text-fg">{t.rootName || "unnamed"}</span>
                   {t.error && (
-                    <span className="flex flex-none items-center gap-1 text-xs text-bad-soft">
-                      <CircleAlert className="size-3" aria-hidden /> Has errors
+                    <span className="flex flex-none items-center gap-1 text-xs text-bad-soft" title="Has errors">
+                      <CircleAlert className="size-3" aria-hidden />
+                      {/* Beside an opened trace the name needs the room. */}
+                      <span className="@max-[600px]:sr-only">Has errors</span>
                     </span>
                   )}
                 </span>
