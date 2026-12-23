@@ -315,9 +315,10 @@ function arrivedSpans(traceIds: string[]): Span[] {
 /** Traces in the order they came in, without those that read another one's message: they are part of its line. */
 function recentTraces(limit: number) {
   const here = spans.filter((s) => s.arrives <= Date.now()).map((s) => s.span);
-  const own = new Set(here.map((s) => s.traceId));
-  for (const s of here) if (s.links.some((l) => own.has(l.traceId))) own.delete(s.traceId);
-  return [...own]
+  const all = new Set(here.map((s) => s.traceId));
+  const readers = new Set(here.filter((s) => s.links.some((l) => all.has(l.traceId))).map((s) => s.traceId));
+  return [...all]
+    .filter((id) => !readers.has(id))
     .slice(-limit)
     .map((id) => sumUp(id)!)
     .sort((a, b) => b.startMs - a.startMs);
