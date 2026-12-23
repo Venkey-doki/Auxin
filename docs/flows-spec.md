@@ -39,7 +39,7 @@ A start fails when a service crashes, is stopped, isn't ready within 60 s (excep
 | listens on another port, which its log names | at once if its own port is taken or not known; else after 10 s, as this one may be for metrics |
 | listens on a single other port without a word (debuggers don't count) | after 2 s if its own port is taken or not known; else not |
 | listens on nothing, and no port is known for it | after 2 s. A port in its log that something else has is one it uses |
-| listens on nothing, and the system refused it a port ("address already in use"), or something else has the one it had last time | not until it listens somewhere. This is more than a hint: the start fails after 60 s |
+| listens on nothing, and the system refused it a port ("address already in use"), or something else has the one it had last time or, outside Auxin, was told to use | not until it listens somewhere. This is more than a hint: the start fails after 60 s |
 | finished with code 0 | if it was told no port, or left that one open, as `pg_ctl start` does |
 | finished with code 0, and its log says that its port is in use | no, it quit over that |
 
@@ -47,7 +47,7 @@ A start fails when a service crashes, is stopped, isn't ready within 60 s (excep
 - **The port shown,** used by flows and remembered, is the one it was told to use as soon as it listens there; else the one it does listen on. While its own is free, another is only remembered once the service got ready there, and never from outside Auxin.
 - **`docker compose up`.** Auxin asks Compose itself, with the service's own command and `ps` in place of `up`. It is ready once a container has been running for 2 s; if the command names services, all of them. A job is done when it has finished with code 0; one that failed keeps the command from being ready. With a `port` rule, a running container has to publish that port. The program inside may not take requests yet; a `log` rule can wait for that.
 - **`docker run -p 5433:5432`** is ready when port 5433 is open, whatever port its log gives.
-- **Outside Auxin** (`auxin run`, §5.0), a service isn't started again, and `log` means automatic, as its log can't be seen. If it runs the command that Auxin has for it, its port is only a hint, as its terminal may have given it another: a single other port will do after 2 s. With any other command, automatic means up for 2 s.
+- **Outside Auxin** (`auxin run`, §5.0), a service isn't started again, and `log` means automatic, as its log can't be seen. If it runs the command that Auxin has for it, its port is only a hint, as its terminal may have given it another: a single other port will do after 2 s. The start only fails over its port if something else has that and the service listens on nothing. With any other command, automatic means up for 2 s.
 
 **When the system can't say** what a service listens on (Windows, no `lsof`, or work done by processes elsewhere: Docker inside a script, Gradle's daemon, `sudo`), an open port counts as its own if it was told to use it or its log names it, unless another service is known to have it or the system refused it. This is weaker: a port that something else opens during the start counts too.
 
