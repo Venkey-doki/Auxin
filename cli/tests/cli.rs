@@ -948,6 +948,38 @@ mod with_the_app {
     }
 
     #[test]
+    fn an_interrupt_sent_from_elsewhere_reaches_the_command_in_its_terminal() {
+        let app = watching(json!([]));
+        let (child, screen) = start_in_its_own_terminal(app.perl("$SIG{INT} = sub { exit 5 }"));
+        read_to(&mut BufReader::new(screen.try_clone().unwrap()), "ready");
+        // By a program in another terminal, if in any, that stays: a shell does, and so does the program that shows a terminal.
+        let mut sender = Command::new("perl").args(["-e", "kill INT => shift; sleep 5", &child.id().to_string()]).spawn().unwrap();
+        assert_eq!(ended(child, screen).0, Some(5));
+        sender.kill().unwrap();
+        sender.wait().unwrap();
+    }
+
+    #[test]
+    fn a_signal_sent_to_everything_in_the_terminal_reaches_the_command_once() {
+        // `kill 0`, or a supervisor that stops all it has started: the command gets it without auxin's help.
+        const SCRIPT: &str = "alarm 20; my $signal = shift; my $run = fork; exec @ARGV unless $run; <STDIN>;
+            $SIG{$signal} = 'IGNORE'; kill $signal, 0; waitpid $run, 0; exit $? >> 8";
+        for signal in ["INT", "QUIT", "TERM", "HUP"] {
+            let app = watching(json!([]));
+            // Leaves a second after the last one, and says how many there were.
+            let run = app.perl(&format!("my $n = 40; $SIG{{ALRM}} = sub {{ exit $n }}; $SIG{{{signal}}} = sub {{ $n++; alarm 1 }}"));
+            let mut script = Command::new("perl");
+            script.args(["-e", SCRIPT, signal]).arg(run.get_program()).args(run.get_args()).env("AUXIN_SOCKET", app.socket());
+            hears_signals(&mut script);
+            let (child, mut screen) = start_in_its_own_terminal(script);
+            read_to(&mut BufReader::new(screen.try_clone().unwrap()), "ready");
+            screen.write_all(b"\n").unwrap();
+            assert_eq!(ended(child, screen).0, Some(41), "{signal}");
+            assert_eq!(app.asked("run.exit"), exits(41), "{signal}");
+        }
+    }
+
+    #[test]
     fn service_output_keeps_its_colours_but_cannot_move_the_cursor() {
         let app = App::start(|_, conn| {
             // Clears the screen, renames the window, jumps up a line and redraws the current one.
