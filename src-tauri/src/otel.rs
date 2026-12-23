@@ -831,7 +831,7 @@ fn flatten(req: ExportTraceServiceRequest) -> Vec<Span> {
                     trace_id: hex(&s.trace_id),
                     span_id: hex(&s.span_id),
                     parent_span_id: Some(hex(&s.parent_span_id)).filter(|p| !p.is_empty()),
-                    name: s.name,
+                    name: cut(redact(&s.name)),
                     kind: KINDS.get(s.kind as usize).unwrap_or(&KINDS[0]),
                     service: service.clone(),
                     scope: scope.clone(),
@@ -864,7 +864,7 @@ fn begun(s: Start) -> Option<Span> {
             None | Some("") => None,
             Some(parent) => Some(id(parent, 16)?),
         },
-        name: s.name,
+        name: cut(redact(&s.name)),
         kind: KINDS.iter().find(|k| k.eq_ignore_ascii_case(&s.kind)).unwrap_or(&KINDS[0]),
         service: Some(s.service).filter(|n| !n.is_empty()).unwrap_or_else(|| "unknown".into()).chars().take(MAX_NAME).collect(),
         scope: String::new(),
@@ -2191,6 +2191,20 @@ pub(crate) mod tests {
         let c = attr(&s, "gen_ai.c").unwrap();
         assert!(c.ends_with(CUT) && !c.contains("devp"), "{}", &c[MAX_VALUE - 40..]);
         assert!(s.attributes.iter().all(|(_, v)| v.capacity() <= MAX_VALUE + CUT.len()), "the memory of the full text is given back");
+    }
+
+    #[test]
+    fn the_name_of_a_span_is_masked_as_well() {
+        // The journey shows it as the step's text, and saves that with the run.
+        let name = "copy postgres://app:devpass@db/x to https://api.example.com/items?api_key=sk_live_1";
+        let masked = "copy postgres://••••@db/x to https://api.example.com/items?api_key=••••••";
+        let mut span = with_attrs(vec![]);
+        span.name = name.into();
+        assert_eq!(received(span.clone()).name, masked);
+        let start = begin(T1, ID, "web", serde_json::json!({ "name": name })).to_string();
+        assert_eq!(decode_starts(start.as_bytes(), false).unwrap()[0].name, masked);
+        span.name = "x".repeat(MAX_VALUE + 1);
+        assert_eq!(received(span).name, format!("{}{CUT}", "x".repeat(MAX_VALUE)));
     }
 
     #[test]
