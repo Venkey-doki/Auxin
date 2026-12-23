@@ -4,8 +4,9 @@
  *
  * SDKs name these things in three styles: Langfuse's, OpenTelemetry's GenAI names and
  * OpenInference's. A span can carry several, so every lookup lists them in that order of
- * trust. The GenAI names still change between releases; everything Auxin knows about any of
- * the three belongs in this file, checked against what real SDKs sent (fixtures/ai).
+ * trust. Pydantic AI adds a few of its own to GenAI's. The GenAI names still change between
+ * releases; everything Auxin knows about any of them belongs in this file, checked against what
+ * real SDKs sent (fixtures/ai).
  *
  * `input` and `output` are whole prompts and answers. Keep them on screen only: never in a
  * step's text, which run history saves.
@@ -66,9 +67,25 @@ export function aiInfo(s: Span): AiInfo | null {
     outputTokens:
       tokens(usage, "output", "completion_tokens") ??
       number(read("gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens", "llm.token_count.completion")),
-    costUsd: sum(cost.filter(([k]) => k === "total")) ?? sum(cost) ?? number(read("llm.cost.total")),
-    input: read("langfuse.observation.input", "gen_ai.input.messages", "gen_ai.tool.call.arguments", "gen_ai.retrieval.query.text", "input.value"),
-    output: read("langfuse.observation.output", "gen_ai.output.messages", "gen_ai.tool.call.result", "gen_ai.retrieval.documents", "output.value"),
+    costUsd: sum(cost.filter(([k]) => k === "total")) ?? sum(cost) ?? number(read("llm.cost.total", "operation.cost")),
+    input: read(
+      "langfuse.observation.input",
+      "gen_ai.input.messages",
+      "gen_ai.tool.call.arguments",
+      "gen_ai.retrieval.query.text",
+      "pydantic_ai.all_messages",
+      "tool_arguments",
+      "input.value",
+    ),
+    output: read(
+      "langfuse.observation.output",
+      "gen_ai.output.messages",
+      "gen_ai.tool.call.result",
+      "gen_ai.retrieval.documents",
+      "final_result",
+      "tool_response",
+      "output.value",
+    ),
     // A list, sent as [stop] or ["stop"].
     finishReason: read("gen_ai.response.finish_reasons", "llm.finish_reason")?.replace(/[[\]"]/g, "") || undefined,
     conversationId: read("gen_ai.conversation.id", "session.id"),
@@ -82,22 +99,45 @@ export function tokenCounts({ inputTokens, outputTokens }: AiInfo): string {
   return [...count(inputTokens, "in"), ...count(outputTokens, "out")].join(" · ");
 }
 
-/** Attributes with what was said to an agent, a model or a tool, or what came back. */
-const CONTENT = [
-  /^langfuse\.(observation|trace)\.(input|output)$/,
-  /^gen_ai\.(input\.messages|output\.messages|system_instructions|tool\.definitions|tool\.call\.(arguments|result))$/,
-  /^gen_ai\.(retrieval\.(query\.text|documents)|task\.(input|output))$/,
-  /^((input|output)\.value|traceloop\.entity\.(input|output))$/,
-  // One attribute per message or document, or per part of one. Only the parts named here say nothing.
-  /^(gen_ai\.(prompt|completion)|llm\.((input|output)_messages|prompts|completions|choices|tools|prompt_template|function_call)|(retrieval\.|reranker\.(input|output)_)documents|(input|output)\.(images|documents)|embedding\.embeddings)(\.(?!(.*[._])?(role|id|name|type|reason|score|version)$).*)?$/,
-  // A request's settings can have the system prompt among them.
-  /^(reranker\.query|llm\.invocation_parameters|traceloop\.prompt\.template(_variables(\..*)?)?)$/,
-  // The AI SDK's own names, before version 7.
-  /^ai\.(prompt(\..*)?|request\.text|response\.(text|object|reasoning|toolCalls)|toolCall\.(args|result)|values?)$/,
-];
+/** An attribute of this kind says that an AI library made the span, or added to it. */
+const AI_LIBRARY =
+  /^(gen_ai|llm|ai|langfuse|openinference|traceloop|pydantic_ai|crewai|mastra|mcp|gcp\.vertex\.agent|(in|out)put|retrieval|reranker|embedding)\./;
 
-/** Whether an attribute may hold a prompt or an answer. Those are only shown when asked for. */
-export const isContent = (name: string) => CONTENT.some((names) => names.test(name));
+/**
+ * What a name ends in when it only says how something was done: "llm.input_messages.0.message.role",
+ * "ai.settings.maxRetries". Not here: "system" and "user", which are also who said something.
+ */
+const PLAIN_WORDS = new Set(
+  (
+    "id name role type kind model provider version release environment operation status level reason reasons score index path " +
+    "count tokens temperature p k n seed penalty dimensions retries duration ms timestamp stream streaming"
+  ).split(" "),
+);
+const PLAIN_NAMES = [
+  // What every library says about its requests, queries and errors.
+  /^(http|url|server|client|net|network|rpc|messaging|error|exception)\./,
+  /^db\.(system|name|user|namespace|collection|operation|statement|query\.(text|summary))(\.|$)/,
+  /^(gen_ai|llm)\.system$|\.headers\./,
+  /(^|[._])(usage|token_count|cost)([._]|$)/,
+];
+/** The application names what comes after these, and it goes into a prompt or a tool. */
+const FILLED_IN = /(variables|arguments|args|context)\./;
+
+function isPlain(name: string): boolean {
+  if (FILLED_IN.test(name)) return false;
+  const lastWord = name.split(/[._]|(?=[A-Z])/).pop()!;
+  return PLAIN_WORDS.has(lastWord.toLowerCase()) || PLAIN_NAMES.some((names) => names.test(name));
+}
+
+/**
+ * The names of a span's attributes that may hold a prompt, an answer, or what went in and out of a
+ * tool. Those are only shown when asked for. Every AI library has names of its own for them, and
+ * new ones with each version, so in its spans everything counts that isn't known to be plain.
+ */
+export function contentOf({ attributes }: Span): Set<string> {
+  const names = attributes.map(([name]) => name);
+  return new Set(names.some((name) => AI_LIBRARY.test(name)) ? names.filter((name) => !isPlain(name)) : []);
+}
 
 /** The AI SDK's span around each round of an agent ("step 1"). It only groups what's inside. */
 export const isAgentRound = (read: Read) => read("gen_ai.operation.name") === "agent_step";

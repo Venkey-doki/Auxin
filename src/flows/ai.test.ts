@@ -6,16 +6,18 @@
  * - openllmetry-0.38: opentelemetry-instrumentation-openai 0.38.9 (the names GenAI had before)
  * - langfuse-5: langfuse 5.3.0 for Python, with its OpenAI wrapper
  * - openinference-0.1: openinference-instrumentation 0.1.86 and -openai 0.1.81
+ * - pydantic-ai-2: pydantic-ai-slim 2.84.0 (GenAI names and some of its own), with its FunctionModel as the model
  * To cover a newer SDK, capture it the same way; don't edit these by hand.
  */
 import { describe, expect, it } from "vitest";
 import type { Span } from "../lib/api";
-import { aiInfo, isContent } from "./ai";
+import { aiInfo, contentOf } from "./ai";
 import aiSdk6 from "./fixtures/ai/ai-sdk-6.json";
 import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
 import langfuse from "./fixtures/ai/langfuse-5.json";
 import openinference from "./fixtures/ai/openinference-0.1.json";
 import openllmetry from "./fixtures/ai/openllmetry-0.38.json";
+import pydanticAi from "./fixtures/ai/pydantic-ai-2.json";
 
 const spansOf = (fixture: unknown) => [...(fixture as Span[])].sort((a, b) => a.startMs - b.startMs);
 const infos = (fixture: unknown) => spansOf(fixture).map((s) => [s.name, aiInfo(s)]);
@@ -202,9 +204,32 @@ describe("what real SDKs send", () => {
       ],
     ]);
   });
+
+  it("Pydantic AI, which has names of its own for an agent's conversation and answer", () => {
+    const chat = { conversationId: expect.any(String) as string };
+    const model = { ...chat, role: "model", model: "gpt-4o", provider: "function", output: expect.stringContaining('"role":"assistant"') as string };
+    const agent = aiInfo(spansOf(pydanticAi)[0]);
+    expect(infos(pydanticAi)).toEqual([
+      ["invoke_agent planner", { ...chat, role: "agent", name: "planner", input: wholeConversation, output: ANSWER }],
+      [
+        "chat gpt-4o",
+        {
+          ...model,
+          inputTokens: 1240,
+          outputTokens: 310,
+          costUsd: 0.0062,
+          input: '[{"role":"user","parts":[{"type":"text","content":"Where is order 42?"}]}]',
+        },
+      ],
+      ["execute_tool search_orders", { ...chat, role: "tool", name: "search_orders", input: '{"query":"order 42"}', output: '{"id":42,"state":"shipped"}' }],
+      ["chat gpt-4o", { ...model, inputTokens: 1580, outputTokens: 24, costUsd: 0.00419, input: wholeConversation }],
+    ]);
+    // The conversation it keeps ends with the answer.
+    expect(agent?.input).toContain(ANSWER);
+  });
 });
 
-describe("isContent", () => {
+describe("contentOf", () => {
   // What was said in the captured runs. The names of agents and tools aren't content.
   const said = /Where is order|left the warehouse|shipped|ship within|"?query"?: ?"order|You help customers/;
 
@@ -214,15 +239,22 @@ describe("isContent", () => {
     ["langfuse-5", langfuse],
     ["openinference-0.1", openinference],
     ["openllmetry-0.38", openllmetry],
+    ["pydantic-ai-2", pydanticAi],
   ])("finds every attribute with something said in it: %s", (_, fixture) => {
-    const attributes = spansOf(fixture).flatMap((s) => s.attributes);
-    const names = (list: [string, string][]) => [...new Set(list.map(([k]) => k))].sort();
-    const missed = attributes.filter(([k, v]) => said.test(v) && !isContent(k));
-    expect(names(missed)).toEqual([]);
-    expect(attributes.some(([k]) => isContent(k))).toBe(true);
+    const spans = spansOf(fixture);
+    const missed = spans.flatMap((s) => s.attributes.filter(([k, v]) => said.test(v) && !contentOf(s).has(k)).map(([k]) => k));
+    expect(missed).toEqual([]);
+    expect(spans.some((s) => contentOf(s).size)).toBe(true);
+    // What Auxin itself reads of a span, texts aside, is worth seeing at once.
+    const wanted = /(model|name|role|type|kind|reasons?|(input|output|prompt|completion)_tokens|[._]id)$/;
+    const read = spans.flatMap((s) => [...contentOf(s)].filter((k) => wanted.test(k)));
+    expect(read).toEqual([]);
   });
 
-  // Names from the libraries' conventions. The captured runs don't have them, so no real payload backs these.
+  /** Whether an attribute of this name is hidden in a span of an AI library. */
+  const isHidden = (name: string) => contentOf(span({ "gen_ai.operation.name": "chat", [name]: "x" })).has(name);
+
+  // Names from the libraries' conventions and source. The captured runs don't have them, so no real payload backs these.
   it.each([
     "gen_ai.completion.0.tool_calls.0.arguments",
     "gen_ai.retrieval.documents",
@@ -253,8 +285,52 @@ describe("isContent", () => {
     "output.images.0.image.url",
     "input.documents.0.document.url",
     "output.documents.0.document.content",
+    // Pydantic AI 2.84, also with the names it used before.
+    "pydantic_ai.all_messages",
+    "final_result",
+    "tool_arguments",
+    "tool_response",
+    "model_request_parameters",
+    // ai 7.1 and @ai-sdk/otel 1.0
+    "ai.decision.state",
+    "ai.decision.answers",
+    "ai.extraction.fields",
+    "ai.documents",
+    "ai.response.files",
+    "ai.schema.description",
+    "ai.settings.context.name",
+    // OpenInference: openinference-semantic-conventions 0.1.48, -openai-agents 2.9
+    "embedding.text",
+    "input.audio.transcript",
+    "message_content.encrypted_content",
+    "metadata",
+    "tool.parameters",
+    // OpenLLMetry 0.64: opentelemetry-semantic-conventions-ai 0.5, -crewai, -llamaindex, traceloop-sdk
+    "crewai.agent.backstory",
+    "crewai.task.expected_output",
+    "gen_ai.completion.tool.result",
+    "gen_ai.guardrail.input",
+    "mcp.request.argument",
+    "mcp.response.value",
+    "tool.arguments",
+    "traceloop.prompt.template_variables.name",
+    // opentelemetry-util-genai 1.4, -openai-agents-v2 0.1
+    "gen_ai.evaluation.explanation",
+    "gen_ai.prompt.variables",
+    "gen_ai.speech.input_text",
+    "gen_ai.transcription.text",
+    // langfuse 5.3
+    "langfuse.experiment.item.expected_output",
+    // google-adk 2.17
+    "gcp.vertex.agent.llm_request",
+    "gcp.vertex.agent.llm_response",
+    "gcp.vertex.agent.tool_call_args",
+    // @mastra/otel-exporter 1.7
+    "mastra.workflow_step.output",
+    // One that nobody has thought of yet.
+    "acme.last_words",
   ])("%s is hidden too", (name) => {
-    expect(isContent(name)).toBe(true);
+    expect(isHidden(name)).toBe(true);
   });
 
   it.each([
@@ -283,8 +359,42 @@ describe("isContent", () => {
     "tool.name",
     "http.route",
     "db.query.text",
+    "db.statement",
+    "error.type",
+    "exception.message",
+    "server.address",
+    "url.full",
+    "agent_name",
+    "ai.model.provider",
+    "ai.response.finishReason",
+    "ai.settings.maxRetries",
+    "ai.telemetry.functionId",
+    "ai.usage.inputTokenDetails.cacheReadTokens",
+    "crewai.agent.role",
+    "gen_ai.conversation.id",
+    "gen_ai.openai.request.seed",
+    "gen_ai.request.max_tokens",
+    "gen_ai.request.temperature",
+    "gen_ai.request.top_p",
+    "gen_ai.response.finish_reasons",
+    "gen_ai.system",
+    "langfuse.observation.cost_details",
+    "llm.cost.prompt_details.cache_read",
+    "llm.token_count.prompt",
+    "mcp.method.name",
+    "operation.cost",
+    "session.id",
+    "traceloop.entity.path",
+    "user.id",
   ])("%s stays in sight", (name) => {
-    expect(isContent(name)).toBe(false);
+    expect(isHidden(name)).toBe(false);
+  });
+
+  it("hides nothing in the span of any other library, whatever its names are", () => {
+    expect(contentOf(span({ "http.route": "/orders", "orders.note": "ring twice", final_result: "ok" }))).toEqual(new Set());
+    // Known by one name, of any of the libraries, also where `aiInfo` sees no agent, model or tool.
+    for (const name of ["ai.operationId", "input.value", "traceloop.span.kind", "langfuse.observation.type", "gcp.vertex.agent.event_id"])
+      expect(contentOf(span({ [name]: "x", final_result: "42" }))).toContain("final_result");
   });
 });
 

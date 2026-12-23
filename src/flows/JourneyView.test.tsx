@@ -13,6 +13,7 @@ import { appendLogs, clearLogs } from "../state/logs";
 import { useStore } from "../state/store";
 import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
 import openinference from "./fixtures/ai/openinference-0.1.json";
+import pydanticAi from "./fixtures/ai/pydantic-ai-2.json";
 import { buildJourney, type JourneyStep } from "./journey";
 import { JourneyView, type JourneyViewProps } from "./JourneyView";
 
@@ -414,6 +415,7 @@ describe("agents, models and tools", () => {
   it.each([
     ["GenAI", aiSdk7],
     ["OpenInference", openinference],
+    ["Pydantic AI", pydanticAi],
   ])("no prompt or answer is on screen until it's opened (%s)", async (_, fixture) => {
     const secret = /order 42|warehouse|shipped/;
     const steps = buildJourney(fixture as unknown as Span[], []);
