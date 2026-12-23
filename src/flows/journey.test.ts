@@ -819,6 +819,45 @@ describe("journey shape", () => {
     expect(texts(steps)).toEqual(["user-service: received POST /users", "api: cron"]);
   });
 
+  it("waiting before a step and waiting after it are different steps", () => {
+    // A worker that restores the message's context sends to a second queue, which nobody reads.
+    const steps = buildJourney(
+      [span({ ...sqsSend, spanId: "send1" }), span({ ...kafka("send", "invoices"), service: "worker", parentSpanId: "send1", startMs: 101 })],
+      [T1],
+    );
+    expect(steps.map((s) => s.text)).toEqual([
+      'sent a message to "emails" (SQS)',
+      'waited 100 ms in "emails"',
+      'sent a message to "invoices" (Kafka)',
+      "nobody has picked it up yet",
+    ]);
+    expect(new Set(steps.map((s) => s.id)).size).toBe(4);
+  });
+
+  it("reading a message from another request's work stays in the story, without that work", () => {
+    // Trace 2 handled a message from a request that isn't here, then sent the one trace 3 reads.
+    const theirs = [
+      span({ ...kafka("process"), traceId: T2, spanId: "read2", service: "billing", links: [{ traceId: T1, spanId: "gone" }] }),
+      span({ ...kafka("send", "invoices"), traceId: T2, spanId: "send2", parentSpanId: "read2", service: "billing", startMs: 1 }),
+      span({ ...ioredis("set theirs 1"), traceId: T2, parentSpanId: "read2", service: "billing", startMs: 2 }),
+    ];
+    const mine = (p: Part) => span({ traceId: T3, service: "mailer", ...p });
+    const read: Part = { name: "read", kind: "consumer", spanId: "read3", startMs: 10, links: [{ traceId: T2, spanId: "send2" }] };
+    const work = mine({ ...pg("INSERT INTO invoices"), parentSpanId: "read3", startMs: 11 });
+    const outline = (spans: Span[]) => buildJourney([...theirs, ...spans], [T3]).map((s) => [s.depth, s.text]);
+
+    expect(outline([mine(read), work])).toEqual([
+      [0, 'picked up a message from "invoices" (Kafka)'],
+      [1, "saved in postgres (INSERT invoices)"],
+    ]);
+    const inbox = mine({ ...httpServer("/inbox"), spanId: "inbox", startMs: 5, durationMs: 20 });
+    expect(outline([inbox, mine({ ...read, parentSpanId: "inbox" }), work])).toEqual([
+      [0, "received POST /inbox"],
+      [1, 'picked up a message from "invoices" (Kafka)'],
+      [2, "saved in postgres (INSERT invoices)"],
+    ]);
+  });
+
   it("without a trace of its own, every span belongs", () => {
     expect(buildJourney([receive], [])).toHaveLength(1);
     expect(buildJourney([], [T1])).toEqual([]);
@@ -1051,6 +1090,56 @@ describe("odd spans", () => {
         .flatMap((s) => s.spans.map((x) => x.name))
         .sort(),
     ).toEqual(["a", "b", "c", "d", "itself"]);
+  });
+
+  it("two calls that each claim to have made the other still end", () => {
+    const call = (spanId: string, parentSpanId: string) => span({ ...httpClient("http://localhost:4001/"), spanId, parentSpanId, startMs: 3, durationMs: 9 });
+    const steps = buildJourney([span({ ...httpServer(), service: "billing", parentSpanId: "a", startMs: 1 }), call("b", "a"), call("a", "b")], [T1]);
+    expect(steps.flatMap((s) => s.spans)).toHaveLength(3);
+  });
+
+  it("a call of this request's own shows even when its answer claims another request as its parent", () => {
+    const theirs = { ...kafka("process"), traceId: T2, spanId: "theirs", links: [{ traceId: "d".repeat(32), spanId: "gone" }] };
+    const answer = { ...httpServer("/charge"), traceId: T2, parentSpanId: "theirs", service: "billing", startMs: 2, links: [{ traceId: T1, spanId: "call" }] };
+    const steps = buildJourney([span(theirs), span({ ...httpClient("http://localhost:4001/charge"), spanId: "call", startMs: 1 }), span(answer)], [T1]);
+    expect(steps.map((s) => [s.depth, s.parentId, s.text, s.spans.length])).toEqual([[0, null, "received POST /charge", 2]]);
+  });
+
+  it("whatever led to what, it ends, no two steps share an id, and nothing of the request is lost", () => {
+    let seed = 1; // Always the same "random" spans, so a failure can be repeated.
+    const any = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const parts = [
+      httpClient("http://localhost:4001/"),
+      httpServer(),
+      sqsSend,
+      sqsReceive,
+      kafka("process"),
+      kafka("poll"),
+      ioredis("get a"),
+      pg("SELECT 1"),
+      {},
+    ];
+    for (let round = 0; round < 5000; round++) {
+      const ids = Array.from({ length: 2 + any(7) }, (_, i) => ({ traceId: [T1, T2, T3][any(3)], spanId: `s${i}` }));
+      const spans = ids.map((id) =>
+        span({
+          ...parts[any(parts.length)],
+          ...id,
+          parentSpanId: `s${any(8)}`,
+          service: any(2) ? "api" : "worker",
+          startMs: any(9),
+          durationMs: any(9),
+          status: any(2) ? "unset" : "error",
+          links: [[], [ids[any(ids.length)]], [{ traceId: "d".repeat(32), spanId: "gone" }]][any(3)],
+        }),
+      );
+      const steps = buildJourney(spans, [T1]);
+      const shown = new Set(steps.map((s) => s.id));
+      const behind = new Set(steps.flatMap((s) => s.spans));
+      expect(shown.size).toBe(steps.length);
+      expect(steps.filter((s) => s.parentId && !shown.has(s.parentId))).toEqual([]);
+      expect(spans.filter((s) => s.traceId === T1 && !behind.has(s))).toEqual([]);
+    }
   });
 
   it("the same span sent twice shows once, as last sent", () => {

@@ -317,9 +317,19 @@ function owner(n: Node): Node {
   return n;
 }
 
-/** Makes `n` part of `p`'s step, unless `p` already is part of `n`'s. */
+/** Makes `n` part of `p`'s step, unless it's part of one already or `p` is part of its own. Either would make a loop. */
 function join(n: Node, p: Node) {
-  if (owner(p) !== n) n.into = p;
+  if (!n.into && owner(p) !== n) n.into = p;
+}
+
+/** Whether `n` is part of another request's work: a foreign reader comes before any span of this request's own. */
+function isHidden(n: Node, own: Set<string>): boolean {
+  const seen = new Set<Node>();
+  for (let at: Node | undefined = n; at && !own.has(at.span.traceId) && !seen.has(at); at = at.cause) {
+    if (at.foreign) return true;
+    seen.add(at);
+  }
+  return false;
 }
 
 /** Every span once, with where it came from and which step it's part of. */
@@ -341,11 +351,17 @@ function connect(spans: Span[], own: Set<string>): Node[] {
     n.cause = (isReader && n.origins.find((o) => o.kind === "sent")) || n.origins[0];
     n.foreign = isReader && own.size > 0 && !own.has(traceId) && links.length > 0 && links.every((l) => !traces.has(l.traceId));
   }
+  // What another request did isn't shown, so a message this one read from there doesn't move
+  // the reading: it stays where its own trace puts it.
+  for (const n of nodes) {
+    if (n.cause && own.has(n.span.traceId) && isHidden(n.cause, own)) n.cause = n.origins.find((o) => !isHidden(o, own));
+  }
 
   for (const n of nodes) {
     if (n.foreign) continue;
-    if (n.kind === "picked-up" && !n.target && n.cause?.target?.kind === "queue") {
-      n.target = n.cause.target;
+    const message = n.kind === "picked-up" && !n.target ? n.origins.find((o) => o.target?.kind === "queue") : undefined;
+    if (message?.target) {
+      n.target = message.target;
       n.text = messageText("picked-up", n.target);
     }
     // Two ends of one stop: a call and its handling, or the poll that returned a message and
@@ -360,7 +376,7 @@ function connect(spans: Span[], own: Set<string>): Node[] {
       // One call can be several spans itself (Python's requests over urllib3); the outermost stands for it.
       let call = first;
       while (call.into?.kind === call.kind && isInside(call, call.into)) call = call.into;
-      if (!call.into) join(call, n);
+      join(call, n);
       if (p === first) n.cause = call.cause;
     } else if (p) {
       const inside = isInside(n, p);
@@ -396,6 +412,7 @@ function fillIn(outer: Node, inner: AiInfo) {
  */
 export function buildJourney(spans: Span[], ownTraceIds: string[]): JourneyStep[] {
   const own = new Set(ownTraceIds.map((t) => t.toLowerCase()));
+  const isOwn = (s: Span) => own.has(s.traceId);
   const nodes = connect(spans, own);
   const parts = new Map<Node, Span[]>();
   const children = new Map<Node | undefined, Node[]>();
@@ -421,7 +438,7 @@ export function buildJourney(spans: Span[], ownTraceIds: string[]): JourneyStep[
       if (placed.has(node)) continue;
       placed.add(node);
       const step = toStep(node, parent, parts.get(node)!);
-      const hidden = next.hidden || node.foreign;
+      const hidden = node.foreign || (next.hidden && !step.spans.some(isOwn));
       if (!hidden) {
         const reader = parent?.kind === "sent" ? `${parent.id} ${step.service}` : null;
         if (parent && reader && !readers.has(reader)) steps.push(...waitBefore(step, parent));
@@ -429,11 +446,10 @@ export function buildJourney(spans: Span[], ownTraceIds: string[]): JourneyStep[
         steps.push(step);
         if (step.kind === "sent" && step.state === "ok" && !answered.has(node)) unread.push(step);
       }
-      for (const child of [...(children.get(node) ?? [])].reverse()) todo.push({ node: child, parent: step, hidden });
+      for (const child of [...(children.get(node) ?? [])].reverse()) todo.push({ node: child, parent: hidden ? null : step, hidden });
     }
   };
-  const isOwn = (n: Node) => Number(own.has(n.span.traceId));
-  for (const root of (children.get(undefined) ?? []).sort((a, b) => isOwn(b) - isOwn(a))) place(root);
+  for (const root of (children.get(undefined) ?? []).sort((a, b) => Number(isOwn(b.span)) - Number(isOwn(a.span)))) place(root);
   // Spans that lead only to each other (a broken exporter, say) have no root to be reached from.
   for (const n of nodes) if (owner(n) === n) place(n);
 
@@ -473,10 +489,15 @@ function waitBefore(step: JourneyStep, sent: JourneyStep): JourneyStep[] {
   return [{ ...waiting(sent), id: `${step.id}:wait`, text, endMs: step.startMs, state: "ok" }];
 }
 
-const nobodyYet = (sent: JourneyStep): JourneyStep => ({ ...waiting(sent), text: "nobody has picked it up yet", endMs: null, state: "running" });
+const nobodyYet = (sent: JourneyStep): JourneyStep => ({
+  ...waiting(sent),
+  id: `${sent.id}:unread`,
+  text: "nobody has picked it up yet",
+  endMs: null,
+  state: "running",
+});
 
 const waiting = (sent: JourneyStep) => ({
-  id: `${sent.id}:wait`,
   parentId: sent.id,
   depth: sent.depth + 1,
   kind: "wait" as const,
