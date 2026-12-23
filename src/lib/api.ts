@@ -57,6 +57,8 @@ export interface Span {
   statusMessage: string | null;
   attributes: [string, string][];
   links: { traceId: string; spanId: string }[];
+  /** What happened during the span; some AI SDKs put prompts and errors here. */
+  events?: { name: string; timeMs: number; attributes: [string, string][] }[];
 }
 
 /** The built-in OTLP/HTTP receiver: its port, or why it isn't running. */
