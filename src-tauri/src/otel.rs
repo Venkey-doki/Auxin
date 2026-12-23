@@ -12,7 +12,7 @@ use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use opentelemetry_proto::tonic::common::v1::{AnyValue, any_value::Value};
 use prost::Message as _;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
 use std::convert::Infallible;
 use std::io::Read as _;
 use std::net::Ipv4Addr;
@@ -25,6 +25,9 @@ pub const PORTS: [u16; 2] = [4318, 4319];
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const MAX_SPANS: usize = 50_000;
 const MAX_ATTRS: usize = 40;
+/// How far links are followed from the traces asked for: queues in a row, and traces in all.
+const MAX_LEVELS: usize = 8;
+const MAX_TRACES: usize = 200;
 const KINDS: [&str; 6] = ["unspecified", "internal", "server", "client", "producer", "consumer"];
 const STATUSES: [&str; 3] = ["unset", "ok", "error"];
 const SECRET_KEYS: [&str; 5] = ["authorization", "cookie", "password", "secret", "token"];
@@ -74,6 +77,8 @@ struct Store {
     traces: HashMap<String, Vec<Span>>,
     /// Trace ids in order of first receipt, for eviction.
     order: VecDeque<String>,
+    /// Trace id → stored traces with a span that links to it.
+    linked_from: HashMap<String, HashSet<String>>,
 }
 
 impl OtelState {
@@ -83,8 +88,11 @@ impl OtelState {
 
     fn insert(&self, spans: Vec<Span>) {
         let mut g = self.0.lock().unwrap();
-        let Store { status, traces, order } = &mut *g;
+        let Store { status, traces, order, linked_from } = &mut *g;
         for span in spans {
+            for link in &span.links {
+                linked_from.entry(link.trace_id.clone()).or_default().insert(span.trace_id.clone());
+            }
             traces
                 .entry(span.trace_id.clone())
                 .or_insert_with(|| {
@@ -97,28 +105,46 @@ impl OtelState {
         while status.spans > MAX_SPANS
             && let Some(oldest) = order.pop_front()
         {
-            status.spans -= traces.remove(&oldest).map_or(0, |t| t.len());
-        }
-    }
-
-    /// Every span of `trace_ids`, plus the traces linked one level away in either
-    /// direction (a message consumer links to its producer's span), sorted by start.
-    pub fn spans_for(&self, trace_ids: &[String]) -> Vec<Span> {
-        let g = self.0.lock().unwrap();
-        let wanted: HashSet<String> = trace_ids.iter().map(|t| t.to_lowercase()).collect();
-        let mut ids = wanted.clone();
-        for (id, spans) in &g.traces {
-            for link in spans.iter().flat_map(|s| &s.links) {
-                if wanted.contains(id) {
-                    ids.insert(link.trace_id.clone());
-                }
-                if wanted.contains(&link.trace_id) {
-                    ids.insert(id.clone());
+            linked_from.remove(&oldest);
+            for span in traces.remove(&oldest).unwrap_or_default() {
+                status.spans -= 1;
+                for link in span.links {
+                    if let Entry::Occupied(mut from) = linked_from.entry(link.trace_id) {
+                        from.get_mut().remove(&oldest);
+                        if from.get().is_empty() {
+                            from.remove();
+                        }
+                    }
                 }
             }
         }
-        let mut out: Vec<Span> = ids.iter().filter_map(|id| g.traces.get(id)).flatten().cloned().collect();
-        out.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
+    }
+
+    /// Every span of `trace_ids`, plus the traces their messages led to, through several queues
+    /// (a message consumer links to its producer's span), and the traces they link to
+    /// themselves, one level back. Sorted by start.
+    pub fn spans_for(&self, trace_ids: &[String]) -> Vec<Span> {
+        let g = self.0.lock().unwrap();
+        let wanted: HashSet<String> = trace_ids.iter().map(|t| t.to_lowercase()).collect();
+        let mut ids: HashSet<&str> = wanted.iter().map(String::as_str).collect();
+        let mut level: Vec<&str> = ids.iter().copied().collect();
+        let started = |id: &str| g.traces.get(id).and_then(|t| t.first()).map_or(0.0, |s| s.start_ms);
+        for _ in 0..MAX_LEVELS {
+            let from = level.iter().filter_map(|&id| g.linked_from.get(id)).flatten().map(String::as_str);
+            let mut next: Vec<(f64, &str)> = from.filter(|id| !ids.contains(id)).map(|id| (started(id), id)).collect();
+            // Earliest first, so that a request with too many traces shows the same ones on every read.
+            next.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+            next.dedup();
+            next.truncate(MAX_TRACES.saturating_sub(ids.len()));
+            level = next.into_iter().map(|(_, id)| id).collect();
+            ids.extend(&level);
+        }
+        // Back from the wanted traces only: a batch reader's other senders are other requests.
+        for span in wanted.iter().filter_map(|id| g.traces.get(id)).flatten() {
+            ids.extend(span.links.iter().map(|l| l.trace_id.as_str()));
+        }
+        let mut out: Vec<Span> = ids.iter().filter_map(|&id| g.traces.get(id)).flatten().cloned().collect();
+        out.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms).then_with(|| a.trace_id.cmp(&b.trace_id)));
         out
     }
 }
@@ -493,30 +519,110 @@ mod tests {
         assert!(port.is_none() && error.contains(&format!("127.0.0.1:{busy}")), "{error}");
     }
 
-    #[test]
-    fn store_evicts_oldest_traces() {
-        let state = OtelState::default();
-        let span = |trace: usize| Span {
-            trace_id: format!("{trace:032x}"),
+    fn tid(n: usize) -> String {
+        format!("{n:032x}")
+    }
+
+    /// A span of trace `trace` that links to the traces `links`.
+    fn linked(trace: usize, links: &[usize]) -> Span {
+        Span {
+            trace_id: tid(trace),
             span_id: "0000000000000001".into(),
             parent_span_id: None,
             name: String::new(),
             kind: "internal",
             service: "s".into(),
-            start_ms: 0.0,
+            start_ms: trace as f64,
             duration_ms: 0.0,
             status: "unset",
             status_message: None,
             attributes: vec![],
-            links: vec![],
-        };
+            links: links.iter().map(|&l| Link { trace_id: tid(l), span_id: "0000000000000001".into() }).collect(),
+        }
+    }
+
+    /// The traces asking for `trace` returns, one entry per span.
+    fn traces_for(state: &OtelState, trace: usize) -> Vec<usize> {
+        state.spans_for(&[tid(trace)]).iter().map(|s| usize::from_str_radix(&s.trace_id, 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn store_evicts_oldest_traces() {
+        let state = OtelState::default();
         // 5,001 traces of 10 spans: the first one received has to go.
         for t in 0..=MAX_SPANS / 10 {
-            state.insert((0..10).map(|_| span(t)).collect());
+            state.insert((0..10).map(|_| linked(t, &[])).collect());
         }
         assert_eq!(state.status().spans, MAX_SPANS);
-        assert!(state.spans_for(&[format!("{:032x}", 0)]).is_empty());
-        assert_eq!(state.spans_for(&[format!("{:032x}", 1)]).len(), 10);
+        assert!(state.spans_for(&[tid(0)]).is_empty());
+        assert_eq!(state.spans_for(&[tid(1)]).len(), 10);
+    }
+
+    #[test]
+    fn follows_a_chain_of_queues() {
+        let state = OtelState::default();
+        // The last worker's spans arrive first, as they can when each service exports on its own timer.
+        state.insert(vec![linked(3, &[2]), linked(4, &[])]);
+        state.insert(vec![linked(2, &[1])]);
+        state.insert(vec![linked(1, &[])]);
+        assert_eq!(traces_for(&state, 1), [1, 2, 3]);
+        // Backward is one level only: trace 3 brings the one it links to, not that one's sender.
+        assert_eq!(traces_for(&state, 3), [2, 3]);
+        assert_eq!(traces_for(&state, 2), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_batch_reader_does_not_pull_in_other_requests() {
+        let state = OtelState::default();
+        // Trace 9 read messages from requests 1 and 2 at once, and its own message went to 10.
+        state.insert(vec![linked(1, &[]), linked(2, &[]), linked(9, &[1, 2]), linked(10, &[9]), linked(11, &[2])]);
+        assert_eq!(traces_for(&state, 1), [1, 9, 10]);
+        // Asking for the batch itself shows both senders, but not what else they caused.
+        assert_eq!(traces_for(&state, 9), [1, 2, 9, 10]);
+    }
+
+    #[test]
+    fn link_cycles_end() {
+        let state = OtelState::default();
+        state.insert(vec![linked(1, &[2, 1]), linked(2, &[1])]);
+        assert_eq!(traces_for(&state, 1), [1, 2]);
+        assert_eq!(state.spans_for(&[tid(1), tid(2), tid(1)]).len(), 2);
+    }
+
+    #[test]
+    fn following_links_has_limits() {
+        let state = OtelState::default();
+        state.insert((1..=20).map(|t| linked(t, &[t - 1])).collect());
+        assert_eq!(traces_for(&state, 1), (1..=1 + MAX_LEVELS).collect::<Vec<_>>());
+
+        // One request that fans out to more traces than are shown: the first ones, and the same ones each
+        // time, or a step that is read repeatedly would seem to change.
+        let state = OtelState::default();
+        state.insert(vec![linked(1, &[])]);
+        for t in 2..=MAX_TRACES + 50 {
+            state.insert(vec![linked(t, &[1])]);
+        }
+        let first: Vec<usize> = (1..=MAX_TRACES).collect();
+        assert_eq!(traces_for(&state, 1), first);
+        state.insert((1000..2000).map(|t| linked(t, &[1])).collect());
+        assert_eq!(traces_for(&state, 1), first);
+    }
+
+    #[test]
+    fn evicted_traces_leave_no_links() {
+        let state = OtelState::default();
+        // 1 and 2 link to each other, 2 also to a trace that never arrives, and 3 (which stays) to 1.
+        state.insert(vec![linked(1, &[2]), linked(2, &[1, 99]), linked(3, &[1, 2])]);
+        state.insert((0..MAX_SPANS - 1).map(|_| linked(4, &[3])).collect());
+        assert_eq!(state.status().spans, MAX_SPANS);
+        {
+            let g = state.0.lock().unwrap();
+            let left: Vec<_> = g.linked_from.iter().flat_map(|(to, from)| from.iter().map(move |f| (to.clone(), f.clone()))).collect();
+            assert_eq!(left, [(tid(3), tid(4))]);
+            assert_eq!(g.linked_from.len(), 1, "no empty sets are left behind");
+        }
+        assert!(state.spans_for(&[tid(1)]).is_empty());
+        assert_eq!(state.spans_for(&[tid(3)]).len(), MAX_SPANS);
     }
 
     /// Two services instrumented by the real OpenTelemetry Node SDK (fixtures/otel, `npm ci` there first)
