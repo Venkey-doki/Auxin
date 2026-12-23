@@ -14,14 +14,31 @@ export function uid(prefix = ""): string {
 const ANNOUNCE = /\b(listening|listen|running on|started|serving|server|ready|available)\b|\b(local|network):/i;
 const PORT_URL = /(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d{2,5})\b/;
 const PORT_WORD = /\bport\s*[:=]?\s*(\d{2,5})\b/i;
+/** The gaps are short, so a long line costs little. */
+const TAKEN = [
+  /\bEADDRINUSE\b|\blisten EACCES\b/,
+  /\b(port|address)\b.{0,40}\b(in use|being used|not available|already allocated)\b/i,
+  /\balready (running|listening|started)\b.{0,40}\bport\b/i,
+  /\bconnection in use:/i, // Gunicorn
+  /\bonly one usage of each socket address\b/i, // Windows
+  /\bidentify and stop the process\b/i, // Spring Boot
+];
+
+/**
+ * Whether a line says that the service can't have the port it wants ("Something is already running
+ * on port 3000"). A debugger's port doesn't count: the service runs on without it.
+ */
+export function saysPortTaken(plain: string): boolean {
+  return TAKEN.some((r) => r.test(plain)) && !/\b(debugger|inspector|e-?mail)\b/i.test(plain);
+}
 
 /**
  * Pulls the port a dev server announces ("Listening on http://localhost:3000").
- * Only announcement lines count, so "Connected to Redis at :6379" is ignored; so is Node's
- * "Debugger listening on ws://127.0.0.1:9229".
+ * Only announcement lines count, so "Connected to Redis at :6379" is ignored; so are Node's
+ * "Debugger listening on ws://127.0.0.1:9229" and a port that is taken.
  */
 export function detectPort(plain: string): number | undefined {
-  if (!ANNOUNCE.test(plain) || /\b(connect(ed|ing)?|to redis|database|db at|debugger)\b/i.test(plain)) return undefined;
+  if (!ANNOUNCE.test(plain) || /\b(connect(ed|ing)?|to redis|database|db at|debugger)\b/i.test(plain) || saysPortTaken(plain)) return undefined;
   const m = PORT_URL.exec(plain) || PORT_WORD.exec(plain);
   if (!m) return undefined;
   const n = Number(m[1]);

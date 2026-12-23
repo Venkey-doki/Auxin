@@ -19,7 +19,7 @@ It must work for any project:
 
 | Rule | Ready when |
 |---|---|
-| automatic (default) | its port accepts connections; without a known port, it has stayed up for 2 s or finished with code 0 |
+| automatic (default) | its port accepts connections; without a known port, it has stayed up for 2 s or finished with code 0, and its log doesn't say that a port is taken |
 | `port` | that port accepts connections |
 | `log` | it printed this text since it was started |
 | `delay` | that much time has passed |
@@ -28,8 +28,10 @@ It must work for any project:
 A start ends early, saying why and what never started, when a service crashes or is stopped, isn't ready within 60 s (except with `delay`), or would need a port another program holds. That goes for a service that was ready already, too, as long as others are still waited for. Services already started keep running. A service that has been up for over 60 s counts as ready, unless its rule is `exit`.
 
 - A service that finished cleanly but left its port open is up, not blocked by that port: `docker compose up -d` ends while its containers carry on. Auxin only knows this about runs since it was opened.
-- The port a service had last time is only a guess, as dev servers move on to the next free one. When it's in use, the service is started anyway, and is ready once it says which port it uses and that one accepts connections.
-- A start keeps the order and rules it began with; changes apply from the next one.
+- The port a service had last time is only a guess, as dev servers move on to the next free one. When it's in use, the service is started anyway, and is ready once it says which port it uses and that one accepts connections. A line like "Port 3000 is in use" never counts as saying so. If the service quits or runs out of time after such a line, the message quotes it.
+- `docker run -p 5433:5432` is on port 5433, whatever port its log gives. With `docker compose up`, which can publish a port as another one, a container announcing its port is enough.
+- A service restarted during a start has to be ready again before the next stage starts.
+- A start keeps the order and rules it began with; changes apply from the next one. A service runs with the command and variables it has when its turn comes.
 
 ## 2. Files and storage
 
