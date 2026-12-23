@@ -1,9 +1,10 @@
 import { create } from "zustand";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { api, type OtelStatus } from "../lib/api";
-import type { Config, DetectedService, Group, GroupLayout, Runtime, Service, ServiceOverride, View, Workspace } from "../lib/types";
+import type { Config, DetectedService, Group, GroupLayout, ReadyRule, Runtime, Service, ServiceOverride, View, Workspace } from "../lib/types";
 import { basename, detectPort, hashColor, uid } from "../lib/util";
-import { appendLogs, systemLog } from "./logs";
+import { launchStages, normalizeStages, type LaunchResult } from "./launch";
+import { appendLogs, getLogs, systemLog } from "./logs";
 
 export interface Toast {
   id: string;
@@ -25,6 +26,8 @@ interface State {
   sidebarCollapsed: boolean;
   /** The OpenTelemetry receiver, once known. */
   otel: OtelStatus | null;
+  /** Groups being started, by group id: the current stage (from 1) and the ids of the services it waits for. */
+  launches: Record<string, { stage: number; of: number; waitingFor: string[] }>;
 }
 
 const EMPTY: Config = { version: 1, workspaces: [], activeWorkspaceId: null };
@@ -41,6 +44,7 @@ export const useStore = create<State>(() => ({
   paletteOpen: false,
   sidebarCollapsed: readPref("auxin.sidebarCollapsed") === "1",
   otel: null,
+  launches: {},
 }));
 
 function readPref(key: string): string | null {
@@ -284,6 +288,7 @@ export async function boot() {
 }
 
 export async function openWorkspace(root: string) {
+  cancelStarts();
   const s = get();
   let ws = s.config.workspaces.find((w) => w.root === root);
   if (!ws) {
@@ -296,6 +301,7 @@ export async function openWorkspace(root: string) {
 }
 
 export function forgetWorkspace(id: string) {
+  if (id === get().config.activeWorkspaceId) cancelStarts();
   set((s) => {
     const workspaces = s.config.workspaces.filter((w) => w.id !== id);
     const active = s.config.activeWorkspaceId === id ? (workspaces[0]?.id ?? null) : s.config.activeWorkspaceId;
@@ -352,6 +358,11 @@ export function removeManualService(id: string) {
   set({ view: { type: "overview" } });
 }
 
+/** Where each service's latest run begins in its log. */
+const runStart = new Map<string, { seq: number; ts: number }>();
+/** Services stopped while their process was still being created, when there is nothing to stop yet. */
+const stopOnceStarted = new Set<string>();
+
 export async function startService(id: string): Promise<boolean> {
   const svc = serviceById(id);
   if (!svc) return false;
@@ -364,9 +375,16 @@ export async function startService(id: string): Promise<boolean> {
   set((s) => ({
     runtime: { ...s.runtime, [id]: { ...s.runtime[id], status: "starting", startedAt: Date.now(), code: undefined, error: undefined, port: undefined } },
   }));
+  const lines = getLogs(id);
+  runStart.set(id, { seq: lines[lines.length - 1]?.seq ?? 0, ts: Date.now() });
+  stopOnceStarted.delete(id);
   try {
     const port = svc.sendTraces ? get().otel?.port : null;
     await api.start({ id, command: svc.command, cwd: svc.cwd, env: withOtelEnv(svc.env, svc.spanName, port ?? null), venv: svc.useVenv ? svc.venv : null });
+    if (stopOnceStarted.delete(id)) {
+      await api.stop(id).catch(() => undefined);
+      return false;
+    }
     return true;
   } catch (e) {
     const msg = String(e);
@@ -405,6 +423,7 @@ export async function stopService(id: string) {
   try {
     await api.stop(id);
   } catch {
+    if (r.status === "starting") stopOnceStarted.add(id);
     // Already gone: settle the UI.
     set((s) => ({ runtime: { ...s.runtime, [id]: { ...s.runtime[id], status: "stopped" } } }));
   }
@@ -419,6 +438,7 @@ export async function restartService(id: string) {
 }
 
 export function stopAll(ids?: string[]) {
+  cancelStarts(ids);
   const runtime = get().runtime;
   (ids ?? Object.keys(runtime)).filter((id) => isLive(runtime[id])).forEach((id) => void stopService(id));
 }
@@ -441,6 +461,202 @@ function waitFor(cond: () => boolean, timeoutMs: number): Promise<boolean> {
       resolve(cond());
     }, timeoutMs);
   });
+}
+
+/* ---------- starting a group in order ---------- */
+
+/** How long to wait for one service. Its rule may still come true later; it isn't stopped. */
+const READY_LIMIT_MS = 60_000;
+/** Staying up this long is enough when there's nothing better to go by. */
+const ALIVE_MS = 2_000;
+const LOOK_EVERY_MS = 250;
+/** A service's last lines arrive a little after the news that it ended. */
+const LAST_LINES_MS = 500;
+const LET_GO_MS = 2_000;
+
+const starts = new Map<string, { serviceIds: string[]; abort: AbortController; result: Promise<LaunchResult> }>();
+
+/** Starts the group's services stage by stage; a second call joins the start under way. */
+export function startGroup(id: string): Promise<LaunchResult> {
+  const current = starts.get(id);
+  if (current) return current.result;
+  const group = activeWorkspace()?.groups.find((g) => g.id === id);
+  if (!group) return Promise.resolve({ status: "cancelled" });
+  // A group can still list a service whose folder is gone or hidden.
+  const services = new Map(selectServices(get()).map((s) => [s.id, s]));
+  const stages = normalizeStages({ ...group, serviceIds: group.serviceIds.filter((sid) => services.has(sid)) });
+  const abort = new AbortController();
+  const result = runStages(id, group.name, stages, services, abort.signal).finally(() => {
+    // Also ends the waits that a failure left behind. After a cancel, `id` may belong to a newer start.
+    if (starts.get(id)?.abort === abort) cancelGroupStart(id);
+  });
+  starts.set(id, { serviceIds: stages.flat(), abort, result });
+  return result;
+}
+
+/** Starts nothing more; services already started keep running. */
+export function cancelGroupStart(id: string) {
+  starts.get(id)?.abort.abort();
+  starts.delete(id);
+  set((s) => {
+    const { [id]: _ended, ...launches } = s.launches;
+    return { launches };
+  });
+}
+
+/** Cancels the group starts these services are part of; all of them when none are named. */
+function cancelStarts(serviceIds?: string[]) {
+  for (const [id, start] of [...starts]) {
+    if (!serviceIds || start.serviceIds.some((sid) => serviceIds.includes(sid))) cancelGroupStart(id);
+  }
+}
+
+async function runStages(id: string, name: string, stages: string[][], services: Map<string, Service>, signal: AbortSignal): Promise<LaunchResult> {
+  const notStartedBecause = new Map<string, string>();
+  const result = await launchStages(stages, {
+    cancelled: () => signal.aborted,
+    start: async (sid) => {
+      const stage = stages.findIndex((ids) => ids.includes(sid));
+      set((s) => ({ launches: { ...s.launches, [id]: { stage: stage + 1, of: stages.length, waitingFor: stages[stage] } } }));
+      const why = await startInOrder(services.get(sid)!, signal);
+      if (why) notStartedBecause.set(sid, why);
+      return !why;
+    },
+    waitReady: async (sid) => {
+      const why = await waitReady(services.get(sid)!, signal);
+      // Once cancelled, this group's progress is gone, or belongs to a newer start.
+      if (why || signal.aborted) return { ok: false, why: why ?? "cancelled" };
+      set((s) => {
+        const launch = s.launches[id];
+        return { launches: { ...s.launches, [id]: { ...launch, waitingFor: launch.waitingFor.filter((x) => x !== sid) } } };
+      });
+      return { ok: true };
+    },
+  });
+  if (result.status !== "failed") return result;
+
+  const why = notStartedBecause.get(result.serviceId) ?? result.why;
+  // A crash has its own notice; say more only when it kept others from starting.
+  if (result.notStarted.length || get().runtime[result.serviceId]?.status !== "crashed") {
+    const missed = result.notStarted.map((sid) => services.get(sid)!.name).join(", ");
+    toast("error", `Couldn't start all of ${name}`, missed ? `${why.replace(/\.$/, "")}. Not started: ${missed}` : why);
+  }
+  return { ...result, why };
+}
+
+/** Starts a service unless it's up already. Returns why it couldn't, if so. */
+async function startInOrder(svc: Service, signal: AbortSignal): Promise<string | null> {
+  const { id, name } = svc;
+  // One that is still shutting down has to go before it can start again.
+  if (get().runtime[id]?.status === "stopping") await waitFor(() => signal.aborted || !isLive(get().runtime[id]), 8000);
+  if (isLive(get().runtime[id])) return null;
+  if (!svc.command.trim()) return `${name} has no start command`;
+
+  // A port that's open already would pass for the service being ready.
+  const port = readyPort(svc);
+  if (port != null) {
+    let taken = await portOpen(port);
+    // After a stop, what's left of its last run can hold the port a little longer.
+    const until = Date.now() + (runStart.has(id) ? LET_GO_MS : 0);
+    while (taken && Date.now() < until && !signal.aborted) {
+      await nextLook(id, signal);
+      taken = await portOpen(port);
+    }
+    if (taken && !signal.aborted && !isLive(get().runtime[id])) return `Port ${port} is already in use by ${portOwner(port, id)?.name ?? "another program"}`;
+  }
+  if (signal.aborted) return "cancelled";
+
+  if (await startService(id)) return null;
+  const error = get().runtime[id]?.error;
+  return error ? `${name} couldn't start: ${error}` : `${name} was stopped`;
+}
+
+/** Waits until a started service counts as ready. Returns why it doesn't, if so. */
+async function waitReady(svc: Service, signal: AbortSignal): Promise<string | null> {
+  const { id, name } = svc;
+  const rule = readyRule(id);
+  const began = Date.now();
+  const upFor = (r: Runtime) => (r.status === "starting" ? 0 : Date.now() - (r.startedAt ?? 0));
+  // Up for longer than we'd wait: it counts as ready, as its log may no longer go back that far.
+  if (rule.kind !== "exit" && get().runtime[id].status === "running" && upFor(get().runtime[id]) >= READY_LIMIT_MS) return null;
+
+  let finishedAt = 0;
+  for (;;) {
+    const port = readyPort(svc);
+    // A neighbour's port says nothing about this service.
+    const open = port != null && !portOwner(port, id) && (await portOpen(port));
+    // Everything below is read after that check, so the service hasn't ended in the meantime.
+    if (signal.aborted) return "cancelled";
+    const r = get().runtime[id];
+    const finished = r.status === "exited";
+    if (r.status === "crashed") return r.code != null ? `${name} crashed with exit code ${r.code}` : `${name} crashed`;
+    if (r.status === "stopping" || r.status === "stopped") return `${name} was stopped`;
+
+    // With a port to go by, finishing cleanly settles nothing: "docker compose up -d" leaves its containers running.
+    if (open) return null;
+    if (rule.kind === "auto" && port == null && (finished || upFor(r) >= ALIVE_MS)) return null;
+    if (rule.kind === "delay" && upFor(r) >= rule.ms) return null;
+    if (rule.kind === "exit" && finished) return null;
+    if (rule.kind === "log") {
+      if (hasPrinted(id, rule.text)) return null;
+      if (finished) finishedAt ||= Date.now();
+      if (finished && Date.now() - finishedAt >= LAST_LINES_MS) return `${name} finished before its log said "${rule.text}"`;
+    }
+
+    if (rule.kind !== "delay" && Date.now() - began >= READY_LIMIT_MS) {
+      const what = rule.kind === "log" ? `its log to say "${rule.text}"` : rule.kind === "exit" ? "it to finish" : `port ${port}`;
+      return `${name} didn't become ready in ${READY_LIMIT_MS / 1000} s. Waiting for ${what}.`;
+    }
+    await nextLook(id, signal);
+  }
+}
+
+/** Resolves when it's time to look again: at once when the service's state changes or the start is cancelled. */
+function nextLook(id: string, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const status = get().runtime[id]?.status;
+    const look = () => {
+      window.clearTimeout(timer);
+      unsubscribe();
+      signal.removeEventListener("abort", look);
+      resolve();
+    };
+    const timer = window.setTimeout(look, LOOK_EVERY_MS);
+    const unsubscribe = useStore.subscribe((s) => s.runtime[id]?.status !== status && look());
+    signal.addEventListener("abort", look);
+  });
+}
+
+function readyRule(id: string): ReadyRule {
+  return activeWorkspace()?.overrides[id]?.ready ?? { kind: "auto" };
+}
+
+/** The port that shows the service is ready, if its rule goes by one. What it announced beats what we expect. */
+function readyPort(svc: Service): number | null {
+  const rule = readyRule(svc.id);
+  if (rule.kind === "port") return rule.port;
+  if (rule.kind !== "auto") return null;
+  // Its command and variables override the .env file the hint usually comes from.
+  const own = Number(svc.env.find(([k]) => k === "PORT")?.[1]);
+  return get().runtime[svc.id]?.port ?? portFromCommand(svc.command) ?? (own || svc.portHint);
+}
+
+/** Another of Auxin's services that announced this port. */
+function portOwner(port: number, exceptId: string): Service | undefined {
+  const { runtime } = get();
+  return selectServices(get()).find((s) => s.id !== exceptId && runtime[s.id]?.port === port);
+}
+
+function portOpen(port: number): Promise<boolean> {
+  return api.checkPort(port).catch(() => false);
+}
+
+/** Whether the service's latest run printed this text. */
+function hasPrinted(id: string, text: string): boolean {
+  // By order and by time: lines of the run before can still arrive after a quick restart.
+  const from = runStart.get(id) ?? { seq: 0, ts: 0 };
+  const wanted = text.trim().toLowerCase();
+  return getLogs(id).some((l) => l.seq > from.seq && l.ts >= from.ts && l.stream !== "system" && l.plain.toLowerCase().includes(wanted));
 }
 
 /* ---------- navigation ---------- */
@@ -495,6 +711,7 @@ export async function confirmDeleteGroup(id: string): Promise<boolean> {
 }
 
 export function deleteGroup(id: string) {
+  cancelGroupStart(id);
   updateActiveWorkspace((w) => ({ ...w, groups: w.groups.filter((g) => g.id !== id) }));
   const v = get().view;
   if (v.type === "group" && v.id === id) set({ view: { type: "overview" } });

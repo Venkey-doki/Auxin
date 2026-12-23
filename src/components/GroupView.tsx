@@ -1,11 +1,23 @@
-import { Columns3, LayoutGrid, ListTree, Play, Plus, Square, Trash2 } from "lucide-react";
+import { Columns3, LayoutGrid, ListTree, Play, Plus, Square, Trash2, X } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import type { GroupLayout } from "../lib/types";
-import { activeWorkspace, confirmDeleteGroup, isLive, setGroupLayout, startService, stopAll, updateGroup, useStore } from "../state/store";
+import {
+  activeWorkspace,
+  cancelGroupStart,
+  confirmDeleteGroup,
+  isLive,
+  selectServices,
+  setGroupLayout,
+  startGroup,
+  stopAll,
+  updateGroup,
+  useStore,
+} from "../state/store";
 import { Board } from "./Board";
 import { Popover } from "./Popover";
 import { ServicePicker } from "./ServicePicker";
-import { Button, IconButton, Seg, SegButton, TopBar } from "./ui";
+import { StatusMark } from "./status";
+import { Button, cx, IconButton, Seg, SegButton, TopBar } from "./ui";
 
 const LAYOUTS: { id: GroupLayout; label: string; icon: typeof Columns3 }[] = [
   { id: "columns", label: "Columns", icon: Columns3 },
@@ -59,14 +71,39 @@ export function EmptyCard({ title, children }: { title: string; children: ReactN
   );
 }
 
+/** While the group starts: how far it got, and a way out. */
+function StartProgress({ id }: { id: string }) {
+  const launch = useStore((s) => s.launches[id]);
+  const services = useStore(selectServices);
+  if (!launch) return null;
+  const names = launch.waitingFor.map((sid) => services.find((s) => s.id === sid)?.name).filter(Boolean);
+  const text = (launch.of > 1 ? `Starting ${launch.stage} of ${launch.of}` : "Starting") + (names.length ? `: waiting for ${names.join(", ")}` : "");
+  return (
+    <div className="flex flex-none items-center gap-2 border-b border-line bg-surface px-5 py-1.5">
+      <StatusMark status="waiting" className="text-warm" />
+      <span role="status" className="min-w-0 flex-1 truncate text-sm text-fg-2" title={text}>
+        {text}
+      </span>
+      <Button size="sm" onClick={() => cancelGroupStart(id)}>
+        <X /> Cancel
+      </Button>
+    </div>
+  );
+}
+
 export function GroupView({ id }: { id: string }) {
   const group = useStore((s) => activeWorkspace(s)?.groups.find((g) => g.id === id));
   const runtime = useStore((s) => s.runtime);
+  const services = useStore(selectServices);
+  const starting = useStore((s) => id in s.launches);
   const [adding, setAdding] = useState(false);
   const addRef = useRef<HTMLButtonElement>(null);
 
   if (!group) return <div className="grid flex-1 place-items-center text-fg-3">This group was deleted.</div>;
   const anyLive = group.serviceIds.some((sid) => isLive(runtime[sid]));
+  // One that finished cleanly, like a migration, has nothing left to start.
+  const anyDown = services.some((s) => group.serviceIds.includes(s.id) && !isLive(runtime[s.id]) && runtime[s.id]?.status !== "exited");
+  const startLabel = anyLive ? "Start the rest" : "Start all";
   const toggle = (sid: string) =>
     updateGroup(group.id, { serviceIds: group.serviceIds.includes(sid) ? group.serviceIds.filter((x) => x !== sid) : [...group.serviceIds, sid] });
 
@@ -79,13 +116,15 @@ export function GroupView({ id }: { id: string }) {
         <Button ref={addRef} onClick={() => setAdding((v) => !v)} aria-haspopup="menu" aria-expanded={adding}>
           <Plus /> Services
         </Button>
-        {anyLive ? (
+        {anyLive && (
           <Button onClick={() => stopAll(group.serviceIds)}>
             <Square /> Stop all
           </Button>
-        ) : (
-          <Button variant="primary" disabled={!group.serviceIds.length} onClick={() => group.serviceIds.forEach((sid) => void startService(sid))}>
-            <Play /> Start all
+        )}
+        {!starting && (!anyLive || anyDown) && (
+          <Button variant="primary" disabled={!group.serviceIds.length} onClick={() => void startGroup(group.id)} title={startLabel} aria-label={startLabel}>
+            {/* Beside "Stop all", its text would squeeze the group's name out of a small window. */}
+            <Play /> <span className={cx(anyLive && "max-[1100px]:hidden")}>{startLabel}</span>
           </Button>
         )}
         <IconButton label="Delete group" onClick={() => void confirmDeleteGroup(group.id)}>
@@ -95,6 +134,7 @@ export function GroupView({ id }: { id: string }) {
       <Popover anchor={addRef} open={adding} onClose={() => setAdding(false)} align="end" width={320}>
         <ServicePicker selected={group.serviceIds} onToggle={toggle} />
       </Popover>
+      <StartProgress id={group.id} />
 
       <Board
         ids={group.serviceIds}

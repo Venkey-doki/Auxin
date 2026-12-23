@@ -4,7 +4,7 @@ A desktop app for running a stack of local microservices from one window, instea
 
 - **Detects services**: open a folder and Auxin lists every service repo inside it, each with a Start button. It reads `package.json` scripts (npm/pnpm/yarn/bun), Python entry points (`main_local.py`, `uvicorn` apps, Django), virtualenvs (any folder with `pyvenv.cfg`, e.g. a custom-named `py-env`), Makefile targets, Procfiles, Go, Rust, Maven/Gradle and docker-compose.
 - **Custom commands**: each service can have its own start command, working folder, env vars and virtualenv toggle. Commands run in your login shell's environment, so `nvm`, `pyenv` and friends work.
-- **Groups**: put services side by side (Columns or Grid, one log column per service) or in one colour-tagged Merged stream.
+- **Groups**: put services side by side (Columns or Grid, one log column per service) or in one colour-tagged Merged stream. **Start all** shows which services it's still waiting for, and says why when one can't start.
 - **Flows**: chain HTTP requests across your running services and see how each one went (`.auxin/flows/*.flow.json`, shareable through git):
   - paste a curl or build a request; `{{service-name}}` resolves to the service's address, `{{token}}`-style secrets live in a git-ignored file;
   - extract values from a response (`body.jobId`) into later requests, add checks (`status == 202`), and poll until a condition holds;

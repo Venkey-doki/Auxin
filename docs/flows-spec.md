@@ -13,6 +13,20 @@ It must work for any project:
 - No assumption about language or framework.
 - HTTP/1.1 and REST/JSON first. GraphQL works as JSON POST. gRPC and message queues are out of scope (§11).
 
+### Starting a group
+
+**Start all** starts a group stage by stage: a stage starts once every service of the one before is ready. The order is the group's `stages`; without it, everything starts together. A service's `ready` rule says when it counts as ready:
+
+| Rule | Ready when |
+|---|---|
+| automatic (default) | its port accepts connections; without a known port, it has stayed up for 2 s or finished with code 0 |
+| `port` | that port accepts connections |
+| `log` | it printed this text since it was started |
+| `delay` | that much time has passed |
+| `exit` | it finished with code 0 |
+
+A start ends early, saying why and what never started, when a service crashes or is stopped, isn't ready within 60 s (except with `delay`), or would need a port another program holds. Services already started keep running. A service that has been up for over 60 s counts as ready, unless its rule is `exit`.
+
 ## 2. Files and storage
 
 | What | Where | In git? |

@@ -17,10 +17,11 @@ const PORT_WORD = /\bport\s*[:=]?\s*(\d{2,5})\b/i;
 
 /**
  * Pulls the port a dev server announces ("Listening on http://localhost:3000").
- * Only announcement lines count, so "Connected to Redis at :6379" is ignored.
+ * Only announcement lines count, so "Connected to Redis at :6379" is ignored; so is Node's
+ * "Debugger listening on ws://127.0.0.1:9229".
  */
 export function detectPort(plain: string): number | undefined {
-  if (!ANNOUNCE.test(plain) || /\b(connect(ed|ing)?|to redis|database|db at)\b/i.test(plain)) return undefined;
+  if (!ANNOUNCE.test(plain) || /\b(connect(ed|ing)?|to redis|database|db at|debugger)\b/i.test(plain)) return undefined;
   const m = PORT_URL.exec(plain) || PORT_WORD.exec(plain);
   if (!m) return undefined;
   const n = Number(m[1]);
