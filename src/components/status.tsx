@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
 import type { Runtime } from "../lib/types";
 
-export type Shown = "running" | "starting" | "stopping" | "stopped" | "exited" | "crashed" | "waiting" | "queued";
+export type Shown = "running" | "outside" | "starting" | "stopping" | "stopped" | "exited" | "crashed" | "waiting" | "queued";
 
 /** A freshly spawned process reads as "starting" until it announces a port or settles. */
 export function shownStatus(r: Runtime | undefined, now: number): Shown {
   if (!r) return "stopped";
+  if (r.external) return "outside";
   if (r.status === "running" && !r.port && r.startedAt && now - r.startedAt < 2500) return "starting";
   return r.status;
 }
 
 export const STATUS_LABEL: Record<Shown, string> = {
   running: "Running",
+  outside: "Running outside Auxin",
   starting: "Starting",
   stopping: "Stopping",
   stopped: "Stopped",
@@ -24,6 +26,7 @@ export const STATUS_LABEL: Record<Shown, string> = {
 /** State hue on the steel shell. */
 export const STATUS_TEXT: Record<Shown, string> = {
   running: "text-ok",
+  outside: "text-ok",
   starting: "text-warm",
   waiting: "text-warm",
   stopping: "text-warm",
@@ -36,6 +39,7 @@ export const STATUS_TEXT: Record<Shown, string> = {
 /** The darker twin, for stamps printed on paper. */
 export const STATUS_INK: Record<Shown, string> = {
   running: "text-ok-ink",
+  outside: "text-ok-ink",
   starting: "text-warm-ink",
   waiting: "text-warm-ink",
   stopping: "text-warm-ink",
@@ -45,7 +49,7 @@ export const STATUS_INK: Record<Shown, string> = {
   queued: "text-idle-ink",
 };
 
-/** Status carried by shape as well as hue: solid, dashed ring, struck ring, hollow. */
+/** Status carried by shape as well as hue: solid, ringed dot, dashed ring, struck ring, hollow. */
 export function StatusMark({ status, size = 10, className }: { status: Shown; size?: number; className?: string }) {
   const r = size / 2 - 1;
   const c = size / 2;
@@ -61,6 +65,13 @@ export function StatusMark({ status, size = 10, className }: { status: Shown; si
       return (
         <svg {...common}>
           <circle cx={c} cy={c} r={r} fill="currentColor" />
+        </svg>
+      );
+    case "outside":
+      return (
+        <svg {...common}>
+          <circle cx={c} cy={c} r={r - 0.5} fill="none" stroke="currentColor" strokeWidth="1.2" />
+          <circle cx={c} cy={c} r={r * 0.45} fill="currentColor" />
         </svg>
       );
     case "starting":

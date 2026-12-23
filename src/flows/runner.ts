@@ -335,7 +335,7 @@ async function matchLogs(f: Follow, root: string, doc: FlowDoc, step: FlowStep, 
     alias: aliasOf(x.id),
     // Without a service map, every running service counts as part of the flow.
     inFlow: flowIds.size ? flowIds.has(x.id) : s.runtime[x.id]?.status === "running",
-    managed: !!s.runtime[x.id] || getLogs(x.id).length > 0,
+    managed: !s.runtime[x.id]?.external && (!!s.runtime[x.id] || getLogs(x.id).length > 0),
   }));
   const linesByService: Record<string, ReturnType<typeof getLogs>> = {};
   for (const x of tsvcs) if (x.managed) linesByService[x.id] = getLogs(x.id);

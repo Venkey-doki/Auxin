@@ -1,7 +1,7 @@
 import { Play, Rows3, Search, Square, Workflow } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { activeWorkspace, isLive, navigate, selectServices, setPalette, startService, stopService, useStore } from "../state/store";
+import { activeWorkspace, canStop, navigate, selectServices, setPalette, startService, stopService, useStore } from "../state/store";
 import { allSteps } from "../flows/model";
 import { runFlow } from "../flows/runner";
 import { useFlows } from "../flows/store";
@@ -50,9 +50,15 @@ export function CommandPalette() {
         run: () => navigate({ type: "service", id: s.id }),
       });
       out.push(
-        isLive(runtime[s.id])
+        canStop(runtime[s.id])
           ? { id: "stop" + s.id, label: `Stop ${s.name}`, hint: "Service", icon: <Square />, run: () => void stopService(s.id) }
-          : { id: "start" + s.id, label: `Start ${s.name}`, hint: "Service", icon: <Play />, run: () => void startService(s.id) },
+          : {
+              id: "start" + s.id,
+              label: `Start ${s.name}`,
+              hint: runtime[s.id]?.external ? "Already running outside Auxin" : "Service",
+              icon: <Play />,
+              run: () => void startService(s.id),
+            },
       );
     }
     for (const f of flows) {

@@ -31,6 +31,7 @@ A start ends early, saying why and what never started, when a service crashes or
 - The port a service had last time is only a guess, as dev servers move on to the next free one. When it's in use, the service is started anyway, and is ready once it says which port it uses and that one accepts connections. A line like "Port 3000 is in use" never counts as saying so. If the service quits or runs out of time after such a line, the message quotes it.
 - `docker run -p 5433:5432` is on port 5433, whatever port its log gives. With `docker compose up`, which can publish a port as another one, a container announcing its port is enough.
 - A service restarted during a start has to be ready again before the next stage starts.
+- A service that runs outside Auxin (`auxin run`, §5.0) isn't started again. It counts as ready once it has been up for 2 s, whatever its rule, because Auxin doesn't see its log or know its port.
 - A start keeps the order and rules it began with; changes apply from the next one. A service runs with the command and variables it has when its turn comes.
 
 ## 2. Files and storage
@@ -228,6 +229,10 @@ Auxin has a built-in OTLP/HTTP trace receiver on `127.0.0.1:4318` (traces only; 
   - Only that address is ever contacted: redirects go back to the service instead of being followed, and `HTTP_PROXY` and the like are not used. A certificate has to be signed by a public authority. Requests with an `Origin` header are refused.
   - If Langfuse can't be reached, the service gets a 502 that says why, and Auxin still shows the trace. A span that reaches Auxin twice shows once, whether the SDK sent the batch again or the service also exports it to the receiver.
   - The address is the one the SDK would use without Auxin: `LANGFUSE_BASE_URL` if it is set, else `LANGFUSE_HOST` for Python or `LANGFUSE_BASEURL` for JavaScript, else `https://cloud.langfuse.com`. The third variable, which that SDK never reads, counts only when it is the only one set, because the service's own code may read it. Each is taken from its variables in Auxin, then your shell, then its `.env` files. An address written in its code can't be redirected. Links to a trace that the SDK builds start with the local address; a browser that opens one is sent to the real Langfuse, as long as Auxin is running.
+- **A service started in your own terminal.** `auxin run -- npm run dev` runs the command there and asks Auxin for the variables above. Those already set in the terminal win, together with what belongs to them: with another `OTEL_EXPORTER_OTLP_ENDPOINT`, Auxin's protocol is left out too, and with a Langfuse address or key, all of its Langfuse variables. The folder decides which service it is (its own, or one inside it), or `--name` does. The pass-through to a service's own Langfuse is never used, because the service would lose its Langfuse when Auxin closes.
+  - Auxin shows the service as **Running outside Auxin** for as long as the command's `auxin run` is connected. It never stops or restarts it, and Start says that it's already running. Its log stays in that terminal.
+  - The command runs even if Auxin is closed, closes or hangs; `auxin run` looks for it every second, so the service shows again once Auxin is back. Its traces are only set up if Auxin was open when it started.
+  - A service that is running already, in Auxin or in another terminal, isn't shown a second time. The command still runs, and says so.
 - Each request already carries a `traceparent`, so an instrumented service continues that trace. From the moment the request is sent, Auxin asks the receiver every 250 ms for the step's trace **and traces linked to it** (a queue consumer's span links back to the producer's), and shows them as a waterfall under the step, also while a slow request waits for its answer. Their hops replace the log-line hops on the map, with measured timings.
 - **Auxin keeps listening until the work goes quiet** (`src/flows/watch.ts`), and the response shows *Still listening* meanwhile. When no running service of the flow sends traces to Auxin, it says nothing until a span comes anyway. The response, the checks, the next request and run history never wait for it. It ends:
   - *done*: the request is over, every message it sent was picked up, and nothing new came for 6 s (longer than the 5 s SDKs hold spans by default). Messages sent by another request, whose trace this one only links back to, don't count. With a `graceMs` longer than that, the spans are read once more when it ends, so work that was silent for longer still shows up;
@@ -238,7 +243,7 @@ Auxin has a built-in OTLP/HTTP trace receiver on `127.0.0.1:4318` (traces only; 
 - **What is kept:** spans stay in memory only, the latest 50,000 or 64 MB; the oldest trace goes first. A span keeps up to 128 attributes (AI, database, messaging and HTTP ones first, and the answer before a long history) and 32 events, and each value is cut at 16 KB. Secrets are masked before that. Token counts (`gen_ai.usage.*`, `llm.token_count.*`, `langfuse.observation.usage_details`) are shown, as long as there is no text among them.
 - The Langfuse SDKs send the same data to `/api/public/otel/v1/traces`, which the receiver takes under the same rules as `/v1/traces`.
 - Services without an SDK still show up through log lines (§5.1–5.4), marked approximate. Adding zero-code instrumentation (`NODE_OPTIONS=--require @opentelemetry/auto-instrumentations-node/register`, `opentelemetry-instrument python …`) is a change to the start command you make yourself.
-- Not supported: OTLP over gRPC (4317), and services Auxin doesn't start (Docker containers, services started elsewhere), unless they're already configured to export to Auxin's port.
+- Not supported: OTLP over gRPC (4317), and services started by neither Auxin nor `auxin run` (Docker containers, say), unless they're already configured to export to Auxin's port.
 
 ### 5.1 Tagging the request
 
@@ -248,7 +253,7 @@ Every request Auxin sends gets `X-Request-ID: aux-<8 hex>` and a W3C `traceparen
 
 Lines come from the existing in-memory buffers (`src/state/logs.ts`, 10,000 lines per service), for every flow service Auxin is running. The **window** runs from send time − 50 ms to response time + `graceMs` (default 1.5 s, which catches async work). For a polling step, the window covers all its tries.
 
-Services not started from Auxin show "logs not available: start it from Auxin to trace it". Tailing external log files is out of scope (§11).
+Services not started from Auxin, including those started with `auxin run`, show "logs not available: start it from Auxin to trace it". Tailing external log files is out of scope (§11).
 
 ### 5.3 Matching
 

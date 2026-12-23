@@ -4,6 +4,7 @@ import type { GroupLayout } from "../lib/types";
 import {
   activeWorkspace,
   cancelGroupStart,
+  canStop,
   confirmDeleteGroup,
   isLive,
   selectServices,
@@ -116,7 +117,7 @@ export function GroupView({ id }: { id: string }) {
   const mainRef = useRef<HTMLButtonElement>(null);
 
   if (!group) return <div className="grid flex-1 place-items-center text-fg-3">This group was deleted.</div>;
-  const anyLive = group.serviceIds.some((sid) => isLive(runtime[sid]));
+  const anyLive = group.serviceIds.some((sid) => canStop(runtime[sid]));
   // One that finished cleanly, like a migration, has nothing left to start.
   const anyDown = services.some((s) => group.serviceIds.includes(s.id) && !isLive(runtime[s.id]) && runtime[s.id]?.status !== "exited");
   const toggle = (sid: string) =>

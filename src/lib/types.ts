@@ -162,6 +162,8 @@ export interface Runtime {
   port?: number;
   lastLine?: string;
   error?: string;
+  /** Started in a terminal with `auxin run`: Auxin can't stop it and doesn't see its output. Only while it runs. */
+  external?: boolean;
 }
 
 export type View = { type: "overview" } | { type: "service"; id: string } | { type: "group"; id: string } | { type: "flow"; id: string } | { type: "map" };

@@ -6,8 +6,9 @@ import type { Service } from "../lib/types";
 import { SERVICE_COLORS, shortPath } from "../lib/util";
 import {
   activeWorkspace,
+  canStop,
   hideService,
-  isLive,
+  OUTPUT_ELSEWHERE,
   removeManualService,
   resetOverride,
   restartService,
@@ -24,6 +25,7 @@ import { Button, cx, Field, IconButton, inputClass, Seg, SegButton, Switch, TopB
 export function ServiceView({ id }: { id: string }) {
   const service = useStore((s) => selectServices(s).find((x) => x.id === id));
   const hasCommand = !!service?.command.trim();
+  const outside = useStore((s) => !!s.runtime[id]?.external);
   // App renders this with key={id}, so each service starts on its own first tab.
   const [tab, setTab] = useState<"logs" | "settings">(hasCommand ? "logs" : "settings");
 
@@ -61,7 +63,9 @@ export function ServiceView({ id }: { id: string }) {
             ids={[service.id]}
             inputFor={service.id}
             empty={
-              hasCommand ? (
+              outside ? (
+                OUTPUT_ELSEWHERE
+              ) : hasCommand ? (
                 <span>
                   Press <strong className="text-fg-2">Start</strong> to run <code className="font-mono text-fg-2">{service.command}</code>
                 </span>
@@ -144,7 +148,7 @@ function CommandChips({
 }
 
 function ServiceSettings({ service }: { service: Service }) {
-  const live = useStore((s) => isLive(s.runtime[service.id]));
+  const live = useStore((s) => canStop(s.runtime[service.id]));
   const override = useStore((s) => activeWorkspace(s)?.overrides[service.id]);
   const otel = useStore((s) => s.otel);
   const [command, setCommand] = useState(service.command);

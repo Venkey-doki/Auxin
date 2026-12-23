@@ -53,11 +53,26 @@ impl App {
 
     /// The next request, taken on by the window. Returns its call.
     fn request(&self, cmd: &str, args: Value) -> u64 {
+        let (call, request) = self.any_request();
+        assert_eq!((&request["cmd"], &request["args"]), (&json!(cmd), &args));
+        call
+    }
+
+    fn any_request(&self) -> (u64, Value) {
         let (event, request) = self.next();
-        assert_eq!((event.as_str(), &request["cmd"], &request["args"]), (REQUEST, &json!(cmd), &args));
+        assert_eq!(event, REQUEST);
         let call = request["call"].as_u64().unwrap();
         assert!(self.control.take(call));
-        call
+        (call, request)
+    }
+
+    /// Runs this same tool as a service, on every system a command that is sure to be there. Returns once the
+    /// window has said what it needs to know to start.
+    fn run(&self, args: &[&str]) -> Child {
+        let run = self.auxin(&[&["run", "--name", "orders", "--", env!("CARGO_BIN_EXE_auxin-cli")], args].concat());
+        let call = self.request("run.env", json!({ "cwd": std::env::current_dir().unwrap(), "name": "orders" }));
+        self.reply(call, json!({ "ok": true, "result": { "service": { "id": "/orders", "name": "orders" }, "env": [] } }), true);
+        run
     }
 
     fn reply(&self, call: u64, reply: Value, last: bool) {
@@ -109,6 +124,32 @@ fn ending_the_command_cancels_what_it_asked_for() {
     logs.kill().unwrap();
     logs.wait().unwrap();
     assert_eq!(app.next(), (CLOSED.to_string(), json!(call)));
+}
+
+#[test]
+fn a_run_is_registered_until_its_command_ends() {
+    let app = App::start();
+    let run = app.run(&["--version"]);
+    let (registration, request) = app.any_request();
+    assert_eq!((&request["cmd"], &request["args"]["name"]), (&json!("run.register"), &json!("orders")));
+    app.reply(registration, json!({ "event": "registered", "data": { "registration": "r1" } }), false);
+    let exit = app.request("run.exit", json!({ "registration": "r1", "code": 0 }));
+    app.reply(registration, json!({ "ok": true, "result": {} }), true);
+    app.reply(exit, json!({ "ok": true, "result": {} }), true);
+    assert_eq!(ended(run), (Some(0), format!("auxin {}\n", env!("CARGO_PKG_VERSION")), String::new()));
+}
+
+#[test]
+fn a_run_that_is_killed_is_no_longer_registered() {
+    let app = App::start();
+    // The command asks for something too, and goes on without its `auxin run`.
+    let mut run = app.run(&["logs", "-f"]);
+    let requests = [app.any_request(), app.any_request()];
+    let (registration, _) = requests.iter().find(|(_, request)| request["cmd"] == "run.register").expect("a registration");
+    app.reply(*registration, json!({ "event": "registered", "data": { "registration": "r1" } }), false);
+    run.kill().unwrap();
+    run.wait().unwrap();
+    assert_eq!(app.next(), (CLOSED.to_string(), json!(registration)));
 }
 
 #[test]

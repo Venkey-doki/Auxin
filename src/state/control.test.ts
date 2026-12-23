@@ -64,8 +64,8 @@ vi.mock("../lib/api", () => ({
 
 import { api } from "../lib/api";
 import { initControl } from "./control";
-import { clearLogs } from "./logs";
-import { boot, cancelGroupStart, forgetWorkspace, openWorkspace, startGroup, stopAll, useStore } from "./store";
+import { clearLogs, getLogs } from "./logs";
+import { boot, cancelGroupStart, forgetWorkspace, openWorkspace, restartService, setOverride, startGroup, startService, stopAll, useStore } from "./store";
 
 const emit = (id: string, status: StatusEvent["status"], code: number | null = null) => rust.status({ id, status, pid: 7, code, ts: Date.now() });
 const print = (id: string, ...texts: string[]) => rust.logs(texts.map((text) => ({ id, stream: "stdout", text, ts: Date.now() })));
@@ -140,6 +140,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   stopAll();
+  // Ends the runs outside Auxin as well.
+  rust.replies.forEach((_, call) => rust.closed(call));
   IDS.forEach((id) => emit(id, "stopped"));
   await pass(60_000);
   clearLogs(IDS);
@@ -371,6 +373,244 @@ describe("logs", () => {
     read();
     await pass(0);
     expect(logs.batches).toEqual([[log("db", "1")], [log("db", "2"), log("db", "3"), log("db", "4")]]);
+  });
+});
+
+describe("run.env", () => {
+  const env = async (args: Record<string, unknown>) => {
+    const asked = ask("run.env", args);
+    await pass(0);
+    return asked.replies()[0].result as { service: { id: string; name: string } | null; env: [string, string][] };
+  };
+  const nameIn = async (cwd: string) => (await env({ cwd })).service?.name;
+
+  it("goes by the folder: the service's own, or one inside it", async () => {
+    await open([service("orders"), service("orders-api"), service("admin", { id: "/w/orders/admin", path: "/w/orders/admin" })]);
+    expect((await env({ cwd: "/w/orders" })).service).toEqual({ id: "/w/orders", name: "orders" });
+    expect(await nameIn("/w/orders/src/db")).toBe("orders");
+    expect(await nameIn("/w/orders/admin/src")).toBe("admin");
+    expect(await nameIn("/w/orders-api")).toBe("orders-api");
+    expect(await nameIn("/w")).toBeUndefined();
+    expect(await nameIn("/elsewhere")).toBeUndefined();
+  });
+
+  it("knows the working folder a service was given, and asks for a name when that fits several", async () => {
+    await open();
+    setOverride("/w/db", { cwd: "/w/infra" });
+    expect(await nameIn("/w/infra")).toBe("db");
+    setOverride("/w/orders", { cwd: "/w/web" });
+    expect(await nameIn("/w/web")).toBe("web");
+    setOverride("/w/orders", { cwd: "/w/infra" });
+    const error = await refused("run.env", { cwd: "/w/infra" });
+    expect(error).toMatchObject({ code: "bad_args", message: expect.stringContaining("--name") as string });
+  });
+
+  it("goes by the name instead when there is one, and never takes a group for a service", async () => {
+    await open();
+    expect((await env({ cwd: "/w/db", name: "ORDERS" })).service?.name).toBe("orders");
+    expect(await refused("run.env", { cwd: "/w/db", name: "order" })).toEqual({
+      code: "unknown_target",
+      message: 'There is no service called "order" in shop.',
+      suggestions: ["orders"],
+    });
+    expect((await refused("run.env", { cwd: "/w/db", name: "checkout" })).code).toBe("unknown_target");
+    setOverride("/w/web", { name: "Orders" });
+    expect((await env({ cwd: "/w/db", name: "orders" })).service?.id).toBe("/w/orders");
+    expect((await refused("run.env", { cwd: "/w/db", name: "ORDERS" })).code).toBe("bad_args");
+  });
+
+  it("gives the tracing variables Auxin would start it with, and nothing else set on it", async () => {
+    await open([service("orders", { otel: true }), service("planner", { langfuse: true }), service("web")]);
+    const own: [string, string][] = [
+      ["DATABASE_URL", "postgres://secret"],
+      [" OTEL_SERVICE_NAME ", "orders-svc"],
+      ["", ""],
+    ];
+    setOverride("/w/orders", { env: own });
+    setOverride("/w/planner", { langfuse: "receive" });
+    expect((await env({ cwd: "/w/orders" })).env).toEqual([
+      ["OTEL_SERVICE_NAME", "orders-svc"],
+      ["OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318"],
+      ["OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"],
+      ["OTEL_BSP_SCHEDULE_DELAY", "200"],
+    ]);
+    const planner = new Map((await env({ cwd: "/w/planner" })).env);
+    expect(planner.get("LANGFUSE_BASE_URL")).toBe("http://127.0.0.1:4318");
+    expect(planner.has("OTEL_EXPORTER_OTLP_ENDPOINT")).toBe(false);
+    // Its switch is off, as Auxin found no SDK.
+    expect((await env({ cwd: "/w/web" })).env).toEqual([]);
+  });
+
+  it("never sends a service's Langfuse traffic through Auxin, which may close first", async () => {
+    await open([service("planner", { langfuse: true, langfuseKeys: true })]);
+    setOverride("/w/planner", { langfuse: "proxy" });
+    expect((await env({ cwd: "/w/planner" })).env).toEqual([]);
+  });
+
+  it("has traces sent from any other folder too, without a name for them", async () => {
+    await open();
+    expect(await env({ cwd: "/elsewhere" })).toEqual({
+      service: null,
+      env: [
+        ["OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318"],
+        ["OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"],
+        ["OTEL_BSP_SCHEDULE_DELAY", "200"],
+      ],
+    });
+  });
+});
+
+/** Runs a service in a terminal, as `auxin run` does once its command has started. */
+async function runOutside(name: string) {
+  const run = ask("run.register", { cwd: `/w/${name}`, command: "npm\n  run dev", pid: 4242 });
+  await pass(0);
+  const data = run.replies()[0]?.data as { registration: string } | undefined;
+  return { ...run, registration: data?.registration };
+}
+
+describe("run.register", () => {
+  const runtime = (name: string) => useStore.getState().runtime[`/w/${name}`];
+  const lines = (name: string) => getLogs(`/w/${name}`).map((l) => l.text);
+  const exit = async (registration: string | undefined, code: number) => {
+    const asked = ask("run.exit", { registration, code });
+    await pass(0);
+    return asked.replies()[0];
+  };
+
+  it("shows the service as running outside Auxin until its command ends", async () => {
+    await open([service("orders", { otel: true })]);
+    const run = await runOutside("orders");
+    const registered = { registration: expect.any(String) as string, service: { id: "/w/orders", name: "orders" }, env: expect.any(Array) as unknown };
+    expect(run.replies()).toEqual([{ event: "registered", data: registered }]);
+    expect((run.replies()[0].data as { env: unknown[] }).env).toContainEqual(["OTEL_SERVICE_NAME", "orders"]);
+
+    const status = ask("status");
+    await pass(0);
+    expect(status.replies()[0].result).toMatchObject({
+      services: [{ name: "orders", status: "running", external: true, pid: 4242, port: null, startedAt: Date.now() }],
+    });
+    expect(lines("orders")).toEqual(["$ npm run dev", "Running outside Auxin.", "Its output stays in its own terminal."]);
+
+    expect(await exit(run.registration, 0)).toEqual({ ok: true, result: {} });
+    expect(run.replies()[1]).toEqual({ ok: true, result: registered });
+    expect(runtime("orders")).toMatchObject({ status: "exited", code: 0 });
+    expect(runtime("orders").external).toBeFalsy();
+    expect(runtime("orders").pid).toBeUndefined();
+    expect(lines("orders")[3]).toBe("Process exited with code 0");
+  });
+
+  it("tells a crash from being stopped with Ctrl-C", async () => {
+    await open();
+    for (const [code, status] of [
+      [1, "crashed"],
+      [130, "stopped"],
+      [143, "stopped"],
+      [137, "crashed"],
+    ] as const) {
+      const run = await runOutside("db");
+      await exit(run.registration, code);
+      expect(runtime("db")).toMatchObject({ status, code });
+    }
+    expect(useStore.getState().toasts).toEqual([]);
+  });
+
+  it("doesn't stay running when the auxin command is killed", async () => {
+    await open();
+    const run = await runOutside("db");
+    run.leave();
+    await pass(0);
+    expect(runtime("db")).toMatchObject({ status: "stopped" });
+    expect(lines("db")[3]).toContain("may still be running");
+    expect((await exit(run.registration, 0)).error?.code).toBe("bad_args");
+    // The same service can be run again, by either.
+    expect((await runOutside("db")).registration).toBeDefined();
+  });
+
+  it("refuses a second run of a service, and leaves the first alone", async () => {
+    await open();
+    emit("/w/web", "running");
+    const inAuxin = await runOutside("web");
+    expect(inAuxin.replies()).toEqual([{ ok: false, error: { code: "bad_args", message: "web is already running in Auxin, so this run won't show there." } }]);
+
+    const first = await runOutside("db");
+    const second = await runOutside("db");
+    expect(second.replies()[0].error?.message).toBe("db is already running in another terminal, so this run won't show in Auxin.");
+    second.leave();
+    await pass(0);
+    expect(runtime("db")).toMatchObject({ status: "running", external: true });
+    await exit(first.registration, 0);
+    expect(runtime("db").status).toBe("exited");
+  });
+
+  it("refuses what makes no sense", async () => {
+    await open();
+    const good = { cwd: "/w/db", command: "x", pid: 1 };
+    for (const args of [{}, { ...good, cwd: 5 }, { ...good, name: 5 }, { ...good, pid: "1" }, { ...good, command: undefined }]) {
+      expect((await refused("run.register", args)).code, JSON.stringify(args)).toBe("bad_args");
+    }
+    expect((await refused("run.register", { ...good, cwd: "/elsewhere" })).code).toBe("unknown_target");
+    const run = await runOutside("db");
+    expect((await refused("run.exit", { registration: run.registration, code: "0" })).code).toBe("bad_args");
+    expect(runtime("db").status).toBe("running");
+    forgetWorkspace("w");
+    for (const cmd of ["run.env", "run.register"]) expect((await refused(cmd, good)).code).toBe("no_workspace");
+  });
+
+  it("is never stopped by Auxin", async () => {
+    await open();
+    await runOutside("db");
+    ask("up", { target: "web" });
+    await pass(3000);
+    const all = ask("down");
+    await pass(0);
+    emit("/w/web", "stopped");
+    await pass(0);
+    expect(all.replies()).toEqual([{ ok: true, result: { services: ["web"] } }]);
+    await restartService("/w/db");
+    stopAll();
+    expect(rust.stopped).toEqual(["/w/web"]);
+    expect(runtime("db")).toMatchObject({ status: "running", external: true });
+
+    const only = await refused("down", { target: "db" });
+    expect(only).toEqual({ code: "bad_args", message: "Running outside Auxin: db. Stop it in its own terminal." });
+  });
+
+  it("isn't started again: Start says that it's running", async () => {
+    await open();
+    await runOutside("db");
+    expect(await startService("/w/db")).toBe(true);
+    expect(rust.started).toEqual([]);
+    expect(useStore.getState().toasts).toMatchObject([{ tone: "info", title: "db is already running outside Auxin" }]);
+  });
+
+  it("counts as running when its group starts, whatever its log or port would have to show", async () => {
+    await open([service("db", { portHint: 5432 }), service("orders")]);
+    setOverride("/w/db", { ready: { kind: "log", text: "accepting connections" } });
+    await runOutside("db");
+    const up = ask("up", { target: "checkout" });
+    await pass(1900);
+    expect(rust.started).toEqual([]);
+    await pass(5000);
+    expect(rust.started).toEqual(["/w/orders"]);
+    expect(up.replies()[4]).toEqual({ ok: true, result: { services: ["db", "orders"] } });
+  });
+
+  it("ends a group's start when it goes down before the others are ready, and doesn't hold up a cancel", async () => {
+    await open();
+    const run = await runOutside("db");
+    const up = ask("up", { target: "checkout" });
+    await pass(500);
+    await exit(run.registration, 1);
+    await pass(0);
+    expect(up.replies()[1].error).toMatchObject({ code: "start_failed", message: "db crashed with exit code 1" });
+
+    await runOutside("db");
+    const cancelled = ask("up", { target: "checkout" });
+    await pass(500);
+    cancelGroupStart("g");
+    await pass(0);
+    expect(cancelled.replies()[1].error?.code).toBe("cancelled");
+    expect(rust.started).toEqual([]);
   });
 });
 

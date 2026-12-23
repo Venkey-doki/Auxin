@@ -1,7 +1,22 @@
 import { api, type ControlRequest } from "../lib/api";
 import type { Group, Service } from "../lib/types";
+import { uid } from "../lib/util";
 import { getLogsSince, getMerged, onLogLines } from "./logs";
-import { activeWorkspace, cancelGroupStart, isLive, selectServices, startGroup, stopAll, toast, useStore, waitFor } from "./store";
+import {
+  activeWorkspace,
+  cancelGroupStart,
+  canStop,
+  endedOutside,
+  isLive,
+  outsideEnv,
+  selectServices,
+  startedOutside,
+  startGroup,
+  stopAll,
+  toast,
+  useStore,
+  waitFor,
+} from "./store";
 
 /**
  * Carries out what the `auxin` command asks for. Rust has the socket and the connections, and
@@ -28,7 +43,9 @@ class Refusal extends Error {
   }
 }
 
-const COMMANDS = new Map<string, (args: Args, caller: Caller) => unknown>(Object.entries({ status, up, down, logs }));
+const COMMANDS = new Map<string, (args: Args, caller: Caller) => unknown>(
+  Object.entries({ status, up, down, logs, "run.env": runEnv, "run.register": runRegister, "run.exit": runExit }),
+);
 
 /** Requests being carried out, by call. */
 const running = new Map<number, AbortController>();
@@ -82,7 +99,7 @@ function status() {
         pid: r?.pid ?? null,
         // Kept after a service ends, when it no longer says how long it has been up.
         startedAt: (isLive(r) && r.startedAt) || null,
-        external: false,
+        external: !!r?.external,
       };
     }),
     otel: { port: otel?.port ?? null },
@@ -128,9 +145,14 @@ async function up({ target }: Args, { signal, send }: Caller) {
 
 async function down({ target }: Args) {
   const { services } = find(target);
-  const live = () => services.filter((s) => isLive(useStore.getState().runtime[s.id])).map((s) => s.name);
+  const { runtime } = useStore.getState();
+  const live = () => services.filter((s) => canStop(useStore.getState().runtime[s.id])).map((s) => s.name);
   const stopped = live();
   stopAll(services.map((s) => s.id));
+  const outside = services.filter((s) => runtime[s.id]?.external).map((s) => s.name);
+  if (!stopped.length && outside.length) {
+    throw new Refusal("bad_args", `Running outside Auxin: ${outside.join(", ")}. Stop ${outside.length > 1 ? "them in their" : "it in its"} own terminal.`);
+  }
   // Longer than the 5 s after which Rust kills what doesn't stop by itself.
   if (!(await waitFor(() => !live().length, 10_000))) throw new Refusal("internal", `Still running: ${live().join(", ")}`);
   return { services: stopped };
@@ -167,6 +189,70 @@ function nextLines(signal: AbortSignal): Promise<void> {
   });
 }
 
+/* ---------- `auxin run`: a service in a terminal of its own ---------- */
+
+function runEnv(args: Args) {
+  const service = ranIn(args);
+  return { service: service ? { id: service.id, name: service.name } : null, env: outsideEnv(service) };
+}
+
+/** Runs under way, by registration: what to call with the exit code. */
+const runs = new Map<unknown, (code: number) => void>();
+
+/**
+ * The service shows as running for as long as this request lasts, so one whose `auxin run` was killed
+ * doesn't stay on forever. That's why the registration is sent ahead, as an event, and not just as the result.
+ */
+async function runRegister(args: Args, { signal, send }: Caller) {
+  const { command, pid } = args;
+  if (typeof command !== "string" || !Number.isInteger(pid)) throw new Refusal("bad_args", '"command" has to be text, and "pid" a number.');
+  const service = ranIn(args);
+  if (!service) throw new Refusal("unknown_target", "This folder isn't one of the services open in Auxin.");
+  const { id, name } = service;
+  const { external } = useStore.getState().runtime[id] ?? {};
+  if (!startedOutside(id, Number(pid), command)) {
+    const where = external ? "in another terminal, so this run won't show in Auxin" : "in Auxin, so this run won't show there";
+    throw new Refusal("bad_args", `${name} is already running ${where}.`);
+  }
+  const registered = { registration: uid("run"), service: { id, name }, env: outsideEnv(service) };
+  const code = await new Promise<number | undefined>((resolve) => {
+    runs.set(registered.registration, resolve);
+    signal.addEventListener("abort", () => resolve(undefined));
+    void send([{ event: "registered", data: registered }]);
+  });
+  runs.delete(registered.registration);
+  endedOutside(id, code);
+  return registered;
+}
+
+function runExit({ registration, code }: Args) {
+  const end = runs.get(registration);
+  if (!end || !Number.isInteger(code)) throw new Refusal("bad_args", '"registration" has to be a run that is still going, and "code" its exit code.');
+  end(Number(code));
+  return {};
+}
+
+/** The service that `auxin run` starts: the one with this name, or else the one whose folder it was run in. */
+function ranIn({ cwd, name }: Args): Service | undefined {
+  const { workspace, services } = here();
+  if (!workspace) throw new Refusal("no_workspace", "No folder is open in Auxin.");
+  if (name !== undefined) {
+    if (typeof name !== "string") throw new Refusal("bad_args", '"name" has to be the name of a service.');
+    const [first, second] = called(name, services);
+    if (!first) throw unknown("service", name, workspace.name, services);
+    if (second) throw ambiguous(name);
+    return first;
+  }
+  if (typeof cwd !== "string") throw new Refusal("bad_args", '"cwd" has to be a folder.');
+  const own = services.find((s) => s.path === cwd);
+  if (own) return own;
+  const [told, another] = services.filter((s) => s.cwd === cwd);
+  if (another) throw new Refusal("bad_args", `More than one service runs in this folder. Say which with --name, for example --name "${told.name}".`);
+  // Else the folder is inside a service's, and the innermost one counts.
+  const around = services.filter((s) => cwd.startsWith(s.path) && /[\\/]/.test(cwd[s.path.length]));
+  return told ?? around.sort((a, b) => b.path.length - a.path.length)[0];
+}
+
 /* ---------- what a command is about ---------- */
 
 function here() {
@@ -196,20 +282,30 @@ function find(target: unknown): { group: Group; services: Service[] } {
     ...workspace.groups.map((group) => ({ name: group.name, group, service: undefined })),
     ...services.map((service) => ({ name: service.name, group: undefined, service })),
   ];
-  const exact = all.filter((x) => x.name === target);
-  const named = exact.length ? exact : all.filter((x) => x.name.toLowerCase() === target.toLowerCase());
-  const [first, second] = named;
-  if (!first) {
-    const suggestions = similar(
-      target,
-      all.map((x) => x.name),
-    );
-    throw new Refusal("unknown_target", `There is no group or service called "${target}" in ${workspace.name}.`, suggestions.length ? { suggestions } : {});
-  }
+  const [first, second] = called(target, all);
+  if (!first) throw unknown("group or service", target, workspace.name, all);
   // Groups come first, so a group and a service with one name is no question.
-  if (second && !first.group === !second.group) throw new Refusal("bad_args", `More than one is called "${target}". Rename one of them in Auxin.`);
+  if (second && !first.group === !second.group) throw ambiguous(target);
   if (first.group) return { group: first.group, services: members(first.group, services) };
   return together(first.service.id, first.service.name, [first.service]);
+}
+
+/** Those with exactly this name, or else with this name in any case. */
+function called<T extends { name: string }>(name: string, all: T[]): T[] {
+  const exact = all.filter((x) => x.name === name);
+  return exact.length ? exact : all.filter((x) => x.name.toLowerCase() === name.toLowerCase());
+}
+
+function unknown(what: string, name: string, workspace: string, all: { name: string }[]): Refusal {
+  const suggestions = similar(
+    name,
+    all.map((x) => x.name),
+  );
+  return new Refusal("unknown_target", `There is no ${what} called "${name}" in ${workspace}.`, suggestions.length ? { suggestions } : {});
+}
+
+function ambiguous(name: string): Refusal {
+  return new Refusal("bad_args", `More than one is called "${name}". Rename one of them in Auxin.`);
 }
 
 /** The names that `wanted` may be a slip for, the closest first. */

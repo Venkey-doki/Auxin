@@ -5,15 +5,17 @@ mod client;
 mod error;
 mod open;
 mod output;
+mod run;
 mod services;
 
 use clap::{Parser, Subcommand};
 use error::Error;
+use std::ffi::OsString;
 use std::process::ExitCode;
 
 /// Start your services, read their logs and check on them from the terminal.
 ///
-/// Auxin has to be open: this asks the running app to do the work.
+/// Auxin has to be open: this asks the running app to do the work. Only `run` works without it.
 #[derive(Parser)]
 #[command(
     name = "auxin",
@@ -55,6 +57,21 @@ enum Cmd {
         #[arg(short = 'n', long, value_name = "LINES", default_value_t = 100)]
         tail: u32,
     },
+    /// Run a command here as one of your services, traced by Auxin
+    ///
+    /// The command keeps this terminal: its output, prompts and Ctrl-C work as usual. Auxin shows the
+    /// service as running outside Auxin and receives its traces, through variables added to the command's
+    /// environment. Variables already set in this terminal win. With Auxin closed, the command runs all
+    /// the same. The exit code is the command's own.
+    #[command(override_usage = "auxin run [--name <SERVICE>] -- <COMMAND>...")]
+    Run {
+        /// The service it is; without this, the current folder decides
+        #[arg(long, value_name = "SERVICE")]
+        name: Option<String>,
+        /// The command and its arguments, as you would type them
+        #[arg(required = true, trailing_var_arg = true)]
+        command: Vec<OsString>,
+    },
 }
 
 fn run(command: Cmd) -> Result<ExitCode, Error> {
@@ -63,6 +80,8 @@ fn run(command: Cmd) -> Result<ExitCode, Error> {
         Cmd::Down { name } => services::down(name.as_deref())?,
         Cmd::Status { json } => services::status(json)?,
         Cmd::Logs { name, follow, tail } => services::logs(name.as_deref(), follow, tail)?,
+        // On Windows, exit codes don't fit an ExitCode.
+        Cmd::Run { name, command } => std::process::exit(run::run(name.as_deref(), &command)?),
     }
     Ok(ExitCode::SUCCESS)
 }

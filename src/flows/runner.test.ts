@@ -259,6 +259,15 @@ describe("runFlow", () => {
     // The link the trace showed goes to the project map, by service folder.
     expect(useMap.getState().observed).toEqual([expect.objectContaining({ from: "gw", to: "model", source: "traffic" })]);
   });
+
+  it("says that it can't see the log of a service that runs outside Auxin", async () => {
+    http.handler = async () => res(200, {});
+    const services = ["gw", "model"].map((ref) => ({ ref, alias: ref }));
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services });
+    useStore.setState((s) => ({ runtime: { ...s.runtime, [`${ROOT}/model`]: { status: "running", external: true } } }));
+    await runFlow(doc.path);
+    await vi.waitFor(() => expect(out("a").trace?.unavailable).toEqual(["model"]));
+  });
 });
 
 describe("sendStep", () => {
