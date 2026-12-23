@@ -430,7 +430,9 @@ impl Store {
         let mut level = 0;
         for _ in 0..MAX_LEVELS {
             let from = ids[level..].iter().filter_map(|&id| self.linked_from.get(id)).flatten().map(String::as_str);
-            let mut next: Vec<(f64, &str)> = from.filter(|&id| found.insert(id)).map(|id| (self.started(id), id)).collect();
+            // Another request can have read the reply to a message of its own that the same worker read. It isn't work of this one.
+            let next = from.filter(|&id| found.insert(id) && !self.reads_only_replies(id));
+            let mut next: Vec<(f64, &str)> = next.map(|id| (self.started(id), id)).collect();
             next.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
             level = ids.len();
             ids.extend(next.into_iter().map(|(_, id)| id));
@@ -459,21 +461,38 @@ impl Store {
         let mut path = vec![id];
         for _ in 0..MAX_LEVELS {
             let last = path[path.len() - 1];
-            if self.senders(last).next().is_none() {
+            if self.senders(last).next().is_none() || self.reads_only_replies(last) {
                 break;
             }
-            // A request that reads its reply links back to its worker. Such a loop can have a sender of its own.
-            let Some(sender) = path.iter().rev().flat_map(|&t| self.senders(t)).find(|s| !path.contains(s)) else {
-                let start = path.iter().position(|&t| self.senders(last).any(|s| s == t)).unwrap_or(0);
-                // The request is the one that didn't begin by reading a message. A worker can have
-                // started first, because it was already waiting for one.
-                let reads = |id: &str| self.root(id).kind == "consumer";
-                let first = |a: &&&str, b: &&&str| reads(a).cmp(&reads(b)).then(self.root(a).start_ms.total_cmp(&self.root(b).start_ms));
-                return path[start..].iter().min_by(first).expect("a loop has traces");
-            };
+            // From any trace on the way, because two workers can have read each other's messages.
+            let Some(sender) = path.iter().rev().flat_map(|&t| self.senders(t)).find(|s| !path.contains(s)) else { break };
             path.push(sender);
         }
         path[path.len() - 1]
+    }
+
+    /// Whether this is a request whose links only go to the workers that replied to it, so nothing led to it.
+    fn reads_only_replies(&self, id: &str) -> bool {
+        let led_to = |t: &str| self.above(t).contains(id);
+        if !self.linked_from.contains_key(id) || self.senders(id).next().is_none() || !self.senders(id).all(led_to) {
+            return false;
+        }
+        // Its workers link back in the same way. The request is the one that didn't begin by reading a message; it
+        // needn't have started first, because a worker can have been waiting for one already.
+        let reads = |t: &str| self.root(t).kind == "consumer";
+        let (loops, before): (Vec<&str>, Vec<&str>) = self.above(id).into_iter().partition(|t| led_to(t));
+        let order = |a: &&str, b: &&str| reads(a).cmp(&reads(b)).then(self.root(a).start_ms.total_cmp(&self.root(b).start_ms)).then(a.cmp(b));
+        (before.is_empty() || !reads(id)) && loops.into_iter().min_by(order) == Some(id)
+    }
+
+    /// This trace and all that led to it, as far up as `origin` goes.
+    fn above<'a>(&'a self, id: &'a str) -> HashSet<&'a str> {
+        let mut found = HashSet::from([id]);
+        let mut level = vec![id];
+        for _ in 0..MAX_LEVELS {
+            level = level.into_iter().flat_map(|t| self.senders(t)).filter(|&t| found.insert(t)).collect();
+        }
+        found
     }
 
     /// The first span of the stored trace `id`.
@@ -1088,6 +1107,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn work_shows_before_the_request_that_led_to_it_has_arrived() {
+        let state = OtelState::default();
+        state.insert(vec![linked(2, &[1]), linked(3, &[2])]);
+        assert_eq!(traces_for(&state, 1), [2, 3]);
+    }
+
+    #[test]
     fn a_batch_reader_does_not_pull_in_other_requests() {
         let state = OtelState::default();
         // Trace 9 read messages from requests 1 and 2 at once, and its own message went to 10.
@@ -1271,6 +1297,55 @@ pub(crate) mod tests {
         let helper = Span { kind: "consumer", start_ms: 20.0, ..linked(3, &[2]) };
         state.insert(vec![Span { links: vec![], ..request }, linked(2, &[3]), worker, helper]);
         assert_eq!(listed(&state, 10), [1]);
+    }
+
+    /// The lines of the list for these three spans, in every order they can arrive in.
+    fn listed_in_any_order(spans: [Span; 3]) -> HashSet<Vec<usize>> {
+        let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+        let list = |order: [usize; 3]| {
+            let state = OtelState::default();
+            for i in order {
+                state.insert(vec![spans[i].clone()]);
+            }
+            listed(&state, 10)
+        };
+        orders.map(list).into()
+    }
+
+    #[test]
+    fn a_request_that_reads_several_replies_is_listed_whatever_comes_first() {
+        let request = |links: &[usize]| Span { kind: "server", start_ms: 100.0, ..linked(1, links) };
+        let worker = |id: usize, links: &[usize]| Span { kind: "consumer", start_ms: 50.0 - id as f64, ..linked(id, links) };
+        // Its worker asks another one, and both reply to the request.
+        assert_eq!(listed_in_any_order([request(&[2, 3]), worker(2, &[1]), worker(3, &[2])]), HashSet::from([vec![1]]));
+        // What reads a message of theirs isn't part of that, however early it began and whatever it is.
+        let later = Span { start_ms: 1.0, ..linked(3, &[2]) };
+        assert_eq!(listed_in_any_order([request(&[2]), worker(2, &[1]), later]), HashSet::from([vec![1]]));
+    }
+
+    #[test]
+    fn requests_that_one_worker_read_together_are_told_apart_when_one_reads_the_reply() {
+        let request = |id: usize, links: &[usize]| Span { kind: "server", ..linked(id, links) };
+        let batch = Span { kind: "consumer", start_ms: 0.0, ..linked(3, &[1, 2]) };
+        let spans = [request(1, &[3]), request(2, &[]), batch];
+        assert_eq!(listed_in_any_order(spans.clone()), HashSet::from([vec![2, 1]]));
+
+        let state = OtelState::default();
+        state.insert(spans.into());
+        state.insert(vec![Span { status: "error", ..linked(1, &[]) }]);
+        // The first one's work and its failure are its own.
+        assert_eq!(state.recent(10).iter().map(|t| (t.spans, t.error)).collect::<Vec<_>>(), [(2, false), (3, true)]);
+        assert_eq!((traces_for(&state, 2), traces_for(&state, 1)), (vec![3, 2], vec![3, 1, 1]));
+    }
+
+    #[test]
+    fn following_a_trace_counts_all_the_work_it_led_to() {
+        let state = OtelState::default();
+        state.insert((1..=300).map(|t| linked(t, &[t - t.min(100)])).collect());
+        state.insert(vec![Span { status: "error", ..linked(301, &[300]) }]);
+        let request = state.trace(&tid(100)).unwrap();
+        // 200 and 300 read its messages in turn, and the last one failed.
+        assert_eq!((request.summary.spans, request.summary.duration_ms, request.summary.error), (4, 201.0, true));
     }
 
     #[test]
