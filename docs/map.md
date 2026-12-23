@@ -18,7 +18,7 @@ If `topology.json` can't be read (often a git merge conflict), the Map screen sa
 
 ## What discovery reads
 
-- **docker-compose** files at the root and in each service folder: services (matched to folders by `build` context or name), `container_name`, images (postgres → database, redis → cache, rabbitmq/kafka → queue, …), published ports, `depends_on` and `links` (**declared**), and URLs in `environment` (**inferred**).
+- **docker-compose** files at the root and in each service folder: services (matched to folders by `build` context or name), `container_name` (unless services of one name have several), images (postgres → database, redis → cache, rabbitmq/kafka → queue, …), published ports, `depends_on` and `links` (**declared**), and URLs in `environment` (**inferred**).
 - **.env** files in each service: database, cache and queue URLs (`postgres://`, `redis://`, `amqp://`, `KAFKA_BROKERS`, …) and outside APIs (`https://api.stripe.com`).
 - **Kubernetes** manifests (best-effort, matched by name; Helm templates are skipped).
 - **Config files** in each service (`config/`, `*.config.*`, `settings.py`, `appsettings.json`, …).

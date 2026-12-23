@@ -6,8 +6,9 @@
 use crate::deps;
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -125,6 +126,7 @@ pub fn discover(root: &Path, services: &[ServiceRef], code_scan: bool) -> Discov
         nodes: BTreeMap::new(),
         edges: BTreeMap::new(),
         names: HashMap::new(),
+        container_names: HashMap::new(),
         ports: HashMap::new(),
     };
     g.compose();
@@ -143,8 +145,10 @@ struct Graph<'a> {
     edges: BTreeMap<(String, String), Vec<Evidence>>,
     /// Lowercase compose / k8s name → node or service key.
     names: HashMap<String, String>,
-    /// Published host port → compose node key.
-    ports: HashMap<u16, String>,
+    /// Lowercase `container_name` → node or service key. None when two have it, so nothing says which is meant.
+    container_names: HashMap<String, Option<String>>,
+    /// Published host port → compose node key. None like above.
+    ports: HashMap<u16, Option<String>>,
 }
 
 impl Graph<'_> {
@@ -155,6 +159,11 @@ impl Graph<'_> {
     /// The service whose key's last segment is `name`.
     fn service_named(&self, name: &str) -> Option<&str> {
         self.services.iter().find(|s| s.key.rsplit('/').next().is_some_and(|l| l.eq_ignore_ascii_case(name))).map(|s| s.key.as_str())
+    }
+
+    /// The node or service another container reaches by `host`. A name of its own wins over a `container_name`.
+    fn named(&self, host: &str) -> Option<&String> {
+        self.names.get(host).or_else(|| self.container_names.get(host)?.as_ref())
     }
 
     fn node(&mut self, key: &str, kind: &str, label: &str, tech: Option<&str>, endpoint: Option<String>, ev: Evidence) {
@@ -214,7 +223,8 @@ impl Graph<'_> {
         files.dedup();
         // (rel, dir, text, services, compose name → key). Identities first so edges can cross files.
         let mut parsed = Vec::new();
-        let mut container_names = Vec::new();
+        // Key → folders that define it → its `container_name`s there.
+        let mut containers: BTreeMap<String, BTreeMap<PathBuf, BTreeSet<String>>> = BTreeMap::new();
         for path in files {
             let Some(text) = read_text(&path) else { continue };
             let Ok(mut doc) = serde_yaml_ng::from_str::<Value>(&text) else { continue };
@@ -229,7 +239,7 @@ impl Graph<'_> {
                 self.names.entry(name.to_lowercase()).or_insert_with(|| key.clone());
                 local.insert(name.to_lowercase(), key.clone());
                 let container_name = def.get("container_name").and_then(Value::as_str).map(str::to_lowercase);
-                container_names.extend(container_name.clone().map(|n| (n, key.clone())));
+                containers.entry(key.clone()).or_default().entry(dir.clone()).or_default().extend(container_name);
                 if self.is_service(&key) {
                     continue;
                 }
@@ -238,23 +248,34 @@ impl Graph<'_> {
                 let (kind, tech) = image.and_then(image_tech).map_or(("service", None), |(k, t)| (k, Some(t)));
                 let ports: Vec<u16> = def.get("ports").and_then(Value::as_sequence).into_iter().flatten().filter_map(host_port).collect();
                 for p in &ports {
-                    self.ports.entry(*p).or_insert_with(|| key.clone());
+                    claim(&mut self.ports, *p, &key);
                 }
                 let line = image.and_then(|i| line_of(&text, header, i)).unwrap_or(header);
                 self.node(&key, kind, name, tech, ports.first().map(|p| format!("localhost:{p}")), ev("compose", true, &rel, &text, line));
                 if let Some(n) = self.nodes.get_mut(&key) {
                     n.ports.extend(ports);
-                    n.container_name = n.container_name.take().or(container_name);
                 }
             }
             parsed.push((rel, text, svcs, local));
         }
-        // After every service's own name, which wins.
-        for (name, key) in container_names {
-            self.names.entry(name).or_insert(key);
+        for (key, folders) in containers {
+            let mut names = folders.into_values();
+            let mut own = names.next().unwrap_or_default();
+            if self.is_service(&key) {
+                own.extend(names.flatten());
+            } else if own.len() != 1 || names.any(|n| n != own) {
+                // Services with one name in two folders share a node, but they are two containers.
+                continue;
+            }
+            for name in &own {
+                claim(&mut self.container_names, name.clone(), &key);
+            }
+            if let Some(n) = self.nodes.get_mut(&key) {
+                n.container_name = own.pop_first();
+            }
         }
         for (rel, text, svcs, local) in &parsed {
-            let resolve = |n: &str| local.get(&n.to_lowercase()).or_else(|| self.names.get(&n.to_lowercase())).cloned();
+            let resolve = |n: &str| local.get(&n.to_lowercase()).or_else(|| self.named(&n.to_lowercase())).cloned();
             let mut found = Vec::new();
             for (name, def) in svcs {
                 let Some(name) = name.as_str() else { continue };
@@ -387,7 +408,7 @@ impl Graph<'_> {
         let local = deps::LOCAL_HOSTS.contains(&t.host.as_str());
         if let Some((_, kind, tech, default_port)) = infra {
             let port = t.port.or(default_port);
-            let known = self.names.get(&t.host).or_else(|| port.filter(|_| local).and_then(|p| self.ports.get(&p)));
+            let known = self.named(&t.host).or_else(|| self.ports.get(&port.filter(|_| local)?)?.as_ref());
             let to = match known {
                 Some(k) => k.clone(),
                 None => {
@@ -401,7 +422,7 @@ impl Graph<'_> {
         } else if matches!(t.scheme.as_deref(), Some("http" | "https")) {
             // Local services by port are deps' job; compose names (which may build a service under
             // another name) and public hosts are ours.
-            if let Some(to) = self.names.get(&t.host).cloned() {
+            if let Some(to) = self.named(&t.host).cloned() {
                 self.edge(from, &to, e);
             } else if !local && is_public_host(&t.host) {
                 let key = format!("ext:{}", t.host);
@@ -423,6 +444,11 @@ impl Graph<'_> {
             }
         }
     }
+}
+
+/// Notes that `key` has this name or port. When another key has it too, it's neither's.
+fn claim<T: Eq + Hash>(owners: &mut HashMap<T, Option<String>>, name: T, key: &str) {
+    owners.entry(name).and_modify(|k| *k = k.take().filter(|k| k == key)).or_insert_with(|| Some(key.into()));
 }
 
 fn push_evidence(list: &mut Vec<Evidence>, e: Evidence) {
@@ -837,6 +863,92 @@ mod tests {
         // A service's own name wins over another's container name.
         assert!(has(edge(&d, "api", "db"), "env", "inferred"));
         assert!(serde_json::to_string(&d).unwrap().contains("\"containerName\":\"my-redis\""));
+    }
+
+    /// Its nodes with their container names, and its links as "api→db".
+    fn summary(d: &Discovery) -> (Vec<(&str, Option<&str>)>, Vec<String>) {
+        let nodes = d.nodes.iter().map(|n| (n.key.as_str(), n.container_name.as_deref())).collect();
+        (nodes, d.edges.iter().map(|e| format!("{}→{}", e.from, e.to)).collect())
+    }
+
+    #[test]
+    fn container_names_of_two_folders_dont_merge_their_servers() {
+        // Services with one name share the node `db`, but users-db and orders-db are two databases.
+        let db = |name: &str| format!("services:\n  db:\n    image: postgres:16\n{name}");
+        for (users, orders) in [
+            ("    container_name: users-db\n", "    container_name: orders-db\n"),
+            ("    container_name: users-db\n", ""),
+            ("", "    container_name: orders-db\n"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            write(root, "users/docker-compose.yml", &db(users));
+            write(root, "orders/docker-compose.yml", &db(orders));
+            write(root, "users/.env", "DATABASE_URL=postgres://users-db:5432/users\n");
+            write(root, "orders/.env", "DATABASE_URL=postgres://orders-db:5432/orders\n");
+            let d = discover(root, &[svc(root, "users", None), svc(root, "orders", None)], false);
+            let (nodes, links) = summary(&d);
+            assert_eq!(nodes, [("db", None), ("postgres@orders-db:5432", None), ("postgres@users-db:5432", None)]);
+            assert_eq!(links, ["orders→postgres@orders-db:5432", "users→postgres@users-db:5432"]);
+        }
+    }
+
+    #[test]
+    fn container_name_holds_for_every_file_about_that_container() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let named = "services:\n  db:\n    image: postgres:16\n    container_name: app-db\n";
+        write(root, "docker-compose.yml", named);
+        // Compose adds an override to the file next to it.
+        write(root, "docker-compose.override.yml", "services:\n  db:\n    ports: [\"5432:5432\"]\n");
+        write(root, "api/docker-compose.yml", named);
+        write(root, "api/.env", "DATABASE_URL=postgres://app-db:5432/app\n");
+        let d = discover(root, &[svc(root, "api", None)], false);
+        assert_eq!(summary(&d), (vec![("db", Some("app-db"))], vec!["api→db".to_string()]));
+    }
+
+    #[test]
+    fn service_is_known_by_the_container_name_in_each_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "compose.yml", "services:\n  api:\n    build: ./api\n    container_name: shop-api\n");
+        write(root, "api/compose.yml", "services:\n  app:\n    build: .\n    container_name: api-dev\n");
+        write(root, "web/.env", "API_URL=http://shop-api:8000\n");
+        write(root, "worker/.env", "API_URL=http://api-dev:8000\n");
+        let d = discover(root, &[svc(root, "api", None), svc(root, "web", None), svc(root, "worker", None)], false);
+        assert_eq!(summary(&d), (vec![], vec!["web→api".to_string(), "worker→api".to_string()]));
+    }
+
+    #[test]
+    fn name_or_port_of_two_containers_is_neither() {
+        // As in a compose file for tests. Traces don't choose one of them either.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let db = |name: &str| format!("services:\n  {name}:\n    image: postgres:16\n    container_name: app-db\n    ports: [\"5432:5432\"]\n");
+        write(root, "docker-compose.yml", &db("db"));
+        write(root, "docker-compose.test.yml", &db("db-test"));
+        write(root, "api/.env", "DATABASE_URL=postgres://localhost:5432/app\n");
+        write(root, "worker/.env", "DATABASE_URL=postgres://app-db:5432/app\n");
+        let d = discover(root, &[svc(root, "api", None), svc(root, "worker", None)], false);
+        let (nodes, links) = summary(&d);
+        assert_eq!(nodes, [("db", Some("app-db")), ("db-test", Some("app-db")), ("postgres@app-db:5432", None), ("postgres@localhost:5432", None)]);
+        assert_eq!(links, ["api→postgres@localhost:5432", "worker→postgres@app-db:5432"]);
+    }
+
+    #[test]
+    fn kubernetes_name_wins_over_a_container_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(
+            root,
+            "compose.yml",
+            "services:\n  cache:\n    image: redis:7\n    container_name: redis-master\n  worker:\n    image: app\n    environment:\n      REDIS_URL: redis://redis-master:6379\n",
+        );
+        write(root, "k8s/redis.yml", "apiVersion: v1\nkind: Service\nmetadata:\n  name: redis-master\n");
+        write(root, "api/.env", "REDIS_URL=redis://redis-master:6379\n");
+        let d = discover(root, &[svc(root, "api", None)], false);
+        // Containers of a compose file reach each other, not the cluster.
+        assert_eq!(summary(&d).1, ["api→redis-master", "worker→cache"]);
     }
 
     #[test]
