@@ -434,10 +434,13 @@ fn env_var(dir: &Path, key: &str) -> Option<String> {
 }
 
 /// The env file that may set `key` for a service started with `command` in `dir`: one that the command or a script it
-/// runs names, one of its own, or the nearest `.env` above it.
+/// runs names, one of its own, or the nearest `.env` above it. A name counts when it's given with `--env-file`, or when
+/// it or its folder has "env" in it.
 pub fn env_file_with(dir: &Path, command: &str, key: &str) -> Option<PathBuf> {
     let text = with_scripts(dir, command);
-    let named = words(&text).map(|word| dir.join(word)).filter(|f| f.file_name().is_some_and(|name| name.to_string_lossy().contains("env")));
+    let before = std::iter::once("").chain(words(&text));
+    let says_env = |word: &str| word.rsplit(['/', '\\']).take(2).any(|part| part.contains("env"));
+    let named = before.zip(words(&text)).filter(|(before, word)| before.starts_with("--env-file") || says_env(word)).map(|(_, word)| dir.join(word));
     let above = dir.ancestors().skip(1).map(|d| d.join(".env")).find(|f| f.is_file());
     named.chain(ENV_FILES.map(|f| dir.join(f))).chain(above).find(|f| file_var(f, key).is_some())
 }
@@ -467,9 +470,11 @@ fn node_scripts(dir: &Path) -> Option<String> {
     Some(scripts.collect::<Vec<_>>().join("\n"))
 }
 
-/// The words of a command or a script. A Makefile's `@` before a command isn't part of it.
+/// The words of a command or a script, and the default in a shell's `${FILE:-default}`. A Makefile's `@` before a
+/// command isn't part of it.
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| c.is_whitespace() || "=\"'`;&|()".contains(c)).map(|word| word.trim_start_matches('@'))
+    let parts = text.split(":-").flat_map(|part| part.split(|c: char| c.is_whitespace() || "=\"'`;&|(){}".contains(c)));
+    parts.map(|word| word.trim_start_matches('@')).filter(|word| !word.is_empty())
 }
 
 fn file_var(file: &Path, key: &str) -> Option<String> {
@@ -669,6 +674,9 @@ mod tests {
             ("api/.env", "PYTHONPATH=src\nEMPTY=\n"),
             ("api/.env.local", "PORT=4000\n"),
             ("api/config/dev.env", "PYTHONPATH=dev\nNODE_OPTIONS=--no-warnings\n"),
+            ("api/config/local", "NODE_OPTIONS=--no-warnings\n"),
+            ("api/env/dev", "NODE_OPTIONS=--no-warnings\n"),
+            ("api/.venv/bin/serve", "NODE_OPTIONS=--no-warnings\n"),
             ("api/start.sh", "NODE_OPTIONS=--no-warnings\n"),
         ]);
         let api = dir.path().join("api");
@@ -683,6 +691,19 @@ mod tests {
         for command in ["node --env-file=config/dev.env app.js", "uv run --env-file config/dev.env python app.py", "dotenv -e 'config/dev.env' -- node ."] {
             assert_eq!(found(command, "NODE_OPTIONS").as_deref(), Some("api/config/dev.env"), "{command}");
         }
+        // Whatever it is called, when it's given as one. Without that, it has to look like one.
+        for command in [
+            "node --env-file=config/local app.js",
+            "uv run --env-file config/local python app.py",
+            "node --env-file-if-exists 'config/local' .",
+            "uv run --env-file=\"config/local\" python app.py",
+        ] {
+            assert_eq!(found(command, "NODE_OPTIONS").as_deref(), Some("api/config/local"), "{command}");
+        }
+        for command in ["python app.py config/local", ".venv/bin/serve"] {
+            assert_eq!(found(command, "NODE_OPTIONS"), None, "{command}");
+        }
+        assert_eq!(found("dotenv -e env/dev -- node .", "NODE_OPTIONS").as_deref(), Some("api/env/dev"));
         assert_eq!(found("sh ./start.sh", "NODE_OPTIONS"), None, "what a script sets isn't in its env file");
     }
 
@@ -696,6 +717,8 @@ mod tests {
             ("make/Makefile", "FILE ?= config/dev.env\ndev: py\npy:\n\t@uv run --env-file $(FILE) python app.py\n"),
             ("shell/config/dev.env", SETS),
             ("shell/scripts/dev.sh", "#!/bin/sh\nset -e; (node --env-file=config/dev.env)\n"),
+            ("default/config/dev.env", SETS),
+            ("default/start.sh", "ENV_FILE=\"${ENV_FILE:-config/dev.env}\"\nexec node --env-file=\"$ENV_FILE\" .\n"),
             // Each runs the next, and the last one the first.
             ("chain/config/dev.env", SETS),
             ("chain/Makefile", "dev:\n\t@npm run dev\n"),
@@ -718,6 +741,7 @@ mod tests {
             ("make", "make dev"),
             ("shell", "./scripts/dev.sh"),
             ("shell", "bash 'scripts/dev.sh' --fast"),
+            ("default", "sh start.sh"),
             ("chain", "make dev"),
         ] {
             assert_eq!(found(folder, command).as_deref(), Some("config/dev.env"), "{command} in {folder}");
