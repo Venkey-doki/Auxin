@@ -814,6 +814,57 @@ describe("journey shape", () => {
     expect(retried("error")).toEqual([["picked-up", "HTTP 503"]]);
   });
 
+  it("a retry that worked is a step that succeeded, with the attempt that failed under it", () => {
+    const attempt = (startMs: number, status: string) =>
+      span({ ...httpClient("http://localhost:4566/", status), parentSpanId: "put", startMs, status: status === "200" ? "unset" : "error" });
+    const put = {
+      name: "S3.PutObject",
+      spanId: "put",
+      durationMs: 30,
+      attributes: { "rpc.system": "aws-api", "rpc.service": "S3", "rpc.method": "PutObject" },
+    };
+    const shown = (spans: Span[]) => buildJourney(spans, [T1]).map((s) => [s.depth, s.text, s.state, s.error, s.spans.length]);
+    expect(shown([span(put), attempt(1, "503"), attempt(9, "200")])).toEqual([
+      [0, "called S3 (PutObject)", "ok", undefined, 2],
+      [1, "called localhost:4566 (POST)", "error", "HTTP 503", 1],
+    ]);
+    // When it never worked, the attempts say why the step failed.
+    expect(shown([span({ ...put, status: "error" }), attempt(1, "503"), attempt(9, "500")])).toEqual([[0, "called S3 (PutObject)", "error", "HTTP 503", 3]]);
+
+    const mongo = (operation: string) => ({ "db.system.name": "mongodb", "db.operation.name": operation, "db.collection.name": "users" });
+    const driver = (startMs: number, p: Part) => span({ parentSpanId: "orm", startMs, attributes: mongo("insert"), ...p });
+    expect(
+      shown([
+        span({ name: "mongoose.User.save", spanId: "orm", durationMs: 30, attributes: mongo("save") }),
+        driver(1, { status: "error", statusMessage: "not primary" }),
+        driver(9, {}),
+      ]),
+    ).toEqual([
+      [0, "saved in mongodb (save users)", "ok", undefined, 2],
+      [1, "saved in mongodb (insert users)", "error", "not primary", 1],
+    ]);
+  });
+
+  it("a service that was asked twice answered twice, and an attempt that never reached it isn't its doing", () => {
+    const call = (spanId: string, startMs: number, durationMs: number, p: Part = {}) =>
+      span({ ...httpClient("http://localhost:4001/charge"), spanId, parentSpanId: "outer", startMs, durationMs, ...p });
+    const answer = (parentSpanId: string, startMs: number, p: Part = {}) => span({ ...httpServer("/charge"), service: "billing", parentSpanId, startMs, ...p });
+    const root = span({ ...httpServer("/orders"), spanId: "root", durationMs: 50 });
+    const outer = call("outer", 1, 40, { parentSpanId: "root" });
+    const shown = (spans: Span[]) => buildJourney([root, outer, ...spans], [T1]).map((s) => [s.depth, s.service, s.kind, s.state]);
+
+    expect(shown([call("one", 2, 5, { status: "error" }), answer("one", 3, { status: "error" }), call("two", 10, 5), answer("two", 11)])).toEqual([
+      [0, "api", "received", "ok"],
+      [1, "billing", "received", "error"],
+      [1, "billing", "received", "ok"],
+    ]);
+    expect(shown([call("one", 2, 5, { status: "error", statusMessage: "ECONNREFUSED" }), call("two", 10, 5), answer("two", 11)])).toEqual([
+      [0, "api", "received", "ok"],
+      [1, "api", "called", "error"],
+      [1, "billing", "received", "ok"],
+    ]);
+  });
+
   it("puts the request's own trace first", () => {
     const steps = buildJourney([span({ name: "cron", kind: "internal", traceId: T2, startMs: -50 }), server], [T1.toUpperCase()]);
     expect(texts(steps)).toEqual(["user-service: received POST /users", "api: cron"]);

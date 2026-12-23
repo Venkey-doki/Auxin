@@ -317,6 +317,15 @@ function owner(n: Node): Node {
   return n;
 }
 
+/**
+ * The step to show `n` under. Whatever else happened during a call to a service was the
+ * caller's doing (an attempt that failed, say), so it stands beside that service's step.
+ */
+function above(n: Node): Node | undefined {
+  const step = n.cause && owner(n.cause);
+  return n.cause?.kind === "called" && step?.kind === "received" ? step.cause && owner(step.cause) : step;
+}
+
 /** Makes `n` part of `p`'s step, unless it's part of one already or `p` is part of its own. Either would make a loop. */
 function join(n: Node, p: Node) {
   if (!n.into && owner(p) !== n) n.into = p;
@@ -381,11 +390,10 @@ function connect(spans: Span[], own: Set<string>): Node[] {
     } else if (p) {
       const inside = isInside(n, p);
       const layer = isLayer(n) && n.span.service === p.span.service;
-      // A failure the step above doesn't report stays visible as its own step.
+      // A failure the step above doesn't report stays visible as its own step: an attempt before
+      // the one that worked, a model that failed before another one answered.
       const quiet = n.span.status !== "error" || p.span.status === "error";
-      // So does a model that failed before another one answered.
-      const same = n.kind === p.kind && n.kind !== "model";
-      if ((inside && same) || ((inside || layer) && quiet)) join(n, p);
+      if ((inside || layer) && quiet) join(n, p);
     }
   }
   // Inner spans first, so what they say reaches the outermost one.
@@ -421,7 +429,7 @@ export function buildJourney(spans: Span[], ownTraceIds: string[]): JourneyStep[
   for (const n of nodes) {
     const self = owner(n);
     add(parts, self, n.span);
-    if (self === n) add(children, n.cause && owner(n.cause), n);
+    if (self === n) add(children, above(n), n);
     for (const o of n.origins) if (!isInside(n, o)) answered.add(owner(o));
   }
 
