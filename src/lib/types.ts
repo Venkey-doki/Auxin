@@ -64,6 +64,8 @@ export interface ServiceOverride {
   ready?: ReadyRule;
   /** Receive its Langfuse SDK's traces in Auxin, or pass them on to its own Langfuse as well (absent = off). */
   langfuse?: "receive" | "proxy";
+  /** Show its steps while they run, with a small file of Auxin's loaded into it (absent = off). */
+  live?: boolean;
 }
 
 export interface ManualService {
@@ -152,6 +154,8 @@ export interface Service {
   langfuse?: "off" | "receive" | "own" | "proxy";
   /** Where its own settings send its traces, with no login in it. Undefined if that isn't a web address. */
   langfuseUrl?: string;
+  /** Its steps are to show while they run. Has an effect only where `canShowLive`. */
+  live?: boolean;
 }
 
 export interface Runtime {

@@ -6,6 +6,7 @@ import type { Service } from "../lib/types";
 import { SERVICE_COLORS, shortPath } from "../lib/util";
 import {
   activeWorkspace,
+  canShowLive,
   hideService,
   isLive,
   removeManualService,
@@ -369,6 +370,18 @@ function ServiceSettings({ service }: { service: Service }) {
                 label="Also show this service's Langfuse traces in Auxin"
               />
             )}
+          </Block>
+        )}
+
+        {canShowLive(service) && (
+          <Block className="grid-cols-[1fr_auto] items-center">
+            <div className="grid gap-1">
+              <span className="text-sm font-semibold text-fg-2">Show steps while they run</span>
+              <span className="text-sm text-fg-3">
+                Adds a small Auxin file to this service when it starts. Your code isn't changed. Works for Node services.
+              </span>
+            </div>
+            <Switch checked={service.live === true} onChange={() => commit({ live: service.live ? undefined : true })} label="Show steps while they run" />
           </Block>
         )}
 

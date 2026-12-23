@@ -607,7 +607,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use flate2::{Compression, write::GzEncoder};
     use opentelemetry_proto::tonic::resource::v1::Resource;
@@ -619,7 +619,7 @@ mod tests {
     const T3: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
     const NS: u64 = 1_700_000_000_000_000_000;
 
-    fn start(ports: &[u16]) -> (Arc<OtelState>, Option<u16>) {
+    pub(crate) fn start(ports: &[u16]) -> (Arc<OtelState>, Option<u16>) {
         let state = Arc::new(OtelState::default());
         let listener = tauri::async_runtime::block_on(async { bind(&state, ports) });
         if let Some(l) = listener {

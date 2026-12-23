@@ -2,10 +2,12 @@
 //! streams their output to the UI in batches, and makes sure nothing outlives
 //! the app.
 
+use crate::langfuse_proxy::Proxies;
 use crate::otel::OtelState;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -14,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Runtime, Wry};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartSpec {
     pub id: String,
@@ -23,7 +25,14 @@ pub struct StartSpec {
     #[serde(default)]
     pub env: Vec<(String, String)>,
     pub venv: Option<String>,
+    /// Have it say when its spans begin, with a file of Auxin's that Node loads into it.
+    #[serde(default)]
+    pub live_helper: bool,
 }
+
+/// Node takes a file, so it is written to Auxin's own folder. It stays there, because a program that
+/// a service left running may still start others with it.
+const NODE_HELPER: &str = include_str!("../helpers/node/auxin-live.cjs");
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +64,8 @@ pub struct Manager<R: Runtime = Wry> {
     procs: Mutex<HashMap<String, Running>>,
     log_tx: Sender<LogLine>,
     app: AppHandle<R>,
+    /// Where the start helpers are written.
+    helpers: Option<PathBuf>,
 }
 
 pub fn now_ms() -> u64 {
@@ -70,7 +81,22 @@ impl<R: Runtime> Manager<R> {
         thread::spawn(|| {
             shell_env();
         });
-        Self { procs: Mutex::new(HashMap::new()), log_tx, app }
+        let helpers = app.path().app_data_dir().ok().map(|d| d.join("helpers"));
+        Self { procs: Mutex::new(HashMap::new()), log_tx, app, helpers }
+    }
+
+    /// What makes a service's programs load the start helper. Nothing while the receiver is off.
+    fn live_env(&self, spec: &StartSpec) -> Result<Vec<(&'static str, String)>, String> {
+        let port = self.app.try_state::<Arc<OtelState>>().and_then(|otel| otel.status().port);
+        let (true, Some(port)) = (spec.live_helper, port) else { return Ok(vec![]) };
+        let file = self.helpers.as_ref().ok_or("Auxin has no folder of its own")?.join("node/auxin-live.cjs");
+        write_helper(&file, NODE_HELPER).map_err(|e| format!("{}: {e}", file.display()))?;
+
+        // Spans that go to Langfuse through Auxin arrive as well.
+        let proxies = self.app.try_state::<Proxies>().map(|p| p.ports()).unwrap_or_default();
+        let ports: Vec<String> = [port].into_iter().chain(proxies).map(|p| p.to_string()).collect();
+        let own = spec.env.iter().rev().chain(shell_env()).find(|(k, _)| k.trim() == "NODE_OPTIONS").map_or("", |(_, v)| v);
+        Ok(vec![("NODE_OPTIONS", node_options(own, &file)), ("AUXIN_LIVE_PORTS", ports.join(","))])
     }
 
     pub fn start(&self, spec: StartSpec) -> Result<u32, String> {
@@ -100,6 +126,13 @@ impl<R: Runtime> Manager<R> {
         for (k, v) in &spec.env {
             if !k.trim().is_empty() {
                 cmd.env(k.trim(), v);
+            }
+        }
+        match self.live_env(&spec) {
+            Ok(env) => _ = cmd.envs(env),
+            Err(e) => {
+                let text = format!("Its steps won't show while they run this time: {e}");
+                let _ = self.log_tx.send(LogLine { id: spec.id.clone(), stream: "system", text, ts: now_ms() });
             }
         }
         #[cfg(unix)]
@@ -222,6 +255,27 @@ impl<R: Runtime> Manager<R> {
 }
 
 use tauri::Manager as _;
+
+/// Writes a start helper unless it is there already. In one step, as other programs may be loading it.
+fn write_helper(file: &Path, text: &str) -> std::io::Result<()> {
+    if std::fs::read(file).is_ok_and(|now| now == text.as_bytes()) {
+        return Ok(());
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = file.with_extension("tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, file)
+}
+
+/// `own`, a value for `NODE_OPTIONS`, with `helper` loaded after everything it asks for.
+fn node_options(own: &str, helper: &Path) -> String {
+    let path = helper.to_string_lossy();
+    // Node splits the value at spaces. Only inside quotes does a backslash escape what follows it.
+    let path = if path.contains([' ', '"']) { format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\"")) } else { path.into_owned() };
+    format!("{own} --require {path}").trim_start().to_string()
+}
 
 fn shell_command(command: &str) -> Command {
     #[cfg(unix)]
@@ -387,11 +441,11 @@ mod tests {
                 command: "echo hello-from-auxin; echo $AUXIN_TEST_VAR; sleep 30 & sleep 30".into(),
                 cwd: std::env::temp_dir().to_string_lossy().into(),
                 env: vec![("AUXIN_TEST_VAR".into(), "custom-env-ok".into())],
-                venv: None,
+                ..Default::default()
             })
             .expect("start");
         assert!(
-            manager.start(StartSpec { id: "svc".into(), command: "true".into(), cwd: "/".into(), env: vec![], venv: None }).is_err(),
+            manager.start(StartSpec { id: "svc".into(), command: "true".into(), cwd: "/".into(), ..Default::default() }).is_err(),
             "double start must fail"
         );
 
@@ -427,7 +481,7 @@ mod tests {
         {
             let start = format!(r#"{{"traceId":"{TRACE}","spanId":"{:016x}","name":"work","service":"{name}","startMs":{}}}"#, i + 1, now_ms());
             otel.insert_new(decode_starts(start.as_bytes(), false).unwrap());
-            manager.start(StartSpec { id: name.into(), command: command.into(), cwd: "/".into(), env, venv: None }).unwrap();
+            manager.start(StartSpec { id: name.into(), command: command.into(), cwd: "/".into(), env, ..Default::default() }).unwrap();
         }
         assert_eq!((status("api"), status("job")), ("unset", "unset"));
         let wait_for = |name: &str| {
@@ -442,6 +496,166 @@ mod tests {
         assert_eq!((wait_for("api"), status("other")), ("error", "unset"));
     }
 
+    /// A manager that writes its helpers to a folder with spaces in its name, as macOS has. With a receiver
+    /// on a free port, and the text and stream of each line that its services print.
+    #[allow(clippy::type_complexity)]
+    fn with_receiver() -> (tempfile::TempDir, Arc<Manager<tauri::test::MockRuntime>>, Arc<OtelState>, u16, Arc<StdMutex<Vec<(String, String)>>>) {
+        let app = tauri::test::mock_app();
+        let dir = tempfile::tempdir().unwrap();
+        let mut manager = Manager::new(app.handle().clone());
+        manager.helpers = Some(dir.path().join("Application Support/helpers"));
+        let manager = Arc::new(manager);
+        let (otel, port) = crate::otel::tests::start(&[0]);
+        app.manage(manager.clone());
+        app.manage(otel.clone());
+        let lines: Arc<StdMutex<Vec<(String, String)>>> = Arc::default();
+        let sink = lines.clone();
+        app.listen("auxin://logs", move |e| {
+            let batch: Vec<serde_json::Value> = serde_json::from_str(e.payload()).unwrap();
+            let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+            sink.lock().unwrap().extend(batch.iter().map(|l| (text(&l["text"]), text(&l["stream"]))));
+        });
+        (dir, manager, otel, port.unwrap(), lines)
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "no {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn node_options_are_added_to_not_replaced() {
+        let plain = Path::new("/data/auxin-live.cjs");
+        assert_eq!(node_options("", plain), "--require /data/auxin-live.cjs");
+        assert_eq!(node_options("--max-old-space-size=4096 -r ./a.js", plain), "--max-old-space-size=4096 -r ./a.js --require /data/auxin-live.cjs");
+        assert_eq!(node_options("", Path::new(r#"/a "b" c/x.cjs"#)), r#"--require "/a \"b\" c/x.cjs""#);
+        assert_eq!(node_options("", Path::new(r"C:\Some One\x.cjs")), r#"--require "C:\\Some One\\x.cjs""#);
+        assert_eq!(node_options("", Path::new(r"C:\Users\x.cjs")), r"--require C:\Users\x.cjs");
+    }
+
+    #[test]
+    fn a_service_gets_the_start_helper_only_when_asked() {
+        let (dir, manager, otel, port, lines) = with_receiver();
+        let file = dir.path().join("Application Support/helpers/node/auxin-live.cjs");
+        let spec = |id: &str, own: &[&str], live_helper| StartSpec {
+            id: id.into(),
+            command: format!("echo \"{id}: $NODE_OPTIONS|$AUXIN_LIVE_PORTS\""),
+            cwd: "/".into(),
+            env: own.iter().map(|v| (" NODE_OPTIONS".to_string(), v.to_string())).collect(),
+            live_helper,
+            ..Default::default()
+        };
+        let said = |id: &str| {
+            let find = || {
+                lines.lock().unwrap().iter().find_map(|(text, stream)| text.strip_prefix(&format!("{id}: ")).filter(|_| stream == "stdout").map(String::from))
+            };
+            wait_until(id, || find().is_some());
+            find().unwrap()
+        };
+
+        manager.start(spec("off", &["--no-warnings"], false)).unwrap();
+        assert_eq!(said("off"), "--no-warnings|");
+        assert!(!file.exists());
+
+        // The last value given is the one the service would have got.
+        manager.start(spec("on", &["--old", "--no-warnings"], true)).unwrap();
+        assert_eq!(said("on"), format!("--no-warnings --require \"{}\"|{port}", file.display()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), NODE_HELPER);
+
+        // Without a value of its own, it keeps the one from the shell. Spans can also come through a pass-through.
+        let proxies = Proxies::default();
+        let proxy = tauri::async_runtime::block_on(async { proxies.port_for("http://127.0.0.1:9", &otel) }).unwrap();
+        manager.app.manage(proxies);
+        std::fs::write(&file, "an older version").unwrap();
+        manager.start(spec("shell", &[], true)).unwrap();
+        let shell = shell_env().iter().find(|(k, _)| k == "NODE_OPTIONS").map_or("", |(_, v)| v);
+        assert_eq!(said("shell"), format!("{}|{port},{proxy}", node_options(shell, &file)));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), NODE_HELPER);
+    }
+
+    #[test]
+    fn the_window_asks_for_the_helper_by_this_name() {
+        let spec = |more: &str| serde_json::from_str::<StartSpec>(&format!(r#"{{"id":"a","command":"b","cwd":"/","env":[],"venv":null{more}}}"#)).unwrap();
+        assert!(spec(r#","liveHelper":true"#).live_helper);
+        assert!(!spec("").live_helper);
+    }
+
+    #[test]
+    fn a_service_starts_without_the_helper_when_it_cant_be_written() {
+        let (dir, manager, _otel, _port, lines) = with_receiver();
+        std::fs::write(dir.path().join("Application Support"), "a file where the folder should be").unwrap();
+        manager
+            .start(StartSpec { id: "job".into(), command: "echo \"up:$AUXIN_LIVE_PORTS\"".into(), cwd: "/".into(), live_helper: true, ..Default::default() })
+            .unwrap();
+        wait_until("output", || lines.lock().unwrap().iter().any(|(text, _)| text == "up:"));
+        assert!(lines.lock().unwrap().iter().any(|(text, stream)| stream == "system" && text.starts_with("Its steps won't show while they run this time: ")));
+    }
+
+    /// Needs Node and `npm ci` in fixtures/otel.
+    #[test]
+    #[ignore]
+    fn real_node_sdk_says_when_a_job_begins() {
+        const REGISTER: &str = "--require @opentelemetry/auto-instrumentations-node/register";
+        let (_dir, manager, otel, port, lines) = with_receiver();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/otel");
+        // An ES module, with the hook the SDK needs for those, and a CommonJS one whose own NODE_OPTIONS load
+        // the SDK before the helper.
+        let esm = format!("node --no-warnings --experimental-loader=@opentelemetry/instrumentation/hook.mjs {REGISTER} job.mjs");
+        for (i, (name, command, own)) in [("esm", esm, ""), ("cjs", "node job.js".into(), REGISTER)].into_iter().enumerate() {
+            let env = [
+                ("OTEL_EXPORTER_OTLP_ENDPOINT", format!("http://127.0.0.1:{port}").as_str()),
+                ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
+                ("OTEL_SERVICE_NAME", name),
+                ("OTEL_BSP_SCHEDULE_DELAY", "200"),
+                ("OTEL_METRICS_EXPORTER", "none"),
+                ("OTEL_LOGS_EXPORTER", "none"),
+                // The others ask the network whether this is a cloud machine, and spans wait for the answer.
+                ("OTEL_NODE_RESOURCE_DETECTORS", "env"),
+                ("NODE_OPTIONS", own),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()));
+            lines.lock().unwrap().clear();
+            let (id, cwd) = (name.to_string(), fixture.to_string_lossy().into());
+            manager.start(StartSpec { id, command, cwd, env: env.to_vec(), live_helper: true, ..Default::default() }).unwrap();
+            let address = || lines.lock().unwrap().iter().find_map(|(text, _)| text.strip_prefix("ready ").map(String::from));
+            wait_until("server", || address().is_some());
+
+            let trace = [format!("4bf92f3577b34da6a3ce929d0e0e473{i}")];
+            let (url, header) = (format!("http://{}/job", address().unwrap()), format!("00-{}-00f067aa0ba902b7-01", trace[0]));
+            let before = otel.status().spans;
+            let sent = Instant::now();
+            let answer = thread::spawn(move || {
+                tauri::async_runtime::block_on(async { reqwest::Client::new().get(url).header("traceparent", header).send().await.unwrap().status().as_u16() })
+            });
+            let job = || otel.spans_for(&trace).into_iter().find(|s| s.name == "resize video");
+            wait_until("open span", || job().is_some());
+            let seen = sent.elapsed();
+            let open = job().unwrap();
+            assert!(open.in_progress && seen < Duration::from_millis(500), "{name}: seen after {seen:?}");
+            assert_eq!((open.service.as_str(), open.kind, open.duration_ms), (name, "consumer", 0.0));
+            let text = |key: &str| open.attributes.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+            assert_eq!((text("messaging.destination.name"), text("app.password")), (Some("videos"), Some(crate::topology::MASK)));
+
+            assert_eq!(answer.join().unwrap(), 200);
+            wait_until("end", || job().is_some_and(|s| !s.in_progress));
+            let done = job().unwrap();
+            assert!(done.duration_ms >= 1490.0);
+            assert_eq!((done.span_id, done.parent_span_id, done.start_ms), (open.span_id, open.parent_span_id, open.start_ms));
+            // Longer than the SDK holds spans: the helper's own requests would have shown up by now.
+            thread::sleep(Duration::from_millis(500));
+            let spans = otel.spans_for(&trace);
+            assert_eq!(spans.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["GET", "resize video"]);
+            assert_eq!(otel.status().spans - before, 2);
+            assert!(spans.iter().all(|s| !s.in_progress));
+            assert!(!lines.lock().unwrap().iter().any(|(_, stream)| stream == "stderr"), "{lines:?}");
+            manager.stop(name).unwrap();
+        }
+        wait_until("stop", || manager.running().is_empty());
+    }
+
     #[test]
     fn shutdown_all_leaves_no_orphans() {
         let app = tauri::test::mock_app();
@@ -449,9 +663,7 @@ mod tests {
         app.manage(manager.clone());
         let mut pids = vec![];
         for i in 0..3 {
-            pids.push(
-                manager.start(StartSpec { id: format!("s{i}"), command: "sleep 30 & sleep 30".into(), cwd: "/".into(), env: vec![], venv: None }).unwrap(),
-            );
+            pids.push(manager.start(StartSpec { id: format!("s{i}"), command: "sleep 30 & sleep 30".into(), cwd: "/".into(), ..Default::default() }).unwrap());
         }
         thread::sleep(Duration::from_millis(300));
         manager.shutdown_all();
@@ -465,7 +677,7 @@ mod tests {
     fn bad_folder_is_reported() {
         let app = tauri::test::mock_app();
         let manager = Manager::new(app.handle().clone());
-        let err = manager.start(StartSpec { id: "x".into(), command: "true".into(), cwd: "/definitely/not/here".into(), env: vec![], venv: None }).unwrap_err();
+        let err = manager.start(StartSpec { id: "x".into(), command: "true".into(), cwd: "/definitely/not/here".into(), ..Default::default() }).unwrap_err();
         assert!(err.contains("folder not found"));
     }
 }

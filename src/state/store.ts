@@ -106,6 +106,7 @@ export function selectServices(s: State): Service[] {
         // A service that exports somewhere of its own keeps doing so unless you switch this on.
         sendTraces: o.otel ?? (d.otel === true && d.otelEndpoint !== true),
         ...langfuseState(d, o),
+        live: o.live,
       };
     });
   return cacheVal;
@@ -426,7 +427,8 @@ export async function startService(id: string): Promise<boolean> {
     let env = withOtelEnv(svc.env, svc.spanName, svc.sendTraces ? port : null, svc.spanDelay);
     if (svc.langfuse === "receive") env = withLangfuseEnv(env, svc.spanName, port, svc.spanDelay);
     if (svc.langfuse === "proxy") env = await withLangfuseProxy(env, svc);
-    await api.start({ id, command: svc.command, cwd: svc.cwd, env, venv: svc.useVenv ? svc.venv : null });
+    const liveHelper = svc.live === true && canShowLive(svc);
+    await api.start({ id, command: svc.command, cwd: svc.cwd, env, venv: svc.useVenv ? svc.venv : null, liveHelper });
     if (stopOnceStarted.delete(id)) {
       await api.stop(id).catch(() => undefined);
       return false;
@@ -534,6 +536,14 @@ function pointLangfuse(env: [string, string][], name: string, url: string, delay
     ["OTEL_BSP_SCHEDULE_DELAY", delay],
   ];
   return [...env, ...add.filter(([k]) => !env.some(([x]) => x === k))];
+}
+
+/** Kinds of service that can run Node, which the start helper is for. */
+const HELPED_KINDS = ["node", "procfile", "make", "custom"];
+
+/** Whether a service's steps can show while they run. Auxin has to get their ends too, or they would never seem to end. */
+export function canShowLive(s: Service): boolean {
+  return HELPED_KINDS.includes(s.kind) && (s.sendTraces || s.langfuse === "receive" || s.langfuse === "proxy");
 }
 
 /** The workspace service a span's `service.name` belongs to. */

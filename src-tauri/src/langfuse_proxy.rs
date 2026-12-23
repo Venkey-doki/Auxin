@@ -58,6 +58,10 @@ impl Proxies {
         ports.insert(origin, port);
         Ok(port)
     }
+
+    pub fn ports(&self) -> Vec<u16> {
+        self.0.lock().unwrap().values().copied().collect()
+    }
 }
 
 async fn serve(listener: TcpListener, upstream: Arc<Upstream>) {

@@ -9,6 +9,8 @@ export interface StartSpec {
   cwd: string;
   env: [string, string][];
   venv: string | null;
+  /** Load Auxin's start helper into it, which says when its spans begin. */
+  liveHelper: boolean;
 }
 
 export interface LogEvent {
