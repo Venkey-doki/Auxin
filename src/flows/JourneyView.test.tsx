@@ -10,7 +10,7 @@ vi.mock("../lib/api", () => ({ api: { saveConfig: vi.fn(async () => undefined) }
 import type { Span } from "../lib/api";
 import type { DetectedService } from "../lib/types";
 import { appendLogs, clearLogs } from "../state/logs";
-import { useStore } from "../state/store";
+import { endedOutside, startedOutside, useStore } from "../state/store";
 import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
 import openinference from "./fixtures/ai/openinference-0.1.json";
 import pydanticAi from "./fixtures/ai/pydantic-ai-2.json";
@@ -330,7 +330,17 @@ describe("an opened step", () => {
     await press("b");
     expect(row("b").textContent).toContain("No service here is called billing, so its log lines aren't known.");
     await press("a");
-    expect(row("a").textContent).toContain("orders logged nothing at this time.");
+    expect(row("a").textContent).toContain("No log lines from orders at this time.");
+  });
+
+  it("says where the lines of a service outside Auxin are", async () => {
+    startedOutside("/w/orders", 4242, "npm start");
+    mount({ steps: [step("a")] });
+    await press("a");
+    expect(row("a").textContent).toContain("orders runs outside Auxin. Its output stays in its own terminal.");
+    // What it wrote there isn't known once it has ended either.
+    act(() => endedOutside("/w/orders", 0));
+    expect(row("a").textContent).toContain("No log lines from orders at this time.");
   });
 
   it("keeps a huge step readable", async () => {

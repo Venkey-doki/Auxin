@@ -10,7 +10,7 @@ import { StatusMark, useNow } from "../components/status";
 import { cx } from "../components/ui";
 import { formatClock, formatUptime, SERVICE_COLORS } from "../lib/util";
 import { getLogs, useLogTick } from "../state/logs";
-import { selectServices, serviceForSpan, useStore } from "../state/store";
+import { OUTPUT_ELSEWHERE, selectServices, serviceForSpan, useStore } from "../state/store";
 import { tokenCounts } from "./ai";
 import { AiDetail, rowText, tokensIn, USAGE_HELP, usageOf } from "./AiDetail";
 import { GapNote, useGaps } from "./GapNote";
@@ -419,7 +419,7 @@ const AROUND_MS = 50;
 /** The spans behind a step, and what its service logged while it ran. */
 function Details({ step, under }: Pick<RowProps, "step" | "under">) {
   const service = serviceForSpan(useStore(selectServices), step.service);
-  const started = useStore((s) => !!service && !!s.runtime[service.id]);
+  const runtime = useStore((s) => (service ? s.runtime[service.id] : undefined));
   useLogTick((s) => (service ? s.perService[service.id] : 0));
   const logged = service ? getLogs(service.id) : [];
   const lines = logged.filter((l) => l.stream !== "system" && l.ts >= step.startMs - AROUND_MS && l.ts <= (step.endMs ?? Infinity) + AROUND_MS);
@@ -447,9 +447,11 @@ function Details({ step, under }: Pick<RowProps, "step" | "under">) {
         <p className="px-4 pb-2.5 text-sm text-fg-3">
           {!service
             ? `No service here is called ${step.service}, so its log lines aren't known.`
-            : started || logged.length
-              ? `${service.name} logged nothing at this time.`
-              : `Start ${service.name} from Auxin to see its log lines here.`}
+            : runtime?.external
+              ? `${service.name} runs outside Auxin. ${OUTPUT_ELSEWHERE}`
+              : runtime || logged.length
+                ? `No log lines from ${service.name} at this time.`
+                : `Start ${service.name} from Auxin to see its log lines here.`}
         </p>
       )}
     </div>
