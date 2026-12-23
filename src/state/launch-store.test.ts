@@ -1430,6 +1430,11 @@ describe("ready: containers", () => {
   }
   /** Compose's own output about a container of the project. */
   const says = (name: string, word: string) => print("db", ` Container ${name}  ${word}`, Date.now(), "stderr");
+  /** Compose has started its container, which gets this port. */
+  function comesUp(name: string, port: number) {
+    published(name, port);
+    says(name, "Started");
+  }
   const THEIRS = "Port 5433 is already in use by another program";
   const on5433: ReadyRule = { kind: "port", port: 5433 };
   /** Which project these use can't be told, or Compose doesn't answer. */
@@ -1462,7 +1467,8 @@ describe("ready: containers", () => {
       const run = await begin(on5433);
       await pass(5_000);
       expect(rust.started, what).not.toContain("api");
-      published("infra-db-1", 5433);
+      if (rust.started.includes("db")) comesUp("infra-db-1", 5433);
+      else published("infra-db-1", 5433); // its output is in its own terminal
       await pass(300);
       expect(rust.started, what).toContain("api");
       await pass(2_300);
@@ -1483,6 +1489,7 @@ describe("ready: containers", () => {
       const run = start();
       await pass(100);
       taken(5433);
+      says("infra-db-1", "Started");
       rust.docker = [{ name: "infra-db-1", port: 5433, state: "down" }];
       await pass(5_000);
       expect(rust.started, command).toEqual(["db"]);
@@ -1546,6 +1553,50 @@ describe("ready: containers", () => {
     }
   });
 
+  it("compose: with a port rule, nor is one that takes the port while Compose still pulls or builds", async () => {
+    await each([...UNSURE, "cd infra && docker compose up -d", "export TAG=dev && docker compose up"], async (command) => {
+      const run = start();
+      await pass(100);
+      print("db", " Image postgres:17 Pulling ", Date.now(), "stderr"); // it names no container until that's done
+      await pass(3_000);
+      published("orders-db-1", 5433);
+      await pass(20_000);
+      expect(rust.started, command).toEqual(["db"]);
+      says("infra-db-1", "Created");
+      emit("db", "crashed", 1);
+      await pass(300);
+      const why = `db crashed with exit code 1. ${THEIRS}`;
+      expect(run.result, command).toEqual({ status: "failed", serviceId: "db", why, notStarted: ["api"] });
+    });
+  });
+
+  it("compose: with a port rule, nor is one of the project that Compose knows, if another program has it use another", async () => {
+    await each(["dotenv -e .env.test -- docker compose up -d", "dotenv -e .env.test -- docker compose up"], async (command) => {
+      rust.containers = { db: [[5433, 5432]] }; // asked without the variables of .env.test
+      published("shop-db-1", 5433);
+      const first = start();
+      await pass(20_000); // pulling
+      expect(rust.started, command).toEqual(["db"]);
+      says("shop-test-db-1", "Created");
+      await pass(800);
+      emit("db", "crashed", 1);
+      await pass(300);
+      const failed = { status: "failed", serviceId: "db", notStarted: ["api"] };
+      expect(first.result, command).toEqual({ ...failed, why: `db crashed with exit code 1. ${THEIRS}` });
+
+      // Now Docker starts its container without the port, and that is no error.
+      const second = start();
+      await pass(100);
+      says("shop-test-db-1", "Started");
+      emit("db", "exited", 0);
+      await pass(1_000);
+      expect(second.result, command).toEqual({ ...failed, why: `db finished early. ${THEIRS}` });
+      start(); // nor is it up already
+      await pass(100);
+      expect(rust.started, command).toEqual(["db", "db", "db"]);
+    });
+  });
+
   it("compose: with a port rule, nor is it once the command has finished without an error", async () => {
     // Docker fails to start a container whose port is taken. The next time, it starts it without the port.
     await each(UNSURE, async (command) => {
@@ -1602,7 +1653,7 @@ describe("ready: containers", () => {
   });
 
   it("compose: with a port rule, nor is one that was there when it was started outside Auxin, unless Compose knows it", async () => {
-    await each(["cd infra && docker compose up", "docker compose up"], async (command) => {
+    await each(["cd infra && docker compose up", "dotenv -- docker compose up", "docker compose up"], async (command) => {
       published("old-db-1", 5433);
       startedOutside("db", (rust.pids.db = ++lastPid), command);
       start();
@@ -1610,7 +1661,7 @@ describe("ready: containers", () => {
       expect(rust.started, command).toEqual([]);
       rust.containers = { db: [[5433, 5432]] };
       await pass(300);
-      expect(rust.started, command).toEqual(command.startsWith("cd") ? [] : ["api"]);
+      expect(rust.started, command).toEqual(command === "docker compose up" ? ["api"] : []);
     });
   });
 
@@ -1659,6 +1710,29 @@ describe("ready: containers", () => {
       emit("db", "exited", 0);
       await pass(800);
       expect(rust.started, command).toEqual(["db", "api"]);
+    });
+  });
+
+  it("compose: with a port rule, that the port was free has to do if Compose attaches to its containers without naming them", async () => {
+    await each(["cd infra && docker compose --progress quiet up", "dotenv -- docker compose up 2>/dev/null"], async (command) => {
+      const attach = () => print("db", "Attaching to cache-1, db-1");
+      const run = start();
+      await pass(5_000);
+      published("infra-db-1", 5433);
+      attach();
+      await pass(1_700);
+      expect(rust.started, command).toEqual(["db"]); // it fails right after this line if it can't have the port
+      await pass(600);
+      expect(rust.started, command).toEqual(["db", "api"]);
+      await pass(2_300);
+      expect(run.result, command).toEqual({ status: "ready" });
+
+      ["db", "api"].forEach((id) => emit(id, "stopped"));
+      start(); // the port isn't free now
+      await pass(100);
+      attach();
+      await pass(20_000);
+      expect(rust.started, command).toEqual(["db", "api", "db"]);
     });
   });
 
@@ -1746,7 +1820,7 @@ describe("ready: containers", () => {
       print("db", "web-1  | Listening on http://0.0.0.0:3000");
       await pass(100);
       expect(port()[0], command).toBe(5433);
-      published("infra-db-1", 5433);
+      comesUp("infra-db-1", 5433);
       await pass(2_600);
       expect(rust.started, command).toContain("api");
       expect(port(), command).toEqual([5433, 5433]);
@@ -1756,7 +1830,7 @@ describe("ready: containers", () => {
       setOverride("db", { ready: undefined });
       await startService("db");
       print("db", "web-1  | Listening on http://0.0.0.0:3000");
-      published("infra-db-1", 5433);
+      comesUp("infra-db-1", 5433);
       await pass(2_600);
       expect(port()[0], command).toBe(3000);
       setOverride("db", { ready: on5433 });
@@ -1767,7 +1841,7 @@ describe("ready: containers", () => {
     await each([...UNSURE, "podman compose up"], async (command) => {
       start();
       await pass(100);
-      published("infra-db-1", 5433);
+      comesUp("infra-db-1", 5433);
       await pass(2_600);
       expect(port(), command).toEqual([5433, 5433]);
     });

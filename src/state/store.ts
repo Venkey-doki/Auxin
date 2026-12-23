@@ -294,6 +294,7 @@ export async function boot() {
       takenPorts(e.plain).forEach((port) => run?.taken.add(port));
       const container = composedContainer(e.plain);
       if (container) run?.containers.add(container);
+      if (run && /^Attaching to /.test(e.plain)) run.unnamedSince ??= e.ts;
       const refused = refusedPort(e.plain);
       if (refused != null) {
         // A debugger's port isn't missed: the service runs on without it.
@@ -513,6 +514,8 @@ interface Run {
   taken: Set<number>;
   /** The names of the containers that Compose's output says are its own. */
   containers: Set<string>;
+  /** Since when it's plain that Compose won't name them, if it hasn't: since it attached to them, or its output can't be seen. */
+  unnamedSince?: number;
   /** The containers it was ready with. */
   readyWith?: Set<string>;
   /** Whether the port shown for it is known to be its own. */
@@ -762,6 +765,7 @@ export function startedOutside(id: string, pid: number, command: string): boolea
   const words = (cmd = "") => cmd.replace(/["']/g, "").trim().split(/\s+/).join(" ");
   const run = beginRun(id);
   run.other = words(command) !== words(serviceById(id)?.command);
+  run.unnamedSince = run.ts;
   void openPorts().then((ports) => (run.before = new Set(ports)));
   set((s) => ({ runtime: { ...s.runtime, [id]: { status: "running", external: true, pid, startedAt: Date.now() } } }));
   // A script given to a shell can have many lines.
@@ -1101,9 +1105,12 @@ async function lookAt(svc: Service, rule: ReadyRule, before = false): Promise<Lo
 /** The containers of a service that starts some with compose: see `Look`. */
 async function containersFor(svc: Service, { told: [port], outside }: Expected, before: boolean): Promise<Pick<Look, "containers" | "disputed">> {
   const run = latestRun.get(svc.id);
-  if (run?.other || !composeUp(svc.command)) return { containers: undefined, disputed: false };
-  const its = await containersOf(svc);
-  // If Compose may have been asked about another project, only one that has the port of a port rule counts.
+  const up = composeUp(svc.command);
+  if (run?.other || !up) return { containers: undefined, disputed: false };
+  // If another program runs the command, Compose is asked without the variables that one sets, maybe about another project.
+  // So it can't say whose container has the port of a port rule. The command's own output can.
+  const its = port && up.wrapped ? null : await containersOf(svc);
+  // A terminal outside Auxin can set some too, but its output can't be seen. So what Compose lists there counts if it has the port.
   if (!port || (its && (!outside || Object.values(its).some((container) => hasPort(container, port))))) return { containers: its, disputed: false };
   // Docker still knows which container has that port, but not whose it is.
   const all = await containersOn(port, svc);
@@ -1111,10 +1118,11 @@ async function containersFor(svc: Service, { told: [port], outside }: Expected, 
   const r = get().runtime[svc.id];
   const isIts = (container: string) => {
     if (before) return !!run?.readyWith?.has(container);
-    // Compose fails if it's another project's, but maybe only after a pull, a build or a job. So the ones it names are its
-    // own. If it names none, it has to do that the command finished without an error, or that the port was free before.
+    // Compose fails if it's another project's, but maybe only after a pull, a build or a job. So only the ones it names are
+    // its own. If it won't name any, it has to do that the command finished without an error, or that the port was free before.
     if (run?.containers.size) return run.containers.has(container.split(" ")[0]);
-    return r?.status === "exited" || !run?.before?.has(port);
+    if (r?.status === "exited" || !run) return true;
+    return !run.before?.has(port) && Date.now() - (run.unnamedSince ?? Infinity) >= ALIVE_MS;
   };
   const own = Object.entries(all).filter(([container]) => isIts(container));
   // One that was left running is up at once, while the command may still fail over another, such as a job.
