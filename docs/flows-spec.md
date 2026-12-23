@@ -53,10 +53,10 @@ A start fails when a service crashes, is stopped, isn't ready within 60 s (excep
 
 **When Compose can't say,** staying up for 2 s has to do on automatic: with `podman compose`, on Windows, without `ps --orphans`, and for a command only a shell can read (`cd infra && …`, `export TAG=dev && …`, `-f $DIR/…`). If another program runs the command (`dotenv -- docker compose up`), or a terminal outside Auxin does, Auxin may ask about the wrong project. That none of its containers run is then only a hint: automatic waits for one, and goes on after 60 s, also if the command has finished with code 0.
 
-In all these cases a `port` rule goes by what Docker itself says (`docker ps`), whatever the project:
+In all these cases a `port` rule goes by which container has the port (`docker ps`). Docker doesn't know whose container that is, but Compose does, and names its own in its output (`Container infra-db-1 Running`):
 
-- **Before the start,** a port that is open is another program's, and the start fails. Only a container with its compose file in the workspace may have been left running, so then the command runs. This has to be checked first, as Docker Desktop publishes a port even if a local server has it on 127.0.0.1, and that one still gets the requests.
-- **After the start,** the service is ready once a container that publishes the port has been running for 2 s, and so has the command, unless that has finished with code 0: Compose soon fails if the container is another service's.
+- **Before the start,** a port that is open and that no container has is another program's, and the start fails. This has to be checked first, as Docker Desktop publishes a port even if a local server has it on 127.0.0.1, and that one still gets the requests. If a container has it, the command runs, unless it finished earlier and that container is the one it was ready with. If the container is another project's, Compose fails.
+- **After the start,** the service is ready once the container on that port has been running for 2 s, and so has the command, and it's one that Compose has named, or lists if it can be asked. A port someone else's container has isn't ready, however long Compose takes to fail. If Compose names none (`--progress quiet`, or outside Auxin), it has to do that the command finished with code 0, or that the port was free when it began.
 - **If Docker can't say** (podman, Windows, or a container on this machine's own network), an open port has to do, unless it was open before the start.
 
 What needs a rule of its own:

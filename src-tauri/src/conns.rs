@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -102,24 +102,20 @@ pub fn compose_containers(cwd: &Path, command: &[String], services: &[String], e
     ask.args(options).args(["ps", "-a", "--orphans=false", "--format", COMPOSE_ROW]);
     // By name, those of a profile are found too.
     ask.args(services).current_dir(cwd).envs(env.iter().cloned());
-    // Not those of "compose run".
-    list(&mut ask, |oneoff| oneoff == "False")
+    list(&mut ask)
 }
 
-/// The containers that run, by name, whatever project they are of; or only those that Compose made in one of the
-/// folders `within`. `docker` is the command up to there: `docker --context dev`. None when Docker can't say.
-pub fn running_containers(docker: &[String], env: &[(String, String)], within: &[PathBuf]) -> Option<Containers> {
+/// The containers that run, whatever project they are of, by name and id: another project can have one of the same name.
+/// `docker` is what a Compose command has before "compose": `docker --context dev`. None when Docker can't say.
+pub fn running_containers(docker: &[String], env: &[(String, String)]) -> Option<Containers> {
     let (program, options) = docker.split_first()?;
     let mut ask = Command::new(program);
     ask.args(options).args(["ps", "--format", DOCKER_ROW]).envs(env.iter().cloned());
-    // Compose writes the folder down as it was given, which may be through a link.
-    let real = |folder: &Path| folder.canonicalize().unwrap_or(folder.to_path_buf());
-    let within: Vec<_> = within.iter().map(|folder| real(folder)).collect();
-    list(&mut ask, |folder| within.is_empty() || within.iter().any(|w| real(Path::new(folder)).starts_with(w)))
+    list(&mut ask)
 }
 
-/// Runs `ps`, whose rows are those of `COMPOSE_ROW`. The second column says whether to `keep` one.
-fn list(ask: &mut Command, keep: impl Fn(&str) -> bool) -> Option<Containers> {
+/// Runs `ps`, whose rows are those of `COMPOSE_ROW` or `DOCKER_ROW`.
+fn list(ask: &mut Command) -> Option<Containers> {
     // TODO: Windows. Nobody has tried it there.
     if cfg!(windows) {
         return None;
@@ -128,10 +124,8 @@ fn list(ask: &mut Command, keep: impl Fn(&str) -> bool) -> Option<Containers> {
     let (ok, out) = output(ask, Duration::from_secs(5))?;
     let mut found = Containers::new();
     for row in out.lines() {
-        let [name, about, status, network, ports] = row.split('\t').collect::<Vec<_>>()[..] else { continue };
-        if !keep(about) {
-            continue;
-        }
+        // Not those of "compose run".
+        let [name, "False", status, network, ports] = row.split('\t').collect::<Vec<_>>()[..] else { continue };
         let state = state_from(status);
         let ports = (network != "host" || !status.starts_with("Up")).then(|| parse_published(ports));
         let all = found.entry(name.to_string()).or_insert(Container { state, ports: Some(vec![]) });
@@ -153,7 +147,7 @@ fn state_from(status: &str) -> State {
 }
 
 const COMPOSE_ROW: &str = "{{.Service}}\t{{.Label \"com.docker.compose.oneoff\"}}\t{{.Status}}\t{{.Networks}}\t{{.Ports}}";
-const DOCKER_ROW: &str = "{{.Names}}\t{{.Label \"com.docker.compose.project.working_dir\"}}\t{{.Status}}\t{{.Networks}}\t{{.Ports}}";
+const DOCKER_ROW: &str = "{{.Names}} {{.ID}}\tFalse\t{{.Status}}\t{{.Networks}}\t{{.Ports}}";
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -542,45 +536,26 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn docker_lists_the_containers_of_every_project_or_of_some_folders() {
+    fn docker_lists_the_containers_of_every_project() {
         let root = tempfile::tempdir().unwrap();
-        let folder = |name: &str| {
-            std::fs::create_dir_all(root.path().join(name)).unwrap();
-            root.path().join(name).display().to_string()
-        };
-        let (shop, infra, old) = (folder("shop"), folder("shop/infra"), folder("shop-old"));
-        std::os::unix::fs::symlink(&shop, root.path().join("link")).unwrap();
         let env = stand_in(
             root.path(),
-            &format!(
-                r#"[ "$TAG" = dev ] || exit 1
-                case "$*" in "--context dev ps --format "*) ;; *) exit 1;; esac
-                row shop-db-1 {infra} 'Up 5 seconds' shop_default '0.0.0.0:5433->5432/tcp, [::]:5433->5432/tcp'
-                row old-db-1 {old} 'Up 3 hours' old_default '127.0.0.1:5432->5432/tcp'
-                row proxy {shop} 'Up 2 hours' host ''
-                row pg '' 'Up 1 second' bridge '0.0.0.0:5434->5432/tcp'"#
-            ),
+            r#"[ "$TAG" = dev ] || exit 1
+            case "$*" in "--context dev ps --format {{.Names}} {{.ID}}"*) ;; *) exit 1;; esac
+            row 'shop-db-1 3f2a91c07b1e' False 'Up 5 seconds' shop_default '0.0.0.0:5433->5432/tcp, [::]:5433->5432/tcp'
+            row 'proxy 77aa91c07b1e' False 'Up 2 hours' host ''
+            row 'pg 1f0c91c07b1e' False 'Up 1 second' bridge '0.0.0.0:5434->5432/tcp'"#,
         );
-        let ask = |within: &[&str]| {
-            let within: Vec<_> = within.iter().map(|f| root.path().join(f)).collect();
-            running_containers(&strings(&["docker", "--context", "dev"]), &env, &within).unwrap()
-        };
         let all = HashMap::from([
-            ("shop-db-1".to_string(), Container { state: State::Up, ports: Some(vec![(5433, 5432)]) }),
-            ("old-db-1".to_string(), Container { state: State::Up, ports: Some(vec![(5432, 5432)]) }),
-            ("proxy".to_string(), Container { state: State::Up, ports: None }),
-            ("pg".to_string(), Container { state: State::Down, ports: Some(vec![(5434, 5432)]) }),
+            ("shop-db-1 3f2a91c07b1e".to_string(), Container { state: State::Up, ports: Some(vec![(5433, 5432)]) }),
+            ("proxy 77aa91c07b1e".to_string(), Container { state: State::Up, ports: None }),
+            ("pg 1f0c91c07b1e".to_string(), Container { state: State::Down, ports: Some(vec![(5434, 5432)]) }),
         ]);
-        assert_eq!(ask(&[]), all);
-        let names = |within: &[&str]| ask(within).into_keys().collect::<BTreeSet<_>>();
-        let of = |names: &[&str]| strings(names).into_iter().collect::<BTreeSet<_>>();
-        assert_eq!(names(&["shop"]), of(&["proxy", "shop-db-1"]));
-        assert_eq!(names(&["link"]), of(&["proxy", "shop-db-1"]), "whatever way leads there");
-        assert_eq!(names(&["shop/infra", "shop-old"]), of(&["old-db-1", "shop-db-1"]));
-        assert_eq!(names(&["gone"]), of(&[]));
+        assert_eq!(running_containers(&strings(&["docker", "--context", "dev"]), &env), Some(all));
 
         let env = stand_in(root.path(), "exit 1"); // the daemon isn't running
-        assert_eq!(running_containers(&strings(&["docker"]), &env, &[]), None);
+        assert_eq!(running_containers(&strings(&["docker"]), &env), None);
+        assert_eq!(running_containers(&[], &env), None);
     }
 
     /// Against the real Docker, which has to run and to have the image alpine. By hand:
@@ -618,13 +593,14 @@ mod tests {
             seen.push(ask(app, &[]));
         }
         seen.extend([ask(app, &["tool"]), ask(db, &[]), ask("link/db.yml", &[]), ask("nope.yml", &[])]);
-        let with_ports = |within: &str| -> Vec<_> {
-            let running = running_containers(&strings(&["docker"]), &[], &[root.path().join(within)]).unwrap();
-            running.into_iter().filter(|(_, c)| c.ports.as_ref().is_some_and(|p| !p.is_empty())).map(|(name, c)| (name, c.state)).collect()
-        };
-        let running = [with_ports("link"), with_ports("nope")];
+        let running = running_containers(&strings(&["docker"]), &[]).unwrap();
+        // The app reads this off the log of a command that Compose can't be asked about: `composedContainer`.
+        let again = Command::new("docker").args(["compose", "-p", "auxin-lf-real", "-f", db, "up", "-d"]).current_dir(root.path()).output().unwrap();
         compose(app, &["--profile", "dev", "down", "--remove-orphans", "-t", "1"]);
-        assert_eq!(running, [vec![up("auxin-lf-real-db-1")], vec![]]);
+        let (_, db_container) = running.iter().find(|(name, _)| name.starts_with("auxin-lf-real-db-1 ")).unwrap();
+        assert!(db_container.state == State::Up && db_container.ports.as_ref().is_some_and(|p| p[0].1 == 5432));
+        let said = String::from_utf8_lossy(&again.stderr).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(said.contains("Container auxin-lf-real-db-1 Running"), "{said}");
         let (none, both) = (Some(vec![]), Some(vec![("job".to_string(), State::Done), up("web")]));
         assert_eq!(seen, [none.clone(), none, both.clone(), both, Some(vec![up("tool")]), Some(vec![up("db")]), Some(vec![up("db")]), None]);
     }

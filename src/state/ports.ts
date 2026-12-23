@@ -1,5 +1,5 @@
 /** Which port a service uses: what its command says, and what it really has open. */
-import { api, type Containers, type Listening, type Published } from "../lib/api";
+import { api, type Container, type Containers, type Listening, type Published } from "../lib/api";
 import type { ReadyRule, Service } from "../lib/types";
 
 /* ---------- what a command says ---------- */
@@ -124,18 +124,19 @@ export async function containersOf({ command, cwd, env }: Service): Promise<Cont
   return api.composeContainers(cwd, up.command, up.services, [...env, ...up.env]).catch(() => null);
 }
 
-/**
- * The containers that have a port, for a compose command whose project can't be told: of any project, or only those
- * with a compose file in one of the folders `within`. Null if Docker can't say.
- */
-export async function containersOn(port: number, { command, env }: Service, within: string[]): Promise<Containers | null> {
+export function hasPort({ ports }: Container, port: number): boolean {
+  return !!ports?.some(([outside]) => outside === port);
+}
+
+/** The containers of any project that have a port, for a compose command whose own can't be told. Null if Docker can't say. */
+export async function containersOn(port: number, { command, env }: Service): Promise<Containers | null> {
   const up = composeUp(command);
   if (!up || /\bpodman\b/.test(command)) return null;
   // "docker --context dev compose", or "docker-compose"
   const docker = up.command[0] === "docker" ? up.command.slice(0, up.command.indexOf("compose")) : ["docker"];
-  const all = await api.runningContainers(docker, [...env, ...up.env], within).catch(() => null);
+  const all = await api.runningContainers(docker, [...env, ...up.env]).catch(() => null);
   if (!all) return null;
-  const on = Object.entries(all).filter(([, { ports }]) => ports?.some(([outside]) => outside === port));
+  const on = Object.entries(all).filter(([, container]) => hasPort(container, port));
   // One on this machine's own network can have any port, and Docker doesn't know which.
   return on.length || Object.values(all).every(({ ports }) => ports) ? Object.fromEntries(on) : null;
 }
@@ -144,7 +145,7 @@ export async function containersOn(port: number, { command, env }: Service, with
 export async function publishes(svc: Service, port: number): Promise<boolean | undefined> {
   const named = composeUp(svc.command)?.services ?? [];
   const its = Object.entries((await containersOf(svc)) ?? {}).filter(([name]) => !named.length || named.includes(name));
-  return its.length ? its.some(([, { ports }]) => ports?.some(([outside]) => outside === port)) : undefined;
+  return its.length ? its.some(([, container]) => hasPort(container, port)) : undefined;
 }
 
 /** Where debuggers listen, long before the service itself does: Chrome's and Node's, Java's, Python's and Go's. */
@@ -185,8 +186,10 @@ export interface Look extends Expected {
   own: number[];
   /** Whether `own` is what the system says. */
   certain: boolean;
-  /** For one that starts a compose file: its containers, or with a port rule maybe those that have the port, if Docker can say. */
+  /** For one that starts a compose file: its containers, or with a port rule maybe just those that have the port, if Docker can say. */
   containers: Containers | null | undefined;
+  /** Whether a container has the port of its port rule that isn't known to be its own. */
+  disputed: boolean;
   /** The services of that file that its command names. */
   wanted: string[];
   /** Says who has a port. */

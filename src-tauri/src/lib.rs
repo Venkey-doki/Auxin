@@ -109,10 +109,10 @@ async fn compose_containers(cwd: String, command: Vec<String>, services: Vec<Str
     tauri::async_runtime::spawn_blocking(look).await.ok().flatten()
 }
 
-/// The containers of any project that run, or those with a compose file in one of the folders `within`.
+/// The containers of any project that run, by name and id.
 #[tauri::command]
-async fn running_containers(docker: Vec<String>, env: Vec<(String, String)>, within: Vec<std::path::PathBuf>) -> Option<conns::Containers> {
-    let look = move || conns::running_containers(&docker, &[process::shell_env().clone(), env].concat(), &within);
+async fn running_containers(docker: Vec<String>, env: Vec<(String, String)>) -> Option<conns::Containers> {
+    let look = move || conns::running_containers(&docker, &[process::shell_env().clone(), env].concat());
     tauri::async_runtime::spawn_blocking(look).await.ok().flatten()
 }
 
@@ -481,9 +481,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let ask = |cwd: &Path| compose_containers(cwd.to_string_lossy().into_owned(), vec!["docker".into(), "compose".into()], vec![], vec![]);
         assert_eq!(tauri::async_runtime::block_on(ask(folder.path())), None);
-        // Whether or not Docker runs here, none was made in that folder.
-        let any = tauri::async_runtime::block_on(running_containers(vec!["docker".into()], vec![], vec![folder.path().into()]));
-        assert!(any.is_none_or(|found| found.is_empty()));
+        assert_eq!(tauri::async_runtime::block_on(running_containers(vec!["auxin-no-such-program".into()], vec![])), None);
     }
 
     #[test]

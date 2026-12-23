@@ -52,6 +52,12 @@ export function takenPorts(plain: string): number[] {
   return TAKEN.test(plain) ? portsIn(plain, PORT_WORD, PORT_URL) : [];
 }
 
+/** The container of its project that a line of Compose's output says is there: " Container shop-db-1  Running". */
+export function composedContainer(plain: string): string | undefined {
+  // "Creating" may still fail, and "Recreate" is about the one before.
+  return /\bContainer ([\w.-]+)\s+(Created|Recreated|Started|Running|Healthy)\b/.exec(plain)?.[1];
+}
+
 export function formatUptime(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   if (s < 60) return `${s}s`;
