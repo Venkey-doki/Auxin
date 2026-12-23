@@ -20,7 +20,8 @@ export function likelyPort(cmd: string): number | null {
 
 /** Whether a command comes down to containers. "docker compose up -d && npm run dev" comes down to what follows them. */
 function runsContainers(cmd: string): boolean {
-  return /\b(docker|podman)(-compose)?\s/.test(cmd.split(/&&|\|\||;/).pop()!);
+  const parts = cmd.split(/&&|\|\||;/).filter((part) => /\w/.test(part)); // "{ docker compose up; }"
+  return /\b(docker|podman)(-compose)?\s/.test(parts.pop() ?? "");
 }
 
 /** Options of compose that are followed by a value. */
@@ -31,7 +32,7 @@ const TAKES_VALUE =
 export function composeUp(cmd: string): { file: string | null; services: string[] } | null {
   // "docker compose up -d && docker compose logs -f" does too.
   for (const part of runsContainers(cmd) ? cmd.split(/&&|\|\|?|;/) : []) {
-    const args = /\bcompose\s+(.*)/.exec(part.replace(/["']|\s[\d&]*>.*/g, ""))?.[1] ?? "";
+    const args = /\bcompose\s+(.*)/.exec(part.replace(/["'()]|\s[\d&]*>.*/g, ""))?.[1] ?? "";
     const [verb, ...services] = args.split(/\s+/).filter((word, i, all) => /^\w[\w.-]*$/.test(word) && !TAKES_VALUE.test(all[i - 1]));
     if (verb === "up" || verb === "start") return { file: /(?:^|\s)(?:-f|--file)[\s=]+(\S+)/.exec(args)?.[1] ?? null, services };
   }
@@ -83,7 +84,7 @@ export async function openPorts(): Promise<number[]> {
   }
 }
 
-/** What runs of the compose file that a service starts. Null if that can't be told, undefined for other services. */
+/** The containers of the compose file that a service starts. Null if that can't be told, undefined for other services. */
 export async function containersOf({ command, cwd, env }: Service): Promise<Containers | null | undefined> {
   const up = composeUp(command);
   if (!up) return undefined;
@@ -94,8 +95,8 @@ export async function containersOf({ command, cwd, env }: Service): Promise<Cont
 /** Whether a service's own containers publish a port. Undefined if it has none, or that can't be told. */
 export async function publishes(svc: Service, port: number): Promise<boolean | undefined> {
   const named = composeUp(svc.command)?.services ?? [];
-  const running = Object.entries((await containersOf(svc)) ?? {}).filter(([name]) => !named.length || named.includes(name));
-  return running.length ? running.some(([, ports]) => ports?.some(([outside]) => outside === port)) : undefined;
+  const its = Object.entries((await containersOf(svc)) ?? {}).filter(([name]) => !named.length || named.includes(name));
+  return its.length ? its.some(([, { ports }]) => ports?.some(([outside]) => outside === port)) : undefined;
 }
 
 /** Where debuggers listen, long before the service itself does: Chrome's and Node's, Java's, Python's and Go's. */
@@ -113,8 +114,8 @@ export interface Expected {
   named: number[];
   /** Where it was last time. */
   last: number[];
-  /** What the system wouldn't give it, by its log. 0 if that doesn't say which port. */
-  refused?: number;
+  /** What the system wouldn't give it, by its log, and whether that has named it since. 0 if it doesn't say which port. */
+  refused: Map<number, boolean>;
 }
 
 /** Staying up this long is enough when there's nothing better to go by. */
@@ -130,7 +131,7 @@ export interface Look extends Expected {
   open: number[];
   /** What the service itself listens on. */
   own: number[];
-  /** For one that starts a compose file: what runs of it, if Docker can say. */
+  /** For one that starts a compose file: its containers, if Docker can say. */
   containers: Containers | null | undefined;
   /** The services of that file that its command names. */
   wanted: string[];
@@ -147,17 +148,22 @@ export function onItsWay({ told, open }: Look): boolean {
 export function isUp(look: Look, { auto, finished, steady }: { auto: boolean; finished: boolean; steady: number }): boolean {
   const { told, named, last, refused, open, own, containers, wanted } = look;
   if (containers && auto) {
-    const missing = wanted.filter((name) => !(name in containers));
-    // One that's missing for good may have been a job.
-    return Object.keys(containers).length > 0 && (!missing.length || (missing.length < wanted.length && steady >= ALIVE_MS));
+    const states = (wanted.length ? wanted : Object.keys(containers)).map((name) => containers[name]?.state);
+    const up = states.filter((s) => s === "up").length;
+    if (up && (up === states.length || !wanted.length)) return true;
+    // The others may have been jobs, also those that are gone. Compose finishes with code 0 even if a job fails.
+    return (up > 0 || finished) && steady >= ALIVE_MS && !states.includes("down");
   }
+  // The port of a port rule is open even while the container behind it keeps crashing.
+  const behind = Object.values(containers ?? {}).filter(({ ports }) => !ports || ports.some(([outside]) => told.includes(outside)));
+  if (containers && !behind.some(({ state }) => state === "up")) return false;
   const has = (ports: number[]) => ports.some((p) => own.includes(p));
   // Another port than the one it was told to use may be for metrics, unless that's where it was last time.
   if (has(told) || has(last) || (has(named) && (!onItsWay(look) || steady >= ELSEWHERE_MS))) return true;
   if (!auto || steady < (finished ? LAST_LINES_MS : ALIVE_MS)) return false;
   if (finished) return !told.length;
   // Nothing says that it will listen at all. A port in its log that someone else has is one it uses.
-  const quiet = !told.length && !last.length && refused == null && named.every((p) => open.includes(p));
+  const quiet = !told.length && !last.length && !refused.size && named.every((p) => open.includes(p));
   return quiet || movedPort(look) != null;
 }
 
@@ -168,15 +174,15 @@ export function movedPort(look: Look): number | undefined {
 }
 
 /** The port that keeps a service from being up, because someone else has it. 0 if it's not known which. */
-export function lackedPort({ told, named, last, refused, open }: Look): number | undefined {
-  if (refused != null) return refused || told[0] || 0;
+export function lackedPort({ told, named, last, refused, open, own }: Look): number | undefined {
+  if (refused.size) return told.find((p) => refused.has(p)) ?? [...refused.keys()].find(Boolean) ?? told[0] ?? 0;
   const expected = [told, named].find((ports) => ports.length) ?? last;
-  return expected.find((p) => open.includes(p));
+  return expected.find((p) => open.includes(p) && !own.includes(p));
 }
 
 /** Why a service isn't up yet, if it isn't for a port that someone else has. */
 export function whyNotUp({ told, named, last, own, containers }: Look): string {
-  if (containers && !told.length) return "Waiting for its containers.";
+  if (containers && told.every((p) => own.includes(p))) return "Waiting for its containers.";
   const port = [...told, ...named, ...last][0];
   return `Waiting for ${port ? `port ${port}` : "it to settle on a port"}.${own.length ? ` It listens on port ${own.join(", ")}.` : ""}`;
 }

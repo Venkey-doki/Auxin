@@ -92,9 +92,9 @@ async fn open_ports() -> Vec<u16> {
     tauri::async_runtime::spawn_blocking(conns::open_ports).await.unwrap_or_default()
 }
 
-/// The running services of the Compose project a command in `cwd` starts, each with the ports it publishes.
+/// The services of the Compose project a command in `cwd` starts: how they are doing, and the ports they publish.
 #[tauri::command]
-async fn compose_containers(cwd: String, file: Option<String>, env: Vec<(String, String)>) -> Option<conns::Running> {
+async fn compose_containers(cwd: String, file: Option<String>, env: Vec<(String, String)>) -> Option<conns::Containers> {
     // The variables the service itself runs with: they can point at another Docker.
     let look = move || conns::compose_containers(std::path::Path::new(&cwd), file.as_deref(), &[process::shell_env().clone(), env].concat());
     tauri::async_runtime::spawn_blocking(look).await.ok().flatten()

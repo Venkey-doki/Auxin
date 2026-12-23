@@ -109,8 +109,16 @@ export type Listening = Record<number, number[] | null>;
 /** A port a container publishes: on this machine, and the one inside the container it leads to. */
 export type Published = [outside: number, inside: number];
 
-/** The services of a compose project that run, and what they publish; null for one on this machine's own network. */
-export type Containers = Record<string, Published[] | null>;
+/**
+ * A service of a compose project. "up" has been running for 2 s, "done" has finished with code 0, and "down" is
+ * any other, such as one that has only just started, keeps crashing or has failed.
+ */
+export interface Container {
+  state: "up" | "done" | "down";
+  /** Null for one on this machine's own network. */
+  ports: Published[] | null;
+}
+export type Containers = Record<string, Container>;
 
 export const api = {
   scanWorkspace: (root: string) => invoke<DetectedService[]>("scan_workspace", { root }),
@@ -124,7 +132,7 @@ export const api = {
   listeningPorts: (pids: number[]) => invoke<Listening>("listening_ports", { pids }),
   /** Every port that something on this machine listens on. */
   openPorts: () => invoke<number[]>("open_ports"),
-  /** What runs of the compose project in this folder, or of this file; null if Docker can't say. */
+  /** The containers of the compose project in this folder, or of this file; null if Docker can't say. */
   composeContainers: (cwd: string, file: string | null, env: [string, string][]) => invoke<Containers | null>("compose_containers", { cwd, file, env }),
   loadConfig: () => invoke<string | null>("load_config"),
   saveConfig: (json: string) => invoke<void>("save_config", { json }),

@@ -71,14 +71,31 @@ pub fn open_ports() -> Vec<u16> {
 /// Files that Compose looks for by itself.
 const COMPOSE_FILES: &[&str] = &["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
 
-/// The services of a Compose project that run, each as the ports its containers publish.
-pub type Running = HashMap<String, Option<Vec<(u16, u16)>>>;
+/// How a service of a Compose project is doing, the best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Up,
+    /// Finished with code 0.
+    Done,
+    /// Any other, such as one that has only just started, keeps crashing or has failed.
+    Down,
+}
 
-/// The services that run of the Compose project that a command in `cwd` starts, with the ports they publish:
-/// (on this machine, inside the container). No ports for one on this machine's own network, as Docker doesn't
-/// know them. None when Docker can't say.
+/// A service of a Compose project. If it has several containers, the state is that of the best one.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct Container {
+    state: State,
+    /// What it publishes: (on this machine, inside the container). None for one that runs on this machine's own
+    /// network, as Docker doesn't know its ports.
+    ports: Option<Vec<(u16, u16)>>,
+}
+
+pub type Containers = HashMap<String, Container>;
+
+/// The containers of the Compose project that a command in `cwd` starts, by service. None when Docker can't say.
 // TODO: Windows, once it's checked how Docker writes the folder there.
-pub fn compose_containers(cwd: &Path, file: Option<&str>, env: &[(String, String)]) -> Option<Running> {
+pub fn compose_containers(cwd: &Path, file: Option<&str>, env: &[(String, String)]) -> Option<Containers> {
     // As Compose does: the folder of the file it's given, else the nearest one with a compose file.
     let folder = match file {
         Some(f) => cwd.join(f).parent()?.to_path_buf(),
@@ -88,24 +105,38 @@ pub fn compose_containers(cwd: &Path, file: Option<&str>, env: &[(String, String
         return None;
     }
     let folder = folder.canonicalize().ok()?;
-    // Not the ones that keep crashing, nor those of "compose run".
-    let args = ["ps", "--filter", "status=running", "--filter", "label=com.docker.compose.oneoff=False", "--format", COMPOSE_ROW];
+    // Not those of "compose run".
+    let args = ["ps", "-a", "--filter", "label=com.docker.compose.oneoff=False", "--format", COMPOSE_ROW];
     // The first call after Docker has been idle can take seconds.
     let (ok, out) = run("docker", &args, env, Duration::from_secs(5))?;
-    let mut running = Running::new();
+    let mut found = Containers::new();
     for row in out.lines() {
-        let [dir, service, network, ports] = row.split('\t').collect::<Vec<_>>()[..] else { continue };
+        let [dir, service, status, network, ports] = row.split('\t').collect::<Vec<_>>()[..] else { continue };
         // Compose writes the folder down as it was given, which may be through a link.
         if Path::new(dir).canonicalize().is_ok_and(|d| d == folder) {
-            let ports = (network != "host").then(|| parse_published(ports));
-            let all = running.entry(service.to_string()).or_insert(Some(vec![]));
-            *all = all.take().zip(ports).map(|(all, more)| [all, more].concat());
+            let state = state_from(status);
+            let ports = (network != "host" || !status.starts_with("Up")).then(|| parse_published(ports));
+            let all = found.entry(service.to_string()).or_insert(Container { state, ports: Some(vec![]) });
+            all.state = all.state.min(state);
+            all.ports = all.ports.take().zip(ports).map(|(all, more)| [all, more].concat());
         }
     }
-    ok.then_some(running)
+    ok.then_some(found)
 }
 
-const COMPOSE_ROW: &str = "{{.Label \"com.docker.compose.project.working_dir\"}}\t{{.Label \"com.docker.compose.service\"}}\t{{.Networks}}\t{{.Ports}}";
+/// From what `docker ps` says: `Up 3 minutes (healthy)`, `Restarting (1) 5 seconds ago`, `Exited (0) 2 hours ago`.
+/// One that keeps crashing runs again and again for a moment, so running only counts after 2 s.
+fn state_from(status: &str) -> State {
+    let brief = ["Up Less than a second", "Up 1 second"].iter().any(|s| status.starts_with(s));
+    match status {
+        s if s.starts_with("Exited (0)") => State::Done,
+        s if s.starts_with("Up") && !brief && !s.ends_with("(Paused)") => State::Up,
+        _ => State::Down,
+    }
+}
+
+const COMPOSE_ROW: &str =
+    "{{.Label \"com.docker.compose.project.working_dir\"}}\t{{.Label \"com.docker.compose.service\"}}\t{{.Status}}\t{{.Networks}}\t{{.Ports}}";
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -397,6 +428,28 @@ mod tests {
     }
 
     #[test]
+    fn state_of_a_container() {
+        use State::*;
+        let cases = [
+            ("Up Less than a second", Down),
+            ("Up 1 second (health: starting)", Down),
+            ("Up 2 seconds", Up),
+            ("Up 10 seconds (health: starting)", Up),
+            ("Up About a minute (healthy)", Up),
+            ("Up 3 minutes (Paused)", Down),
+            ("Restarting (1) Less than a second ago", Down),
+            ("Exited (0) 1 second ago", Done),
+            ("Exited (137) 2 days ago", Down),
+            ("Created", Down),
+            ("", Down),
+        ];
+        for (status, state) in cases {
+            assert_eq!(state_from(status), state, "{status}");
+        }
+        assert_eq!(serde_json::to_value(Container { state: Up, ports: None }).unwrap(), serde_json::json!({ "state": "up", "ports": null }));
+    }
+
+    #[test]
     fn a_program_that_is_missing_fails_or_hangs() {
         assert_eq!(run("auxin-no-such-program", &[], &[], TIMEOUT), None);
         #[cfg(unix)]
@@ -441,22 +494,29 @@ mod tests {
 
         // Compose writes the folder down as it was given: this project was started through the link.
         docker(
-            r#"case "$*" in *status=running*oneoff=False*) ;; *) exit 1;; esac
-            printf '%s\t%s\t%s\t%s\n' "$ROOT/link" db shop_default '0.0.0.0:5433->5432/tcp' "$ROOT/shop" web shop_default '0.0.0.0:8080->80/tcp'
-            printf '%s\t%s\t%s\t%s\n' "$ROOT/shop" web shop_default '0.0.0.0:8081->80/tcp' "$ROOT/shop" worker shop_default ''
-            printf '%s\t%s\t%s\t%s\n' "$ROOT/shop" proxy host '' "$ROOT/other" db other_default '0.0.0.0:5432->5432/tcp'"#,
+            r#"case "$*" in *-a*oneoff=False*) ;; *) exit 1;; esac
+            row() { printf '%s\t%s\t%s\t%s\t%s\n' "$ROOT/$@"; }
+            row link db 'Up 5 seconds' shop_default '0.0.0.0:5433->5432/tcp'
+            row shop web 'Up Less than a second' shop_default '0.0.0.0:8080->80/tcp'
+            row shop web 'Up 3 minutes' shop_default '0.0.0.0:8081->80/tcp'
+            row shop worker 'Restarting (1) 3 seconds ago' shop_default ''
+            row shop proxy 'Up 2 hours' host ''
+            row shop migrate 'Exited (0) 2 hours ago' host ''
+            row other db 'Up 5 seconds' other_default '0.0.0.0:5432->5432/tcp'"#,
         );
+        let service = |name: &str, state, ports| (name.to_string(), Container { state, ports });
         let running = Some(HashMap::from([
-            ("db".to_string(), Some(vec![(5433, 5432)])),
-            ("web".to_string(), Some(vec![(8080, 80), (8081, 80)])), // two of them
-            ("worker".to_string(), Some(vec![])),
-            ("proxy".to_string(), None), // on this machine's own network
+            service("db", State::Up, Some(vec![(5433, 5432)])),
+            service("web", State::Up, Some(vec![(8080, 80), (8081, 80)])), // two of them
+            service("worker", State::Down, Some(vec![])),
+            service("proxy", State::Up, None), // on this machine's own network
+            service("migrate", State::Done, Some(vec![])),
         ]));
         assert_eq!(ask("shop", None), running);
         assert_eq!(ask("shop/db", None), running, "the compose file is in the folder above");
         assert_eq!(ask("infra", Some("../shop/compose.dev.yml")), running, "the command names a file elsewhere");
         assert_eq!(ask("infra", Some("../link/compose.yml")), running, "through a link");
-        assert_eq!(ask("shop", Some("../infra/compose.yml")), Some(HashMap::new()), "none of its containers run");
+        assert_eq!(ask("shop", Some("../infra/compose.yml")), Some(HashMap::new()), "it has no containers");
         assert_eq!(ask("infra", None), None, "no compose file to go by");
 
         docker("exit 1"); // the daemon isn't running
