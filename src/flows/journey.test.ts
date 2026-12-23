@@ -101,6 +101,19 @@ const kafka = (op: "send" | "process" | "poll", topic = "orders"): Part => ({
     "messaging.operation.name": op,
   },
 });
+const snsPublish = (to: string, name = to.split(":").pop()): Part => ({
+  name: `${to.startsWith("+") ? "phone_number" : name} send`,
+  kind: "producer",
+  attributes: {
+    "rpc.system": "aws-api",
+    "rpc.method": "Publish",
+    "rpc.service": "SNS",
+    "messaging.system": "aws.sns",
+    "messaging.destination_kind": "topic",
+    "messaging.destination": name ?? "",
+    "messaging.destination.name": to,
+  },
+});
 const socket = (kind: "producer" | "consumer", event: string): Part => ({
   name: `${kind === "producer" ? "send" : "receive"} /`,
   kind,
@@ -297,10 +310,11 @@ describe("journey wording", () => {
       },
       'picked up a message from "signups" (SNS)',
     ],
+    ["sns to a phone keeps the number out", snsPublish("+15550100"), "sent a message to a phone (SNS)"],
     [
-      "sns to a phone keeps the number out",
-      { name: "phone_number send", kind: "consumer", attributes: { "messaging.system": "aws.sns", "messaging.destination.name": "+15550100" } },
-      "picked up a message (SNS)",
+      "sns to an app on a phone keeps the device out",
+      snsPublish("arn:aws:sns:us-east-1:000000000000:endpoint/GCM/shop/5e3e9847-3183"),
+      "sent a message to a phone (SNS)",
     ],
     ["kafka", { ...kafka("process"), kind: "consumer" }, 'picked up a message from "orders" (Kafka)'],
     [
@@ -537,6 +551,29 @@ describe("journey shape", () => {
       [2, "saved in postgres (UPDATE deliveries)", "database"],
     ]);
     expect(only(socket("consumer", "chat")).target).toBeUndefined();
+  });
+
+  it("a message to a phone isn't one that waits in a queue, but one to a topic is", () => {
+    const publish = (to: string) =>
+      buildJourney(
+        [
+          server,
+          child({ ...snsPublish(to), spanId: "publish", startMs: 5, durationMs: 9 }),
+          child({ ...httpClient("http://localhost:4566/"), parentSpanId: "publish", startMs: 6 }),
+        ],
+        [T1],
+      );
+    const steps = publish("+15550100");
+    expect(steps.map((s) => [s.text, s.state, s.spans.length])).toEqual([
+      ["received POST /users", "ok", 1],
+      ["sent a message to a phone (SNS)", "ok", 2],
+    ]);
+    expect(JSON.stringify(steps.map((s) => ({ ...s, spans: [] })))).not.toContain("5550100");
+    expect(texts(publish("arn:aws:sns:us-east-1:000000000000:signups"))).toEqual([
+      "user-service: received POST /users",
+      'user-service: sent a message to "signups" (SNS)',
+      "user-service: nobody has picked it up yet",
+    ]);
   });
 
   it("client_and_server_of_one_call_are_one_stop", () => {
@@ -1100,6 +1137,32 @@ describe("AI steps", () => {
       [1, "used tool search_orders"],
       [1, "read user:42 from redis"],
     ]);
+  });
+
+  it("what was sent to browsers and phones while a call was going on stays visible", () => {
+    const during = (call: Part) => {
+      const inside = (startMs: number, p: Part) => span({ parentSpanId: "call", startMs, ...p });
+      const steps = buildJourney(
+        [
+          span({ ...call, spanId: "call", durationMs: 40 }),
+          inside(1, httpClient("https://models.example/v1")),
+          inside(5, socket("producer", "token")),
+          inside(9, snsPublish("+15550100")),
+        ],
+        [T1],
+      );
+      return steps.map((s) => [s.depth, s.text, s.spans.length]);
+    };
+    const sent = [
+      [1, 'sent "token" over socket.io', 1],
+      [1, "sent a message to a phone (SNS)", 1],
+    ];
+    expect(during(chat())).toEqual([[0, "asked claude-sonnet (1,240 in · 310 out)", 2], ...sent]);
+    // A gRPC stream's handlers run inside its span.
+    const stream: Part = { attributes: { "rpc.system": "grpc", "rpc.service": "chat.Chat", "rpc.method": "Stream" } };
+    expect(during(stream)).toEqual([[0, "called chat.Chat (Stream)", 2], ...sent]);
+    // Nor does it mean that somebody read the message being sent.
+    expect(during(sqsSend)).toEqual([[0, 'sent a message to "emails" (SQS)', 2], ...sent, [1, "nobody has picked it up yet", 0]]);
   });
 
   it("one model call reported by two libraries counts once", () => {

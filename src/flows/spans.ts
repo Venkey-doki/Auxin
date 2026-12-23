@@ -24,6 +24,13 @@ export function reader(s: Span): Read {
  */
 export const isSocketEvent = (read: Read) => read("messaging.system") === "socket.io";
 
+/** SNS sends to a phone number, or to an app on one phone (an "endpoint"). Anything else goes to a topic. */
+export const isToPhone = (read: Read) =>
+  /sns$/i.test(read("messaging.system", "rpc.service") ?? "") && /^\+?\d+$|:endpoint\//.test(read("messaging.destination.name", "messaging.destination") ?? "");
+
+/** Whether a message went straight to a browser or a phone, so waiting for a service to read it makes no sense. */
+export const skipsQueue = (read: Read) => isSocketEvent(read) || isToPhone(read);
+
 export interface SpanRow {
   span: Span;
   /** Nesting under its parent, for indentation. */

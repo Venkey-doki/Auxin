@@ -15,7 +15,7 @@
  */
 import type { Span } from "../lib/api";
 import { aiInfo, isAgentRound, type AiInfo } from "./ai";
-import { isSocketEvent, reader, type Read } from "./spans";
+import { isSocketEvent, isToPhone, reader, skipsQueue, type Read } from "./spans";
 
 export type JourneyKind = "received" | "called" | "database" | "cache" | "sent" | "wait" | "picked-up" | "work" | "agent" | "model" | "tool";
 
@@ -159,9 +159,11 @@ function describeMessage(s: Span, read: Read, name: string): About | null {
       "messaging.rabbitmq.routing_key",
       "bullmq.queue.name",
     ) ?? (tech === "sqs" ? read("aws.queue_url", "messaging.url", "url.full") : undefined);
-  const queue = queueName(address);
+  const toPhone = isToPhone(read);
+  const queue = toPhone ? undefined : queueName(address);
   const label = queue || (tech && (QUEUES[tech] ?? tech));
   const target: JourneyTarget | undefined = label ? { kind: "queue", tech: tech ?? "queue", label, ...placeOf(read) } : undefined;
+  if (toPhone) return { kind: "called", target, text: "sent a message to a phone (SNS)" };
 
   const operation = read("messaging.operation.type", "messaging.operation.name", "messaging.operation", "rpc.method") ?? "";
   // Python's AWS spans and Kafka polls are plain "client" spans; there the operation tells the direction.
@@ -174,8 +176,7 @@ function describeMessage(s: Span, read: Read, name: string): About | null {
 
 /** SQS and SNS may give a URL or ARN, which also holds the account number; its last part is the name. */
 function queueName(address: string | undefined): string | undefined {
-  if (!address || /^\+\d+$/.test(address)) return undefined; // SNS to a phone: a number, not a queue
-  return /^(arn:|https?:)/.test(address) ? address.split(/[:/]/).pop() : address;
+  return address && /^(arn:|https?:)/.test(address) ? address.split(/[:/]/).pop() : address;
 }
 
 function messageText(kind: "sent" | "picked-up", t: JourneyTarget): string {
@@ -396,7 +397,8 @@ function connect(spans: Span[], own: Set<string>): Node[] {
       join(call, n);
       if (p === first) n.cause = call.cause;
     } else if (p) {
-      const inside = isInside(n, p);
+      // Nobody makes a call by telling a browser or a phone something, so that's never part of one.
+      const inside = isInside(n, p) && !skipsQueue(n.read);
       const layer = isLayer(n) && n.span.service === p.span.service;
       // A failure the step above doesn't report stays visible as its own step: an attempt before
       // the one that worked, a model that failed before another one answered.
