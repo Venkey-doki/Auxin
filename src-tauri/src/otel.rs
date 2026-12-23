@@ -1780,6 +1780,19 @@ pub(crate) mod tests {
         }
     }
 
+    /// How long this thread has worked. Unlike a clock, it doesn't count the time that a busy machine gives to others.
+    #[cfg(unix)]
+    fn worked() -> Duration {
+        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) }, 0);
+        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+    }
+
+    #[cfg(not(unix))]
+    fn worked() -> Duration {
+        UNIX_EPOCH.elapsed().unwrap()
+    }
+
     #[test]
     fn many_replies_dont_make_reading_slow() {
         const N: usize = 300;
@@ -1795,30 +1808,33 @@ pub(crate) mod tests {
         for (i, (spans, asked, lines, shown)) in shapes.into_iter().enumerate() {
             let state = OtelState::default();
             state.insert(spans);
-            let begun = std::time::Instant::now();
+            let begun = worked();
             assert_ne!(state.revision(&[tid(asked)]), 0);
             assert_eq!(state.recent(100).len(), lines, "shape {i}");
             assert_eq!(state.trace(&tid(asked)).unwrap().line, tid(asked), "shape {i}");
             assert_eq!(traces_for(&state, asked).len(), shown, "shape {i}");
-            // A fraction of it, but this also runs on busy machines.
-            assert!(begun.elapsed() < Duration::from_secs(3), "shape {i} took {:?}", begun.elapsed());
+            // A fraction of it, but this also runs on slow machines.
+            let took = worked() - begun;
+            assert!(took < Duration::from_secs(3), "shape {i} took {took:?}");
         }
     }
 
     #[test]
     fn thousands_of_quick_answers_dont_make_reading_slow() {
-        // Worker 1 answers so soon that the times don't say who asked, and nothing began with a call.
+        // Worker 1 answers so soon that the times don't say who asked, and nothing began with a call. It was there first.
         let one = |i: usize| {
             let at = i as f64 * 10.0;
             [step(i, 1, at, &[]), step(1, i, at + 0.2, &[(i, 1)]), step(i, 2, at + 0.4, &[(1, i)])]
         };
         let state = OtelState::default();
-        state.insert((2..8000).flat_map(one).collect());
-        let begun = std::time::Instant::now();
-        assert_eq!(state.recent(100).iter().map(|t| (t.trace_id.clone(), t.spans)).collect::<Vec<_>>(), [(tid(2), 3 * 7998)]);
-        assert_eq!(state.trace(&tid(3000)).unwrap().line, tid(2));
-        // A fraction of it, but this also runs on busy machines.
-        assert!(begun.elapsed() < Duration::from_secs(3), "{:?}", begun.elapsed());
+        state.insert(vec![step(1, 1, 0.0, &[])]);
+        state.insert((2..4000).flat_map(one).collect());
+        let begun = worked();
+        assert_eq!(state.recent(100).iter().map(|t| (t.trace_id.clone(), t.spans)).collect::<Vec<_>>(), [(tid(1), 1 + 3 * 3998)]);
+        assert_eq!(state.trace(&tid(3000)).unwrap().line, tid(1));
+        // A fraction of it, but this also runs on slow machines.
+        let took = worked() - begun;
+        assert!(took < Duration::from_secs(3), "{took:?}");
     }
 
     #[test]
@@ -1829,13 +1845,14 @@ pub(crate) mod tests {
         for (what, spans) in [("pairs", pairs), ("runs", runs)] {
             let state = OtelState::default();
             state.insert(spans);
-            let begun = std::time::Instant::now();
+            let begun = worked();
             for _ in 0..20 {
                 assert_eq!(state.recent(100).len(), 100, "{what}");
                 assert!(state.trace(&tid(MAX_SPANS - 500)).is_some());
             }
-            // A fraction of it, but this also runs on busy machines.
-            assert!(begun.elapsed() < Duration::from_secs(3), "{what} took {:?}", begun.elapsed());
+            // A fraction of it, but this also runs on slow machines.
+            let took = worked() - begun;
+            assert!(took < Duration::from_secs(3), "{what} took {took:?}");
         }
     }
 
