@@ -87,7 +87,7 @@ function flush() {
     quietly(() => {
       if (span.ended || !reachesAuxin(span)) return;
       const start = describe(span);
-      size += start.length;
+      size += Buffer.byteLength(start) + 1; // The comma.
       if (size < MAX_BODY) starts.push(start);
     });
   }
@@ -134,9 +134,9 @@ function describe(span) {
     // Without an end once this program is gone, Auxin ends the span itself.
     pid: process.pid,
   };
-  const json = JSON.stringify(start, (_, value) => (typeof value === "string" ? value.slice(0, MAX_TEXT) : value));
-  // Half an emoji, which cutting a text can leave, isn't valid JSON for the receiver.
-  return json.replace(/\\ud[89a-f]../g, "\\ufffd");
+  // Half an emoji, which cutting a text can leave, isn't valid JSON for the receiver. With `u`, this finds no whole ones.
+  const short = (text) => text.slice(0, MAX_TEXT).replace(/[\ud800-\udfff]/gu, "\ufffd");
+  return JSON.stringify(start, (_, value) => (typeof value === "string" ? short(value) : value));
 }
 
 /** The SDK can take seconds to find out where it runs. Reading `attributes` before that makes it log an error. */

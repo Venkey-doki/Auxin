@@ -156,12 +156,18 @@ describe("the start helper for Node", () => {
 
   it("shortens very long texts, and always sends valid JSON", async () => {
     await run(`${SDK}
-      tracer.startSpan("prompt", { attributes: { "input.value": "a".repeat(32 * 1024 - 1) + "\\u{1F600}" + "b".repeat(1e6), tags: ["\\\\ud83d"] } });
+      tracer.startSpan("prompt", { attributes: { "input.value": "a".repeat(32 * 1024 - 1) + "\\u{1F600}" + "b".repeat(1e6) } });
+      // Texts that look like half an emoji in JSON, the last one because of where it is cut.
+      tracer.startSpan("path", { attributes: { path: "C:\\\\ud8", tags: ["\\\\ud83d\\\\ude00", "\\u{1F600}"], cut: "a".repeat(32 * 1024 - 4) + "\\\\ud83d" } });
       setTimeout(() => {}, 200);
     `);
-    const [[, prompt]] = starts[0].attributes as [string, string][];
-    expect(prompt).toHaveLength(32 * 1024);
-    expect(prompt.endsWith("a\ufffd")).toBe(true);
+    const [[[, prompt]], path] = starts.map((s) => s.attributes as [string, unknown][]);
+    expect(prompt).toBe("a".repeat(32 * 1024 - 1) + "\ufffd");
+    expect(path).toEqual([
+      ["path", "C:\\ud8"],
+      ["tags", ["\\ud83d\\ude00", "\u{1F600}"]],
+      ["cut", "a".repeat(32 * 1024 - 4) + "\\ud8"],
+    ]);
   });
 
   it("limits what it holds, and what it sends at once", async () => {
@@ -174,6 +180,11 @@ describe("the start helper for Node", () => {
     await many(`"x".repeat(3000)`);
     expect(JSON.stringify(starts).length).toBeLessThan(4 * 1024 * 1024);
     expect(starts.length).toBeGreaterThan(1000);
+    starts = [];
+    // The same number of characters, but three times the size.
+    await many(`"\u8a9e".repeat(3000)`);
+    expect(Buffer.byteLength(JSON.stringify(starts))).toBeLessThan(4 * 1024 * 1024);
+    expect(starts.length).toBeGreaterThan(300);
   });
 
   it("sends the others when one span can't be read", async () => {
