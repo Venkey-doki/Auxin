@@ -313,19 +313,31 @@ describe("a call to a service without OpenTelemetry", () => {
     const lines = (kind: string) => gapsOf([call()], { billing: "none" }, { ...known, kinds: { billing: kind } })[0].snippet;
     expect(lines("node")).toBe(
       `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node
-# then set this for the service and start it again
-NODE_OPTIONS="--require @opentelemetry/auto-instrumentations-node/register"`,
+# then, in the service's settings in Auxin, add this variable
+NODE_OPTIONS=--require @opentelemetry/auto-instrumentations-node/register
+# and turn on "Send OpenTelemetry traces to Auxin", then start it again`,
     );
     expect(lines("python")).toBe(
       `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 opentelemetry-bootstrap -a install
-# then set this for the service, or its log loses the lines of Flask and Celery
+# then, in the service's settings in Auxin, put this before its start command
+opentelemetry-instrument
+# add this variable, or its log loses the lines of Flask and Celery
 OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
-# and put this before its start command
-opentelemetry-instrument`,
+# and turn on "Send OpenTelemetry traces to Auxin", then start it again`,
     );
-    expect(lines("go")).toBeUndefined();
     expect(gapsOf([call()], { billing: "off" }, known)[0].snippet).toBeUndefined();
+  });
+
+  it("names the switch when it has no lines for the service's language", () => {
+    expect(gapsOf([call()], { billing: "none" }, { ...known, kinds: { billing: "go" } })).toEqual([
+      {
+        afterStepId: expect.any(String),
+        reason: "no-otel",
+        text: "Auxin found no OpenTelemetry in billing, so what it did here isn't shown. If it has an SDK, turn on the switch in its settings.",
+        snippet: undefined,
+      },
+    ]);
   });
 
   it("is no gap when it isn't a service here, or it never answered", () => {

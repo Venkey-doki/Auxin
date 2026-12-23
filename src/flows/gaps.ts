@@ -127,12 +127,11 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
     const name = servicesAt(step.target)[0];
     const why = WHY[health[name]]?.(name);
     if (!why) return;
-    const hint = health[name] === "off" || health[name] === "elsewhere" ? " The switch is in the service's settings." : "";
-    return {
-      reason: "no-otel",
-      text: `${why}, so what it did here isn't shown.${hint}`,
-      snippet: health[name] === "none" ? addOtel(kinds[name]) : undefined,
-    };
+    const snippet = health[name] === "none" ? addOtel(kinds[name]) : undefined;
+    let hint = "";
+    if (health[name] === "off" || health[name] === "elsewhere") hint = " The switch is in the service's settings.";
+    else if (health[name] === "none" && !snippet) hint = " If it has an SDK, turn on the switch in its settings.";
+    return { reason: "no-otel", text: `${why}, so what it did here isn't shown.${hint}`, snippet };
   }
 
   const gaps = new Map<string, Gap>();
@@ -219,16 +218,21 @@ import { context, propagation } from "@opentelemetry/api";
 const trace = { traceparent: message.MessageAttributes?.traceparent?.StringValue };
 await context.with(propagation.extract(context.active(), trace), () => handleMessage(message));`;
 
+/** Without it Auxin goes on as before: it looks for OpenTelemetry only when it scans the folder, and only in files such as requirements.txt. */
+const SWITCH = `# and turn on "Send OpenTelemetry traces to Auxin", then start it again`;
+
 const OTEL: Record<Language, string> = {
   node: `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node
-# then set this for the service and start it again
-NODE_OPTIONS="--require @opentelemetry/auto-instrumentations-node/register"`,
+# then, in the service's settings in Auxin, add this variable
+NODE_OPTIONS=--require @opentelemetry/auto-instrumentations-node/register
+${SWITCH}`,
   python: `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 opentelemetry-bootstrap -a install
-# then set this for the service, or its log loses the lines of Flask and Celery
+# then, in the service's settings in Auxin, put this before its start command
+opentelemetry-instrument
+# add this variable, or its log loses the lines of Flask and Celery
 OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
-# and put this before its start command
-opentelemetry-instrument`,
+${SWITCH}`,
 };
 
 function addOtel(kind: string | undefined): string | undefined {

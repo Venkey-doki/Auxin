@@ -213,6 +213,8 @@ describe("a service without OpenTelemetry", () => {
     expect(notes()[0].textContent).toContain("Auxin found no OpenTelemetry in mailer, so what it did here isn't shown.");
     await press("How to show it");
     expect(host.querySelector("pre")!.textContent).toContain("opentelemetry-bootstrap -a install");
+    // Without it the installed libraries have nowhere to send to.
+    expect(host.querySelector("pre")!.textContent).toContain('turn on "Send OpenTelemetry traces to Auxin"');
   });
 
   it("isn't named when another server or no running service of this workspace is at that address", async () => {
