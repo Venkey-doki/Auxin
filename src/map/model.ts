@@ -41,7 +41,8 @@ export interface Discovery {
     containerName?: string;
     evidence: Evidence[];
   }[];
-  edges: { from: string; to: string; kind: EdgeKind; evidence: Evidence[] }[];
+  /** `written`: the keys `to` would have by the names that files give this machine, such as `redis@127.0.0.1:6379`. */
+  edges: { from: string; to: string; kind: EdgeKind; evidence: Evidence[]; written?: string[] }[];
 }
 
 export interface Observation {
@@ -77,6 +78,8 @@ export interface MapNode {
   containerName?: string;
   /** For one you added: the key of the node you removed, which is the same server. */
   replaces?: string;
+  /** For a server on this machine: the keys it had when each name of the machine made a node of its own. */
+  savedAs?: string[];
   /** For service nodes: the workspace service it is. */
   service?: Service;
   manual: boolean;
@@ -155,6 +158,18 @@ export function addObserved(list: Observation[], more: Observation[]): Observati
   return next.length === list.length && next.every((o, i) => o === list[i]) ? list : next;
 }
 
+/** The keys by which `topology.json` can still have a node or link, by the key it has now. */
+function savedKeys(discovery: Discovery | null): Map<string, string[]> {
+  const saved = new Map<string, string[]>();
+  const add = (key: string, old: string) => saved.set(key, [...(saved.get(key) ?? []), old]);
+  for (const { from, to, written = [] } of discovery?.edges ?? [])
+    for (const old of written) {
+      add(to, old);
+      add(edgeKey({ from, to }), edgeKey({ from, to: old }));
+    }
+  return saved;
+}
+
 export function mergeTopology(input: {
   root: string;
   services: Service[];
@@ -171,6 +186,7 @@ export function mergeTopology(input: {
   const { root, services, discovery, observed, file } = input;
   const now = input.now ?? Date.now();
   const nodes = new Map<string, MapNode>();
+  const saved = savedKeys(discovery);
 
   for (const svc of services) {
     const key = serviceKey(svc, root);
@@ -193,6 +209,7 @@ export function mergeTopology(input: {
         endpoint: n.endpoint ?? undefined,
         ports: n.ports,
         containerName: n.containerName,
+        savedAs: saved.get(n.key),
         manual: false,
         evidence: [...n.evidence],
       });
@@ -204,6 +221,8 @@ export function mergeTopology(input: {
     if (!nodes.has(rename(n.key))) nodes.set(n.key, { ...n, manual: true, evidence: [{ source: "manual", confidence: "manual", detail: "Added by you" }] });
   }
   const removed = new Set(file.removed);
+  // Not when files also have it by a name you didn't remove: that was another one, and yours may have been a duplicate.
+  for (const [key, old] of saved) if (old.every((k) => removed.has(k))) removed.add(key);
   // Only the node with that name, unless you kept it since. One that a file shows under another name is not what you
   // removed, even when it has the same address: you may have removed a duplicate of it.
   const isGone = (key: string) => removed.has(key) && !file.nodes.some((n) => rename(n.key) === key);

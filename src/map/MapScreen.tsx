@@ -69,7 +69,7 @@ export function MapScreen() {
           color: n.service?.color,
           tag: n.service && !running ? { text: "stopped" } : n.manual && !n.service ? { text: "added by you" } : undefined,
           title: n.service ? n.key : `${KIND_LABEL[n.kind]}${n.evidence[0] ? ` · ${SOURCE_LABEL[n.evidence[0].source]}` : ""}`,
-          ...file.positions[n.key],
+          ...[n.key, ...(n.savedAs ?? [])].map((key) => file.positions[key]).find(Boolean),
         };
       }),
     [nodes, runtime, file.positions],

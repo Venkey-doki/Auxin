@@ -41,6 +41,8 @@ const env = (key: string): Found => {
   const [tech, endpoint] = key.split("@");
   return { key, kind: KINDS[tech], label: tech, tech, endpoint, evidence: evidence("env") };
 };
+/** The key that discovery gives a server on this machine, whichever name a file uses. */
+const here = (key: string) => key.replace(/@(127\.0\.0\.1|0\.0\.0\.0|host\.docker\.internal):/, "@localhost:");
 /** What a span tells: "redis@localhost:6379", "redis" when it doesn't tell the address, or "ext:anthropic" for a model's provider. */
 function target(key: string): JourneyTarget {
   if (key.startsWith("ext:")) return { kind: "external", tech: key.slice(4), label: key.slice(4) };
@@ -59,9 +61,19 @@ function project() {
   const ran: [string, JourneyTarget][] = [];
 
   return {
-    /** What a scan finds from now on. */
+    /** What a scan finds from now on. Links have the address that the file has. */
     files(nodes: Found[], links: string[] = []) {
-      discovery = { nodes, edges: links.map(ends).map(([from, to]) => ({ from, to, kind: "other", evidence: evidence("env") })) };
+      const edges = new Map<string, Discovery["edges"][number]>();
+      for (const [from, to] of links.map(ends)) {
+        const link = { from, to: here(to), kind: "other" as const, evidence: evidence("env"), written: [] };
+        const { written = [], ...rest } = edges.get(edgeKey(link)) ?? link;
+        edges.set(edgeKey(link), { ...rest, ...(link.to.includes("@localhost:") ? { written: [...written, to] } : {}) });
+      }
+      discovery = { nodes, edges: [...edges.values()] };
+    },
+    /** What was removed in a version that made a node of each name of this machine. */
+    removedBefore(...removed: string[]) {
+      file = { ...file, removed };
     },
     /** Requests in which services used servers: "api→redis@localhost:6379". */
     run(...uses: string[]) {
@@ -105,7 +117,7 @@ function project() {
       for (const [from, t] of ran) {
         const to = resolveTarget(t, everything.known);
         if (everything.nodes.some((n) => n.key === to)) expect(everything.edges.map(edgeKey)).toContain(`${from}→${to}`);
-        else expect(file.removed).toContain(to);
+        else expect(file.removed.map(here)).toContain(to);
       }
       return { nodes: nodes.filter((n) => !n.service).map((n) => n.key), links };
     },
@@ -435,6 +447,55 @@ describe("what you removed", () => {
     expect(p.map.links).toEqual([]);
     p.files([compose]);
     expect(p.map).toEqual({ nodes: what === "cache" ? [] : ["cache"], links: [] });
+  });
+});
+
+describe("what you removed when each name of this machine was a node of its own", () => {
+  const db = "postgres@localhost:5432";
+  const [byIp, byDocker] = ["postgres@127.0.0.1:5432", "postgres@host.docker.internal:5432"];
+
+  it.each([`api→${byIp}`, byIp])("stays removed, whatever runs show, until you bring it back: %s", (what) => {
+    const p = project();
+    p.files([env(db)], [`api→${byIp}`]);
+    p.removedBefore(what);
+    const left = { nodes: what === byIp ? [] : [db], links: [] };
+    expect(p.map).toEqual(left);
+    p.run(`api→${db}`);
+    expect(p.map).toEqual(left);
+    p.bringBack(what);
+    expect(p.map).toEqual({ nodes: [db], links: [`api→${db}`] });
+  });
+
+  it("a link stays removed when another service has the server by another name", () => {
+    const p = project();
+    p.files([env(db)], [`api→${byIp}`, `worker→${db}`]);
+    p.removedBefore(`api→${byIp}`);
+    expect(p.map).toEqual({ nodes: [db], links: [`worker→${db}`] });
+  });
+
+  it("may have been a duplicate, so it's shown when files have the server by a name you didn't remove", () => {
+    for (const [removed, links] of [
+      [byIp, [`api→${byIp}`, `worker→${db}`]],
+      [byIp, [`api→${byIp}`, `worker→${byDocker}`]],
+      [`api→${byIp}`, [`api→${byIp}`, `api→${byDocker}`]],
+    ] as const) {
+      const p = project();
+      p.files([env(db)], [...links]);
+      p.removedBefore(removed);
+      expect(p.map).toEqual({ nodes: [db], links: [...new Set(links.map(here))] });
+      // Each of its names.
+      p.removedBefore(...links.map((link) => (removed === byIp ? link.replace(/.*→/, "") : link)));
+      expect(p.map.links).toEqual([]);
+    }
+  });
+
+  it("gets its links back when you add it by hand under a better name", () => {
+    const p = project();
+    p.files([env(db)], [`api→${byIp}`]);
+    p.removedBefore(byIp);
+    p.add("Main db", "database", "localhost:5432");
+    p.run(`worker→${db}`);
+    expect(p.map).toEqual({ nodes: ["main-db"], links: ["api→main-db", "worker→main-db"] });
   });
 });
 

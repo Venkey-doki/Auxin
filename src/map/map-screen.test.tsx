@@ -142,3 +142,37 @@ describe("a server seen in traces, on the Map screen", () => {
     expect(infrastructure()).not.toContain("used by");
   });
 });
+
+describe("a server on this machine, saved when each of its names was a node of its own", () => {
+  const db = "postgres@localhost:5432";
+  const byIp = "postgres@127.0.0.1:5432";
+  const place = () => {
+    const { left, top } = host.querySelector<HTMLElement>('[title^="Database"]')!.style;
+    return [left, top];
+  };
+  beforeEach(() =>
+    act(() =>
+      useMap.setState({
+        discovery: {
+          nodes: [{ key: db, kind: "database", label: "postgres", tech: "postgres", endpoint: "localhost:5432", evidence: [] }],
+          edges: [{ from: "api", to: db, kind: "database", evidence: [], written: [byIp] }],
+        },
+      }),
+    ),
+  );
+
+  it("is where you put it, until you move it", () => {
+    act(() => useMap.setState({ file: { ...emptyTopology(), positions: { [byIp]: { x: 710, y: 330 } } } }));
+    expect(place()).toEqual(["710px", "330px"]);
+    act(() => useMap.setState({ file: { ...emptyTopology(), positions: { [byIp]: { x: 710, y: 330 }, [db]: { x: 40, y: 50 } } } }));
+    expect(place()).toEqual(["40px", "50px"]);
+  });
+
+  it("is listed as removed by the name you removed, and comes back from there", () => {
+    act(() => useMap.setState({ file: { ...emptyTopology(), removed: [`api→${byIp}`] } }));
+    expect(links()).toEqual([]);
+    expect(infrastructure()).toContain(`Removed by youapi → ${byIp}`);
+    click(button("Bring back"));
+    expect(links()).toEqual([`api to ${db}`]);
+  });
+});

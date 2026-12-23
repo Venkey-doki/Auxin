@@ -58,6 +58,10 @@ pub struct Edge {
     /// "http" | "database" | "cache" | "queue" | "other"
     pub kind: String,
     pub evidence: Vec<Evidence>,
+    /// For a server on this machine: `to` with each name that files give the machine (`postgres@127.0.0.1:5432`).
+    /// These used to be the keys, so `.auxin/topology.json` can still have them.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub written: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -125,6 +129,7 @@ pub fn discover(root: &Path, services: &[ServiceRef], code_scan: bool) -> Discov
         canon: services.iter().map(|s| fs::canonicalize(&s.path).ok()).collect(),
         nodes: BTreeMap::new(),
         edges: BTreeMap::new(),
+        written: BTreeMap::new(),
         names: HashMap::new(),
         container_names: HashMap::new(),
         ports: HashMap::new(),
@@ -143,6 +148,8 @@ struct Graph<'a> {
     canon: Vec<Option<PathBuf>>,
     nodes: BTreeMap<String, Node>,
     edges: BTreeMap<(String, String), Vec<Evidence>>,
+    /// See `Edge`.
+    written: BTreeMap<(String, String), BTreeSet<String>>,
     /// Lowercase compose / k8s name → node or service key.
     names: HashMap<String, String>,
     /// Lowercase `container_name` → node or service key. None when two have it, so nothing says which is meant.
@@ -192,15 +199,16 @@ impl Graph<'_> {
     }
 
     fn finish(self) -> Discovery {
-        let Graph { services, mut nodes, edges, .. } = self;
+        let Graph { services, mut nodes, edges, mut written, .. } = self;
         nodes.retain(|k, _| !services.iter().any(|s| &s.key == k));
         let known = |k: &str| nodes.contains_key(k) || services.iter().any(|s| s.key == k);
         let edges = edges
             .into_iter()
             .filter(|((from, to), _)| known(from) && known(to))
             .map(|((from, to), evidence)| {
+                let written = written.remove(&(from.clone(), to.clone())).unwrap_or_default();
                 let kind = nodes.get(&to).map(|n| n.kind.as_str()).filter(|k| matches!(*k, "database" | "cache" | "queue")).unwrap_or("http");
-                Edge { from, to, kind: kind.into(), evidence }
+                Edge { from, to, kind: kind.into(), evidence, written }
             })
             .collect();
         Discovery { nodes: nodes.into_values().collect(), edges }
@@ -413,8 +421,12 @@ impl Graph<'_> {
             let to = match known {
                 Some(k) => k.clone(),
                 None => {
-                    let endpoint = port.map_or(host.to_string(), |p| format!("{host}:{p}"));
+                    let at = |host: &str| port.map_or(host.to_string(), |p| format!("{host}:{p}"));
+                    let endpoint = at(host);
                     let key = format!("{tech}@{endpoint}");
+                    if local {
+                        self.written.entry((from.into(), key.clone())).or_default().insert(format!("{tech}@{}", at(&t.host)));
+                    }
                     self.node(&key, kind, tech, Some(tech), Some(endpoint), e.clone());
                     key
                 }
@@ -964,6 +976,23 @@ mod tests {
         assert_eq!(nodes, [("postgres@localhost:5432", Some("localhost:5432")), ("postgres@localhost:5433", Some("localhost:5433"))]);
         assert_eq!(summary(&d).1, ["api→postgres@localhost:5432", "worker→postgres@localhost:5432", "worker→postgres@localhost:5433"]);
         assert_eq!(edge(&d, "api", "postgres@localhost:5432").evidence.len(), 2);
+        // What was removed while each name had its own node can still be told.
+        let written = |from: &str, to: &str| edge(&d, from, to).written.iter().cloned().collect::<Vec<_>>();
+        assert_eq!(written("api", "postgres@localhost:5432"), ["postgres@127.0.0.1:5432", "postgres@host.docker.internal:5432"]);
+        assert_eq!(written("worker", "postgres@localhost:5432"), ["postgres@localhost:5432"]);
+        assert_eq!(written("worker", "postgres@localhost:5433"), ["postgres@0.0.0.0:5433"]);
+        assert!(serde_json::to_string(&d).unwrap().contains("\"written\":[\"postgres@0.0.0.0:5433\"]"));
+    }
+
+    #[test]
+    fn only_a_server_on_this_machine_says_how_files_write_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "compose.yml", "services:\n  cache:\n    image: redis:7\n    ports: [\"6379:6379\"]\n");
+        write(root, "api/.env", "REDIS_URL=redis://127.0.0.1:6379\nDATABASE_URL=postgres://10.0.0.5:5432/app\n");
+        let d = discover(root, &[svc(root, "api", None)], false);
+        assert_eq!(summary(&d).1, ["api→cache", "api→postgres@10.0.0.5:5432"]);
+        assert!(!serde_json::to_string(&d).unwrap().contains("written"));
     }
 
     #[test]
