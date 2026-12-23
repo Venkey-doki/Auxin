@@ -165,8 +165,8 @@ export interface Look extends Expected {
 }
 
 /** Whether the port a service was told to use is still free, so that it may yet get there. */
-export function onItsWay({ told, open, outside }: Look): boolean {
-  return !outside && told.some((p) => !open.includes(p));
+export function onItsWay({ told, open }: Look): boolean {
+  return told.some((p) => !open.includes(p));
 }
 
 /** Whether a service is up, having been as it is for `steady` ms. A port someone else has never counts. */
@@ -193,10 +193,10 @@ export function isUp(look: Look, { auto, finished, steady }: { auto: boolean; fi
   return quiet || movedPort(look) != null;
 }
 
-/** The port that a service on none of the expected ones has moved to: the only one it has. */
+/** The port that a service on none of the expected ones has moved to, or was told to use elsewhere: the only one it has. */
 export function movedPort(look: Look): number | undefined {
   const serving = look.own.filter((p) => !isDebugger(p));
-  return serving.length === 1 && !onItsWay(look) ? serving[0] : undefined;
+  return serving.length === 1 && (look.outside || !onItsWay(look)) ? serving[0] : undefined;
 }
 
 /** The port that keeps a service from being up, because someone else has it. 0 if it's not known which. */

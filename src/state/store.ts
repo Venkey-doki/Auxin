@@ -384,12 +384,12 @@ async function checkShownPort(id: string, ready = false) {
   if (!svc) return;
   const run = latestRun.get(id);
   const look = await lookAt(svc, { kind: "auto" });
-  const { told, open, own, certain, containers } = look;
+  const { told, last, open, own, certain, containers, outside } = look;
   const shown = get().runtime[id]?.port;
   const named = [...(run?.named ?? [])];
   // A container's log names the port it has inside.
   const published = Object.values(containers ?? {}).flatMap(({ ports }) => ports?.find(([, inside]) => named.includes(inside))?.[0] ?? []);
-  const candidates = [shown, ...published, ...named, movedPort(look), ...told].filter((p) => p != null);
+  const candidates = [shown, ...published, ...named, ...last, movedPort(look), ...told].filter((p) => p != null);
   // A folder's .env can be meant for other services too. If it can't be told which of them has the port, the log has to say.
   const { runtime } = get();
   const others = selectServices(get()).filter((s) => s.id !== id && isLive(runtime[s.id]));
@@ -402,7 +402,8 @@ async function checkShownPort(id: string, ready = false) {
   const elsewhere = !told.includes(port) && onItsWay(look);
   if (run && elsewhere) void lookAgain(id, run);
   else if (run && own.includes(port)) run.found = true;
-  if (elsewhere && !ready) return;
+  // Where its terminal may have told it to be says nothing about its next start here.
+  if (elsewhere && (outside || !ready)) return;
   // One that's open without being its own is someone else's. A closed one may still be on its way.
   const foreign = open.includes(port) && !own.includes(port);
   const { lastPort } = activeWorkspace()?.overrides[id] ?? {};

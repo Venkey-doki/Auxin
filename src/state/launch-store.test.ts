@@ -476,6 +476,25 @@ describe("ready: by the ports a service really listens on", () => {
     }
   });
 
+  it("one that was once remembered for its metrics port is taken for ready there only once more", async () => {
+    await twoStages({ portHint: 4000 }, { lastPort: { web: 9090 } });
+    for (const early of [true, false]) {
+      useStore.setState({ runtime: {} });
+      rust.started = [];
+      start();
+      await pass(100);
+      opens("web", 9090); // without a word, then and later
+      await pass(3_000);
+      expect(rust.started).toEqual(early ? ["web", "api"] : ["web"]);
+      opens("web", 4000);
+      await pass(2_500);
+      expect(rust.started).toEqual(["web", "api"]);
+      expect(useStore.getState().runtime.web.port).toBe(4000);
+      stopAll();
+      ["web", "api"].forEach((id) => emit(id, "stopped"));
+    }
+  });
+
   it("a port rule is about that port only", async () => {
     await twoStages({}, { ready: { web: { kind: "port", port: 4000 } } });
     const run = start();
@@ -2045,6 +2064,7 @@ describe("a service that runs outside Auxin", () => {
     return start();
   }
   const log: ReadyRule = { kind: "log", text: "listening" };
+  const lastPort = () => useStore.getState().config.workspaces[0].overrides.web?.lastPort;
 
   it("is judged by its ports like any other, when it runs the command set here", async () => {
     // Its log can't be seen, so a rule about that comes down to the same.
@@ -2072,6 +2092,35 @@ describe("a service that runs outside Auxin", () => {
     await pass(600);
     expect(rust.started).toEqual(["api"]);
     expect(useStore.getState().runtime.web.port).toBe(5000);
+  });
+
+  it("is shown on its own port as soon as that opens, and only that one is remembered", async () => {
+    await outside("npm start", { portHint: 4000 });
+    opens("web", 9090); // for metrics, or where its terminal told it to be
+    await pass(5_000);
+    expect(rust.started).toEqual(["api"]);
+    expect([useStore.getState().runtime.web.port, lastPort()]).toEqual([9090, undefined]);
+    opens("web", 4000);
+    await pass(3_000);
+    expect([useStore.getState().runtime.web.port, lastPort()]).toEqual([4000, 4000]);
+  });
+
+  it("says nothing about where it will be when Auxin starts it", async () => {
+    await outside("npm start", { portHint: 4000 });
+    opens("web", 9090);
+    await pass(5_000);
+    endedOutside("web", 130);
+    emit("api", "stopped");
+    rust.ports.clear();
+    rust.started = [];
+    start();
+    await pass(100);
+    opens("web", 9090);
+    await pass(3_000);
+    expect(rust.started).toEqual(["web"]);
+    opens("web", 4000);
+    await pass(300);
+    expect(rust.started).toEqual(["web", "api"]);
   });
 
   it("isn't failed for a port that is only likely, but it is for one that something else has", async () => {
