@@ -96,6 +96,13 @@ export type StepRequest = { kind: "http" } & HttpRequest;
 
 export type StepResult = { kind: "http" } & HttpResponse;
 
+/** What the `auxin` command asks for. `call` is Rust's number for it. */
+export interface ControlRequest {
+  call: number;
+  cmd: string;
+  args: Record<string, unknown>;
+}
+
 /** An environment's network rules (enforced in Rust): private addresses, and which public hosts. */
 export interface NetPolicy {
   allowPrivate: boolean;
@@ -158,6 +165,8 @@ export const api = {
   loadConfig: () => invoke<string | null>("load_config"),
   saveConfig: (json: string) => invoke<void>("save_config", { json }),
   openInEditor: (path: string) => invoke<void>("open_in_editor", { path }),
+  /** Puts `auxin` into ~/.local/bin. Rust shows how that went. */
+  installCli: () => invoke<void>("install_cli"),
   /** HTTP is the first step kind behind `step_exec`. */
   httpSend: (req: HttpRequest) => invoke<HttpResponse>("step_exec", { req: { kind: "http", ...req } }),
   httpCancel: (id: string) => invoke<boolean>("step_cancel", { id }),
@@ -189,6 +198,15 @@ export const api = {
     invoke<Discovery>("discover_topology", { root, services, codeScan }),
   sampleConnections: (groups: [string, number][], portOwner: Record<number, string>) => invoke<[string, string][]>("sample_connections", { groups, portOwner }),
   filePreview: (path: string) => invoke<[string, number]>("file_preview", { path }),
+  /** This window can answer the `auxin` command from now on. Returns why the command can't reach it, if so. */
+  controlReady: () => invoke<string | null>("control_ready"),
+  /** Starts on a request; false if it's no longer wanted. */
+  controlTake: (call: number) => invoke<boolean>("control_take", { call }),
+  /** Waits while the command has too much left to read. False once it's gone. */
+  controlReply: (call: number, replies: object[], last: boolean) => invoke<boolean>("control_reply", { call, replies, last }),
+  onControl: (cb: (r: ControlRequest) => void) => listen<ControlRequest>("auxin://control", (e) => cb(e.payload)),
+  /** The command that made this call is gone. */
+  onControlClosed: (cb: (call: number) => void) => listen<number>("auxin://control-closed", (e) => cb(e.payload)),
   onFilesChanged: (cb: (root: string) => void) => listen<string>("auxin://files-changed", (e) => cb(e.payload)),
   onLogs: (cb: (lines: LogEvent[]) => void) => listen<LogEvent[]>("auxin://logs", (e) => cb(e.payload)),
   onStatus: (cb: (s: StatusEvent) => void) => listen<StatusEvent>("auxin://status", (e) => cb(e.payload)),

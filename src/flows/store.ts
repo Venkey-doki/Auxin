@@ -194,6 +194,12 @@ async function reload(root: string, external = false) {
     );
 }
 
+/** Reads the workspace's files again, for a caller that can't wait until a change to them is noticed. */
+export async function rereadFiles() {
+  const { root } = get();
+  if (root) await reload(root);
+}
+
 /* ---------- flows ---------- */
 
 export function flowList(s: FlowsState = get()): FlowDoc[] {

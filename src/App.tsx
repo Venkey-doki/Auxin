@@ -10,6 +10,7 @@ import { FlowScreen } from "./flows/FlowScreen";
 import { MapScreen } from "./map/MapScreen";
 import { initFlowsSync } from "./flows/store";
 import { TracesScreen } from "./traces/TracesScreen";
+import { initControl } from "./state/control";
 import { boot, dismissToast, navigate, selectServices, setPalette, toggleSidebar, useStore } from "./state/store";
 
 let booted = false;
@@ -22,7 +23,10 @@ export default function App() {
   useEffect(() => {
     if (booted) return;
     booted = true;
-    void boot().then(() => initFlowsSync());
+    void boot().then(() => {
+      initFlowsSync();
+      return initControl();
+    });
   }, []);
 
   useEffect(() => {

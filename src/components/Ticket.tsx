@@ -3,7 +3,7 @@ import { Maximize2, Minimize2, Play, RotateCw, Square, X } from "lucide-react";
 import { useState, type ButtonHTMLAttributes } from "react";
 import type { Service } from "../lib/types";
 import { formatUptime, SERVICE_COLORS } from "../lib/util";
-import { isLive, navigate, restartService, startService, stopService, useStore } from "../state/store";
+import { canStop, isLive, navigate, restartService, startService, stopService, useStore } from "../state/store";
 import { shownStatus, STATUS_INK, STATUS_LABEL, StatusMark, useNow } from "./status";
 import { cx } from "./ui";
 
@@ -68,12 +68,19 @@ export function Ticket({
       )}
     >
       <StatusMark status={shown} size={lg ? 9 : 7} />
-      {STATUS_LABEL[shown]}
+      {shown === "outside" && !lg ? (
+        // In a narrow lane the whole label would leave no room for the name.
+        <span title={STATUS_LABEL[shown]}>
+          <span className="hidden @[440px]:inline">Running </span>outside Auxin
+        </span>
+      ) : (
+        STATUS_LABEL[shown]
+      )}
     </span>
   );
   const actions = (
     <div className="flex items-center gap-0.5">
-      {live ? (
+      {canStop(rt) ? (
         <>
           <TBtn onClick={() => void restartService(service.id)} title="Restart" aria-label={`Restart ${service.name}`}>
             <RotateCw />
@@ -84,7 +91,15 @@ export function Ticket({
           </TBtn>
         </>
       ) : (
-        <TBtn go onClick={() => void startService(service.id)} title="Start" aria-label={`Start ${service.name}`}>
+        // Outside Auxin, pressing it explains why there's nothing to press.
+        <TBtn
+          go
+          onClick={() => void startService(service.id)}
+          title={live ? "Already running outside Auxin" : "Start"}
+          aria-label={`Start ${service.name}`}
+          aria-disabled={live || undefined}
+          className={live ? "opacity-40" : undefined}
+        >
           <Play />
           {lg && "Start"}
         </TBtn>

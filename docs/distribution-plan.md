@@ -23,6 +23,7 @@ built, and what has to happen before the repo is opened. Settled 2026-10-26.
 ```
 auxin/
   src/, src-tauri/      the app
+  cli/                  the auxin command, packaged with the app
   docs/                 engineering specs (flows-spec.md, map.md, this file)
   website/              landing page, download page, user guide, changelog
   .github/workflows/
@@ -43,6 +44,7 @@ Nothing Auxin stores leaves the computer:
 
 - In the project, under `.auxin/`: flows, environments, secrets (`*.secret.json`, gitignored), run history, the map (`topology.json`, `runs/observed.json`), and the flow schema.
 - In the app's own folders: workspace settings (app config folder), the start helpers for Node and Python services (app data folder) and large response bodies (app cache folder).
+- In `~/.local/bin`: the `auxin` command, once the user installs it.
 - In memory only: OpenTelemetry spans, cleared when the app quits.
 
 The landing page should say this plainly: Auxin never phones home.
@@ -85,8 +87,25 @@ is a manual check. The website links to GitHub's stable
 `releases/latest/download/<file>` URLs, so it doesn't need rebuilding per release.
 File names must therefore not contain the version (set them in the workflow).
 
-The version lives in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and
-`package.json`; bump all three before tagging.
+The version lives in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`,
+`cli/Cargo.toml` and `package.json`; bump all four before tagging.
+
+### The command line tool
+
+Every download has the `auxin` command in it, as `auxin-cli` next to the app's own program
+(which is called `auxin` too). It comes from `src-tauri/release.conf.json`, which only
+packaging uses, because Tauri refuses to compile while a bundled program is missing:
+
+- Build with `npm run build:app`, or give `tauri-action` the argument `--config src-tauri/release.conf.json`. A plain `tauri build` makes an app without the command.
+- `scripts/build-cli.mjs` builds it for the same target as the app. It can't make a universal macOS one yet: that needs both CPUs' builds joined with `lipo`.
+- Before publishing, check on each system that the packaged `auxin-cli --version` runs. Checked so far: macOS on Apple Silicon.
+
+**Install command line tool** (the Auxin menu on macOS, the `⌘K` / `Ctrl+K` palette everywhere) puts it on the user's `PATH`:
+
+- macOS and Linux get a link, `~/.local/bin/auxin`, so updating the app updates the command. Windows gets a small script, `auxin.cmd`, because links need special rights there.
+- A file there that isn't Auxin's is never replaced. Auxin says if the folder isn't on the `PATH`, or if another `auxin` comes before it. With the `.deb` and `.rpm`, `/usr/bin/auxin` is the app itself.
+- On macOS the app has to be in Applications first. From the disk image, or straight from Downloads, macOS runs it at a temporary place.
+- From an AppImage, whose files are only there while it runs, the tool is copied to the app's data folder. Install it again after an update.
 
 ## Installing without the warnings
 

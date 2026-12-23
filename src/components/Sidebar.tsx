@@ -24,6 +24,7 @@ import { MOD, SERVICE_COLORS, shortPath } from "../lib/util";
 import {
   activeWorkspace,
   addManualService,
+  canStop,
   confirmDeleteGroup,
   createGroup,
   forgetWorkspace,
@@ -67,6 +68,7 @@ export function Sidebar() {
   const flows = useMemo(() => Object.values(flowMap).sort((a, b) => a.name.localeCompare(b.name)), [flowMap]);
   const now = useNow(1000);
   const liveCount = useMemo(() => Object.values(runtime).filter(isLive).length, [runtime]);
+  const anyToStop = useMemo(() => Object.values(runtime).some(canStop), [runtime]);
 
   return (
     <aside className="flex min-h-0 flex-col border-r border-line bg-rail">
@@ -198,9 +200,11 @@ export function Sidebar() {
             <span className="size-1.5 rounded-full bg-ok" aria-hidden />
             {liveCount} running
           </span>
-          <Button size="sm" variant="danger" onClick={() => stopAll()}>
-            <Square /> Stop all
-          </Button>
+          {anyToStop && (
+            <Button size="sm" variant="danger" onClick={() => stopAll()}>
+              <Square /> Stop all
+            </Button>
+          )}
         </div>
       )}
     </aside>
@@ -260,15 +264,22 @@ function ServiceRow({ service: s, now, active }: { service: Service; now: number
         <span aria-hidden className="mt-[3px] h-3 w-[3px] flex-none rounded-full" style={{ background: SERVICE_COLORS[s.color] }} />
         <span className="grid min-w-0 flex-1">
           <span className={cx("truncate font-medium", live || active ? "text-fg" : undefined)}>{s.name}</span>
+          {shown === "outside" && <span className="truncate text-xs text-fg-3">{STATUS_LABEL[shown]}</span>}
           {line && <span className={cx("truncate font-mono text-xs", shown === "crashed" ? "text-bad-soft/80" : "text-fg-3")}>{line}</span>}
         </span>
       </button>
-      {live ? (
+      {canStop(rt) ? (
         <RowAct always label={`Stop ${s.name}`} onClick={() => void stopService(s.id)}>
           <Square />
         </RowAct>
       ) : (
-        <RowAct go always label={s.command ? `Start ${s.name}` : "Set a command first"} onClick={() => void startService(s.id)}>
+        <RowAct
+          go
+          always={!live}
+          aria-disabled={live || undefined}
+          label={s.command || live ? `Start ${s.name}` : "Set a command first"}
+          onClick={() => void startService(s.id)}
+        >
           <Play />
         </RowAct>
       )}

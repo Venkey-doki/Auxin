@@ -119,7 +119,7 @@ export interface Expected {
 }
 
 /** Staying up this long is enough when there's nothing better to go by. */
-const ALIVE_MS = 2_000;
+export const ALIVE_MS = 2_000;
 /** A service's last lines arrive a little after the news that it ended. */
 export const LAST_LINES_MS = 500;
 /** How long one may stay on another port than it was told to use before that's taken for the one it serves on. */

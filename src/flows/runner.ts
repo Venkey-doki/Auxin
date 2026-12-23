@@ -347,7 +347,7 @@ async function matchLogs(f: Follow, root: string, doc: FlowDoc, step: FlowStep, 
     alias: aliasOf(x.id),
     // Without a service map, every running service counts as part of the flow.
     inFlow: flowIds.size ? flowIds.has(x.id) : s.runtime[x.id]?.status === "running",
-    managed: !!s.runtime[x.id] || getLogs(x.id).length > 0,
+    managed: !s.runtime[x.id]?.external && (!!s.runtime[x.id] || getLogs(x.id).length > 0),
   }));
   const linesByService: Record<string, ReturnType<typeof getLogs>> = {};
   for (const x of tsvcs) if (x.managed) linesByService[x.id] = getLogs(x.id);
@@ -491,11 +491,26 @@ export function isRunning(path: string): boolean {
   return get().runs[path]?.status === "running";
 }
 
-/**
- * Runs a flow. `replay` runs the flow as it was saved in that run; `env` runs it
- * in another environment without changing the one picked in the top bar.
- */
-export async function runFlow(path: string, opts: { replay?: RunRecord; env?: string } = {}) {
+/** What a run did, for whoever waits for it. */
+export interface FinishedRun {
+  record: RunRecord;
+  /** What each request that was sent led to so far. Once it has `ended`, the lines and the record are final. */
+  journeys: { step: string; lines: () => JourneyLine[]; ended: Promise<void> }[];
+}
+
+export interface RunOptions {
+  /** Runs the flow as it was saved in that run. */
+  replay?: RunRecord;
+  /** Runs it in another environment without changing the one picked in the top bar. */
+  env?: string;
+  /** Stops the run, as Stop does. */
+  signal?: AbortSignal;
+  /** Called with each request's outcome, also when it isn't sent. */
+  onStep?: (step: FlowStep, o: StepOutcome) => void;
+}
+
+/** Runs a flow, and returns once its record is saved; nothing if it can't run now. */
+export async function runFlow(path: string, opts: RunOptions = {}): Promise<FinishedRun | undefined> {
   const replay = opts.replay;
   const current = get().flows[path];
   // A replay runs the flow as it was saved in that run.
@@ -519,10 +534,12 @@ export async function runFlow(path: string, opts: { replay?: RunRecord; env?: st
   const base = varSources(doc, {}, env);
   let cancelled = false;
   const inflightIds = new Set<string>();
-  runCancel.set(runKey(root, path), () => {
+  const cancel = () => {
     cancelled = true;
     inflightIds.forEach((id) => void api.httpCancel(id));
-  });
+  };
+  runCancel.set(runKey(root, path), cancel);
+  opts.signal?.addEventListener("abort", cancel);
   updateSlice(root, (s) => ({
     runs: { ...s.runs, [path]: { runId, status: "running", startedAt, env, branches: {}, replayOf: replay?.runId } },
     responses: {
@@ -566,12 +583,14 @@ export async function runFlow(path: string, opts: { replay?: RunRecord; env?: st
         onFollow: (f) => follows.set(step.id, f),
       });
       for (const e of o.extracted) extra[e.key] = e.value;
+      opts.onStep?.(latest, o);
       return o;
     },
     notRun: (step, why) => {
       // Every step got a "queued" outcome when the run started.
       const o = { ...sliceOf(root)?.responses[rk(path, step.id)], state: why } as StepOutcome;
       setOutcome(root, rk(path, step.id), o);
+      opts.onStep?.(step, o);
       return o;
     },
     isCancelled: () => cancelled,
@@ -620,6 +639,11 @@ export async function runFlow(path: string, opts: { replay?: RunRecord; env?: st
       if (await updateHistory(root, file, rec)) saved();
     });
   }
+  const journeys = rec.steps.flatMap(({ id, name }) => {
+    const f = follows.get(id);
+    return f ? [{ step: name, lines: () => journeyLines(f, hidden), ended: f.ended }] : [];
+  });
+  return { record: rec, journeys };
 }
 
 /** Runs the flow as it was saved in `rec`, with the current environment. */
@@ -690,16 +714,20 @@ export interface RunRecord {
 const KEEP_RUNS = 30;
 export const JOURNEY_LIMIT = 500;
 
-/** What a run keeps of a request's trace so far. `hidden` can be in a cache key or in the path of a request. */
-function recordedTrace(f: Follow | undefined, hidden: string[]): Pick<RunRecord["steps"][number], "hops" | "journey"> {
-  const steps = f ? journeyOf(f).slice(0, JOURNEY_LIMIT) : [];
-  const journey = steps.map(({ service, kind, text, count, startMs, endMs, state }) => ({
+/** What a request led to so far, a line for each step. `hidden` can be in a cache key or in the path of a request. */
+function journeyLines(f: Follow, hidden: string[]): JourneyLine[] {
+  return journeyOf(f).map(({ service, kind, text, count, startMs, endMs, state }) => ({
     service,
     kind,
     text: redactText(count > 1 ? `${text} × ${count}` : text, hidden),
     ms: endMs === null ? null : Math.round(endMs - startMs),
     ok: state !== "error",
   }));
+}
+
+/** What a run keeps of a request's trace so far. */
+function recordedTrace(f: Follow | undefined, hidden: string[]): Pick<RunRecord["steps"][number], "hops" | "journey"> {
+  const journey = f ? journeyLines(f, hidden).slice(0, JOURNEY_LIMIT) : [];
   return {
     hops: (f?.trace?.hops ?? f?.hops ?? []).map((h) => ({ alias: h.alias, ms: h.ms, ok: h.ok })),
     journey: journey.length ? journey : undefined,
@@ -708,6 +736,9 @@ function recordedTrace(f: Follow | undefined, hidden: string[]): Pick<RunRecord[
 
 const recordText = (rec: RunRecord) => JSON.stringify(rec, null, 2) + "\n";
 const runsDir = (path: string) => `runs/${slugify(path.replace(/^flows\//, "").replace(/\.flow\.json$/, ""))}`;
+
+/** What a check read, if that can be kept or sent on: a value from the response can be a token. */
+export const harmlessGot = (c: CheckResult) => (/^(status|time)\b/.test(c.label) ? c.got : "");
 
 /**
  * `doc` is the flow the run used, so a mid-run edit can't misalign outcomes;
@@ -757,7 +788,7 @@ async function saveHistory(
         attempts: o?.attempts,
         error: o?.error,
         // Only status/time readings are kept; other "got" values can be tokens.
-        checks: (o?.checks ?? []).map((c) => ({ label: c.label, ok: c.ok, got: /^(status|time)\b/.test(c.label) ? c.got : "" })),
+        checks: (o?.checks ?? []).map((c) => ({ label: c.label, ok: c.ok, got: harmlessGot(c) })),
         // Names only: values can be tokens returned by a login call.
         extracted: (o?.extracted ?? []).map((e) => e.key),
         hops: o?.hops ?? [],

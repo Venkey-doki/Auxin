@@ -4,6 +4,8 @@
 use crate::error::Error;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Write};
+#[cfg(unix)]
+use std::os::unix::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 /// The app's bundle identifier, which also names its config folder.
@@ -26,7 +28,7 @@ pub fn request_at(address: &Path, cmd: &str, args: Value, mut on_event: impl FnM
     let mut stream = open(address).map_err(|e| match e.kind() {
         // A socket file left behind by a crash refuses the connection.
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => Error::NotRunning,
-        _ => Error::Broken(format!("Can't reach Auxin: {e}")),
+        _ => Error::Broken(format!("Can't reach Auxin: {e}.")),
     })?;
     // Each request has a connection to itself, so every reply on it is ours and the id says nothing.
     let request = format!("{}\n", json!({ "v": 1, "id": "1", "cmd": cmd, "args": args }));
@@ -63,6 +65,13 @@ pub fn nonsense() -> Error {
 
 #[cfg(unix)]
 fn open(address: &Path) -> io::Result<Stream> {
+    // The app says the same when it can't listen there.
+    if SocketAddr::from_pathname(address).is_err() {
+        let length = address.as_os_str().len();
+        return Err(io::Error::other(format!(
+            "the path is too long for a socket ({length} bytes). Set AUXIN_SOCKET to a shorter one, for the app and for the auxin command"
+        )));
+    }
     Stream::connect(address)
 }
 

@@ -6,6 +6,7 @@ import { basename, detectPorts, hashColor, refusedPort, uid } from "../lib/util"
 import { launchStages, normalizeStages, type LaunchResult } from "./launch";
 import { appendLogs, getLogs, systemLog, type LogEntry } from "./logs";
 import {
+  ALIVE_MS,
   composeUp,
   containersOf,
   isDebugger,
@@ -144,6 +145,11 @@ export function serviceById(id: string): Service | undefined {
 
 export function isLive(r?: Runtime): boolean {
   return !!r && (r.status === "running" || r.status === "starting" || r.status === "stopping");
+}
+
+/** Live, and Auxin's own process. One that runs outside Auxin is left alone. */
+export function canStop(r?: Runtime): boolean {
+  return isLive(r) && !r?.external;
 }
 
 /** Drops leading timestamps, pids and log levels so the line's message shows. */
@@ -465,6 +471,15 @@ interface Run {
 /** A service says less than this about its own ports. */
 const NAMED_MAX = 10;
 const latestRun = new Map<string, Run>();
+
+/** What was logged up to now belongs to an earlier run. */
+function beginRun(id: string): Run {
+  const lines = getLogs(id);
+  const run: Run = { seq: lines[lines.length - 1]?.seq ?? 0, ts: Date.now(), named: new Set(), refused: new Map() };
+  latestRun.set(id, run);
+  return run;
+}
+
 /** Services being stopped only to start again. */
 const restarting = new Set<string>();
 /** Services stopped while their process was still being created, when there is nothing to stop yet. */
@@ -473,6 +488,7 @@ const stopOnceStarted = new Set<string>();
 export async function startService(id: string): Promise<boolean> {
   const svc = serviceById(id);
   if (!svc) return false;
+  if (get().runtime[id]?.external) toast("info", `${svc.name} is already running outside Auxin`, "To start it here, stop it in its own terminal first.");
   if (isLive(get().runtime[id])) return true;
   if (!svc.command.trim()) {
     toast("error", `${svc.name} has no start command`, "Open the service and set one under Command.");
@@ -483,14 +499,10 @@ export async function startService(id: string): Promise<boolean> {
   set((s) => ({
     runtime: { ...s.runtime, [id]: { ...s.runtime[id], status: "starting", startedAt: Date.now(), code: undefined, error: undefined, port: undefined } },
   }));
-  const lines = getLogs(id);
-  const run: Run = { seq: lines[lines.length - 1]?.seq ?? 0, ts: Date.now(), named: new Set(), refused: new Map() };
-  latestRun.set(id, run);
+  const run = beginRun(id);
   stopOnceStarted.delete(id);
   try {
-    const port = get().otel?.port ?? null;
-    let env = withOtelEnv(svc.env, svc.spanName, svc.sendTraces ? port : null, svc.spanDelay);
-    if (svc.langfuse === "receive") env = withLangfuseEnv(env, svc.spanName, port, svc.spanDelay);
+    let env = tracedEnv(svc);
     if (svc.langfuse === "proxy") env = await withLangfuseProxy(env, svc);
     const liveHelper = svc.live === true && canShowLive(svc);
     run.before = new Set(await openPorts());
@@ -509,6 +521,24 @@ export async function startService(id: string): Promise<boolean> {
     toast("error", `Couldn't start ${svc.name}`, msg);
     return false;
   }
+}
+
+/** The service's own variables, and those that send its traces to Auxin as its settings say. */
+function tracedEnv(svc: Service): [string, string][] {
+  const port = get().otel?.port ?? null;
+  // Rust trims the names too, and there a second " NAME" would beat the one set here.
+  const own = svc.env.map(([k, v]): [string, string] => [k.trim(), v]);
+  const env = withOtelEnv(own, svc.spanName, svc.sendTraces ? port : null, svc.spanDelay);
+  return svc.langfuse === "receive" ? withLangfuseEnv(env, svc.spanName, port, svc.spanDelay) : env;
+}
+
+/**
+ * The tracing variables for a command that runs outside Auxin; its other variables are its terminal's.
+ * Never the pass-through to its own Langfuse, which it would lose as soon as Auxin closes.
+ */
+export function outsideEnv(svc?: Service): [string, string][] {
+  if (!svc) return withOtelEnv([], "", get().otel?.port ?? null).filter(([k]) => k !== "OTEL_SERVICE_NAME");
+  return tracedEnv(svc).filter(([k]) => /^(OTEL|LANGFUSE)_/.test(k));
 }
 
 /**
@@ -622,7 +652,7 @@ export function serviceForSpan(services: Service[], name: string): Service | und
 
 export async function stopService(id: string) {
   const r = get().runtime[id];
-  if (!r || !isLive(r)) return;
+  if (!r || !canStop(r)) return;
   try {
     await api.stop(id);
   } catch {
@@ -633,7 +663,7 @@ export async function stopService(id: string) {
 }
 
 export async function restartService(id: string) {
-  if (isLive(get().runtime[id])) {
+  if (canStop(get().runtime[id])) {
     restarting.add(id);
     await stopService(id);
     await waitFor(() => !isLive(get().runtime[id]), 8000);
@@ -645,10 +675,36 @@ export async function restartService(id: string) {
 export function stopAll(ids?: string[]) {
   cancelStarts(ids);
   const runtime = get().runtime;
-  (ids ?? Object.keys(runtime)).filter((id) => isLive(runtime[id])).forEach((id) => void stopService(id));
+  (ids ?? Object.keys(runtime)).filter((id) => canStop(runtime[id])).forEach((id) => void stopService(id));
 }
 
-function waitFor(cond: () => boolean, timeoutMs: number): Promise<boolean> {
+/** Shown for a service that runs outside Auxin, where its log would be. */
+export const OUTPUT_ELSEWHERE = "Its output stays in its own terminal.";
+
+/** A service that `auxin run` has started in a terminal shows as running. False if it already runs, here or there. */
+export function startedOutside(id: string, pid: number, command: string): boolean {
+  if (isLive(get().runtime[id])) return false;
+  beginRun(id);
+  set((s) => ({ runtime: { ...s.runtime, [id]: { status: "running", external: true, pid, startedAt: Date.now() } } }));
+  // A script given to a shell can have many lines.
+  systemLog(id, `$ ${command.replace(/\s+/g, " ")}`);
+  systemLog(id, "Running outside Auxin.");
+  systemLog(id, OUTPUT_ELSEWHERE);
+  return true;
+}
+
+/** Exit codes after Ctrl-C (the last is Windows'), a closed terminal and `kill`: it was stopped, it didn't crash. */
+const STOPPED_CODES = [130, 129, 143, -1073741510];
+
+/** It has ended, with this exit code; or nobody can tell any more, when `auxin run` itself was killed. */
+export function endedOutside(id: string, code?: number) {
+  const status = code === 0 ? "exited" : code === undefined || STOPPED_CODES.includes(code) ? "stopped" : "crashed";
+  systemLog(id, code === undefined ? "Lost touch with its terminal. It may still be running there." : `Process exited with code ${code}`);
+  set((s) => ({ runtime: { ...s.runtime, [id]: { status, code, startedAt: s.runtime[id]?.startedAt } } }));
+}
+
+/** Resolves once `cond` holds after a change of the store; false if the time is up first. */
+export function waitFor(cond: () => boolean, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     if (cond()) return resolve(true);
     const started = Date.now();
@@ -677,12 +733,14 @@ const LET_GO_MS = 2_000;
 
 const starts = new Map<string, { serviceIds: string[]; abort: AbortController; result: Promise<LaunchResult> }>();
 
-/** Starts the group's services stage by stage; a second call joins the start under way. */
-export function startGroup(id: string): Promise<LaunchResult> {
+/**
+ * Starts the group's services stage by stage; a second call joins the start under way. The group is
+ * the saved one with this id, unless you pass one made for the occasion.
+ */
+export function startGroup(id: string, group = activeWorkspace()?.groups.find((g) => g.id === id)): Promise<LaunchResult> {
   const current = starts.get(id);
   if (current) return current.result;
   const ws = activeWorkspace();
-  const group = ws?.groups.find((g) => g.id === id);
   if (!ws || !group) return Promise.resolve({ status: "cancelled" });
   // A group can still list a service whose folder is gone or hidden.
   const services = new Map(selectServices(get()).map((s) => [s.id, s]));
@@ -792,7 +850,12 @@ async function runStages(
   // A crash has its own notice; say more only when it kept others from starting.
   if (result.notStarted.length || get().runtime[result.serviceId]?.status !== "crashed") {
     const missed = result.notStarted.map((sid) => services.get(sid)!.name).join(", ");
-    toast("error", `Couldn't start all of ${name}`, missed ? `${why.replace(/\.$/, "")}. Not started: ${missed}` : why);
+    // One service started by itself goes by its own id.
+    toast(
+      "error",
+      id === result.serviceId ? `Couldn't start ${name}` : `Couldn't start all of ${name}`,
+      missed ? `${why.replace(/\.$/, "")}. Not started: ${missed}` : why,
+    );
   }
   return { ...result, why };
 }
@@ -838,6 +901,8 @@ async function startInOrder(svc: Service, rule: ReadyRule, signal: AbortSignal):
 /** Waits until a started service counts as ready. Returns why it doesn't, if so. */
 async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal): Promise<string | null> {
   const { id, name } = svc;
+  // Outside Auxin, its output can't be seen, nor which port it chose. Staying up has to be enough for the rules that go by those.
+  if (get().runtime[id].external && (rule.kind === "auto" || rule.kind === "log")) rule = { kind: "delay", ms: ALIVE_MS };
   let began = Date.now();
   const upFor = (r: Runtime) => (r.status === "starting" ? 0 : Date.now() - (r.startedAt ?? 0));
   // Up for longer than we'd wait: it counts as ready, as its log may no longer go back that far.
