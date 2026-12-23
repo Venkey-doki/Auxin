@@ -117,4 +117,4 @@ export function formatSize(bytes: number): string {
   return bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.round(bytes / 1e3)} KB`;
 }
 
-export const SOURCE_COMMANDS = ["git clone https://github.com/Venkey-doki/Auxin.git", "cd Auxin && npm install", "npm run tauri build"];
+export const SOURCE_COMMANDS = ["git clone https://github.com/Venkey-doki/Auxin.git", "cd Auxin && npm install", "npm run build:app"];

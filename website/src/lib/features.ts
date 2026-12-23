@@ -44,6 +44,11 @@ export const AREAS: FeatureArea[] = [
           },
           { name: "Suggests a start command", body: "Each service it finds gets a command to start with. You change it only where the guess is wrong." },
           {
+            name: "Keeps your commands",
+            body: "Commands you write are saved beside the ones it detected, so you can switch between them with a click.",
+            token: "Your saved commands",
+          },
+          {
             name: "Finds virtualenvs",
             body: "Any folder with a pyvenv.cfg is used, whatever it's called, and can be turned off per service.",
             token: "py-env/",
@@ -62,13 +67,17 @@ export const AREAS: FeatureArea[] = [
       {
         title: "Running them",
         items: [
-          { name: "One click", body: "Start, stop or restart any service from its row or its ticket." },
+          { name: "One click", body: "Start or stop any service from its row or its ticket, and restart it from the ticket." },
           {
             name: "Your settings per service",
-            body: "Start command, working folder, environment variables, the virtualenv switch and a colour. Changes apply the next time it starts.",
+            body: "Start command, working folder, environment variables, the virtualenv switch, a name and a colour. Changes apply the next time it starts.",
           },
           { name: "Your shell's environment", body: "Commands run with your login shell's variables, so nvm, pyenv and the rest just work." },
-          { name: "Ports found for you", body: "Auxin reads the port a service announces in its log and checks that it's open.", token: "listening on :4000" },
+          {
+            name: "Ports found for you",
+            body: "Taken from a service's settings or its log. Where the system can tell, Auxin also checks that the service itself is listening there, not another program.",
+            token: "listening on :4000",
+          },
           { name: "State on a stamp", body: "Starting, Running, Crashed, Exited or Stopped, shown by shape as well as colour." },
           {
             name: "No orphans",
@@ -89,7 +98,17 @@ export const AREAS: FeatureArea[] = [
       {
         title: "Groups and views",
         items: [
-          { name: "Groups", body: "Save the services you run together and start them all at once." },
+          { name: "Groups", body: "Save the services you run together, and start or stop them all with one button.", token: "Start all" },
+          {
+            name: "Start in order",
+            body: "Give a group an order, and each service starts once those before it are ready. You see which ones it's waiting for, and why if one can't start.",
+            token: "Starting 2 of 3: waiting for orders",
+          },
+          {
+            name: "Ready when you say",
+            body: "By default once its port is open, or after two seconds if no port is known. Or pick a port, a text in its log, a delay, or that it has finished.",
+            token: "Ready when: log says listening",
+          },
           {
             name: "Three layouts",
             body: "Columns and Grid give each service its own log; Merged prints them in one stream, tagged by colour.",
@@ -101,10 +120,35 @@ export const AREAS: FeatureArea[] = [
       {
         title: "Getting around",
         items: [
-          { name: "Jump to anything", body: "Any service, group or flow, by name.", token: "⌘K" },
+          { name: "Jump to anything", body: "Any service, group or flow, by name. It also starts and stops services, and runs flows.", token: "⌘K" },
           { name: "Services by number", body: "Every service has a two-digit number; the first nine open with a key.", token: "⌘1 – ⌘9" },
           { name: "Sidebar", body: "Hide it when you need the room.", token: "⌘B" },
-          { name: "Open in your editor", body: "Jump from a service to its folder in your editor." },
+          { name: "Open in VS Code", body: "Jump from a service to its folder in VS Code, or show it in Finder." },
+        ],
+      },
+      {
+        title: "From the terminal",
+        items: [
+          {
+            name: "The auxin command",
+            body: "Comes with the app and controls it while it's open. Install it from ⌘K, or from the Auxin menu on macOS.",
+            token: "Install command line tool",
+          },
+          {
+            name: "Up and down",
+            body: "Start a group in its order and wait until it's ready, or start and stop a single service.",
+            token: "auxin up checkout · auxin down",
+          },
+          {
+            name: "Status and logs",
+            body: "What's running and on which port, as a table or as JSON, and the logs of a service, a group or everything.",
+            token: "auxin status · auxin logs -f",
+          },
+          {
+            name: "Run it in your own terminal",
+            body: "Start a service there, and Auxin still shows it, as running outside Auxin, and gets its OpenTelemetry traces. Its log stays in your terminal.",
+            token: "auxin run -- npm run dev",
+          },
         ],
       },
     ],
@@ -169,6 +213,11 @@ export const AREAS: FeatureArea[] = [
         title: "History",
         items: [
           { name: "Every run saved", body: "The last 30 runs of each flow, with secrets and token-like fields hidden.", token: ".auxin/runs/" },
+          {
+            name: "The journey, too",
+            body: "What each request led to is kept with the run, step by step in plain words, without prompts, answers or stored values.",
+            token: "Journey · 12 steps",
+          },
           { name: "Compared", body: "Each run is set against the one before it, request by request." },
           { name: "Replay", body: "Run a past run again exactly as it was sent, with today's environment." },
           { name: "Trends", body: "For each request: its response times over recent runs, the median, the 95th percentile and how often it failed." },
@@ -181,13 +230,28 @@ export const AREAS: FeatureArea[] = [
           { name: "Checked in your editor", body: "Auxin writes a schema into the project, so editors catch mistakes in a flow file offline." },
         ],
       },
+      {
+        title: "From the terminal",
+        items: [
+          {
+            name: "Run a flow",
+            body: "The same run as the button's, in the open app. It prints how each request went, then what each one led to.",
+            token: "auxin flow run checkout",
+          },
+          {
+            name: "Made for scripts",
+            body: "Exits with 0 if the flow passed, 1 if it failed and 2 if it couldn't run. Pick an environment, wait for the work behind a queue, or print the run as JSON.",
+            token: "--env staging · --wait · --json",
+          },
+        ],
+      },
     ],
   },
   {
     slug: "trace",
     name: "Trace",
     title: "Follow one request through every service",
-    lede: "Every request a flow sends is tagged, so Auxin can find it again in each service: in its log lines, or in its OpenTelemetry spans.",
+    lede: "Every request a flow sends is tagged, so Auxin can find it again in each service: in its log lines, or in its OpenTelemetry spans, which also tell what happened on the way.",
     color: "#e0b46c",
     groups: [
       {
@@ -200,26 +264,108 @@ export const AREAS: FeatureArea[] = [
           },
           { name: "Matched in every log", body: "Auxin finds those ids, and ids from the response such as a job id, in each service's log." },
           { name: "The path, in order", body: "Which services the request reached, how long each took, and the log lines that matched." },
-          { name: "Honest timings", body: "Hops matched from log lines are approximate, drawn dashed, and say so." },
+          { name: "Honest timings", body: "Times read from log lines are approximate, and marked as such.", token: "≈50ms" },
         ],
       },
       {
         title: "From OpenTelemetry",
         items: [
-          { name: "A receiver built in", body: "Nothing to install. It listens on your machine only.", token: "127.0.0.1:4318" },
+          {
+            name: "A receiver built in",
+            body: "Nothing to install. It listens on your machine only, on port 4319 if another program has 4318.",
+            token: "127.0.0.1:4318",
+          },
           {
             name: "Wired up for you",
-            body: "Services Auxin starts are pointed at it. Turn it on or off per service; OTEL variables you set yourself win.",
+            body: "Services that use an OpenTelemetry SDK are pointed at it when Auxin starts them. Turn it on or off per service; OTEL variables you set yourself win.",
             token: "OTEL_EXPORTER_OTLP_ENDPOINT",
           },
           { name: "A waterfall of spans", body: "Every span of the request, nested under its parent on one time axis, failures marked." },
           { name: "Linked traces", body: "Work that started from a message the request caused follows under its own label." },
-          { name: "Measured hops", body: "When spans arrive, their timings replace the ones read from logs, drawn solid." },
+          { name: "Measured hops", body: "When spans arrive, their timings replace the ones read from logs." },
+          { name: "Kept in memory", body: "Spans are never written to disk and are gone when you quit. Values that look like secrets are masked." },
+        ],
+      },
+      {
+        title: "The journey",
+        items: [
+          {
+            name: "In plain words",
+            body: "A line for each thing the request did: which service, what it did and how long it took. Open one for its spans and what the service logged meanwhile.",
+            token: "stored user:42 in redis",
+          },
+          {
+            name: "As it happens",
+            body: "Steps show up as their spans arrive, even while a slow request is still waiting for its answer.",
+            token: "Still running",
+          },
+          {
+            name: "To the end of the work",
+            body: "Auxin follows messages through queues to the workers that read them, until the work goes quiet. If nobody picks one up, it says so.",
+            token: "nobody has picked it up yet",
+          },
+          {
+            name: "Live progress for Node and Python",
+            body: "Turn it on for a service, and a step shows while it runs, not only once it's done. Auxin loads a small file of its own at start; your code isn't changed.",
+            token: "Show steps while they run",
+          },
+          {
+            name: "Where a trace stops",
+            body: "Work picked up from a queue can lose its trace. Auxin points out where that happened and why, and shows the lines that continue it.",
+          },
+        ],
+      },
+      {
+        title: "Agents and models",
+        items: [
+          {
+            name: "Every step of an agent",
+            body: "The models it asked, the tools it used and the calls those tools made, each under the step that led to it. Reads OpenTelemetry, Langfuse and OpenInference traces.",
+            token: "used tool search_orders",
+          },
+          {
+            name: "Tokens and cost",
+            body: "In and out for each model call, added up for the agent and the whole request. Cost shows when the SDK reports it; Auxin doesn't guess.",
+            token: "1,240 in · 310 out",
+          },
+          { name: "Prompts stay hidden", body: "The prompts and answers in a trace show only when you open them, and aren't saved." },
+          {
+            name: "Langfuse without a server",
+            body: "A service that uses the Langfuse SDK but has no keys can send its traces straight to Auxin. Needs the Python SDK 3 or later, or @langfuse/otel for JavaScript.",
+            token: "Receive Langfuse traces in Auxin",
+          },
+          {
+            name: "Langfuse you already use",
+            body: "Off until you turn it on for a service. Its requests to Langfuse then pass through Auxin unchanged, and Auxin shows the traces too.",
+            token: "Also show this service's Langfuse traces in Auxin",
+          },
+        ],
+      },
+      {
+        title: "Every trace",
+        items: [
+          {
+            name: "Not only flows",
+            body: "The latest 100 traces, whatever started the work: your own frontend, a scheduled job, a script. Open one for its spans.",
+            token: "Traces",
+          },
+          {
+            name: "Which services send them",
+            body: "For each service: receiving, set up but silent, turned off, sent somewhere else, or no OpenTelemetry found.",
+            token: "Set up, nothing received yet",
+          },
         ],
       },
       {
         title: "On the flow",
-        items: [{ name: "Hops light up", body: "The flow's map lights each service as the selected request reaches it, in order." }],
+        items: [
+          { name: "Hops light up", body: "The flow's map lights each service as the selected request reaches it, in order." },
+          {
+            name: "What it used, too",
+            body: "With spans, the databases, caches, queues and model providers the request used join that map, and the label says where it is now.",
+            token: "now at emails",
+          },
+        ],
       },
     ],
   },
@@ -239,6 +385,11 @@ export const AREAS: FeatureArea[] = [
           },
           { name: "Source code, if you allow it", body: "Off until you turn it on.", token: "Read source code too" },
           { name: "What actually happened", body: "Calls seen in traces, and live connections sampled while a flow runs." },
+          {
+            name: "Redis, databases, queues and models",
+            body: "What a service used shows up from its spans, even if no file mentions it. Model providers do when the SDK names them.",
+            token: "Seen in OpenTelemetry spans",
+          },
         ],
       },
       {
@@ -272,15 +423,26 @@ export const featureCount = (a: FeatureArea) => a.groups.reduce((n, g) => n + g.
 
 /** True everywhere in the app. */
 export const PROMISES: Feature[] = [
-  { name: "No account, no cloud", body: "Auxin makes no network calls of its own. Everything it stores stays on your machine." },
+  {
+    name: "No account, no cloud",
+    body: "Auxin makes no network calls of its own, and everything it stores stays on your machine. If you switch it on for a service, that service's requests to its own Langfuse pass through Auxin.",
+  },
   { name: "Your work is files", body: "Flows, environments and the map live in your repo, ready to commit and share.", token: ".auxin/" },
   { name: "Secrets stay out of git", body: "Auxin adds the files that hold them to .gitignore and hides them in saved runs." },
-  { name: "Any language", body: "Node, Python, Go, Rust, Java or anything with a start command. Your services need no changes." },
+  {
+    name: "Any language",
+    body: "Node, Python, Go, Rust, Java or anything with a start command. Your services need no changes; those that use OpenTelemetry show more.",
+  },
 ];
 
 /** What it doesn't do, said plainly. */
 export const NOT_YET: Feature[] = [
   { name: "Only HTTP in flows", body: "Flows send HTTP requests. There are no steps for message queues, databases or gRPC yet." },
+  { name: "Traces over HTTP only", body: "The receiver doesn't take OpenTelemetry's gRPC, and services in containers aren't pointed at it for you." },
+  {
+    name: "The app has to be open",
+    body: "The auxin command asks the running app to do the work, so it can't start services or run flows on a server or in CI.",
+  },
   { name: "No automatic updates", body: "Download each new version from the releases page." },
   { name: "Not signed yet", body: "macOS and Windows ask once whether to open Auxin. The download page shows how." },
 ];

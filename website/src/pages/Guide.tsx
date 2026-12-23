@@ -64,8 +64,9 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <p>
-          Open a service and its <B>Command &amp; settings</B> tab. There you can replace the detected command (Auxin keeps the commands you've used, to pick
-          again), change the working folder, add environment variables for this service only, and turn the virtualenv off for a Python service.
+          Open a service and its <B>Command &amp; settings</B> tab. There you can replace the detected command (Auxin keeps the ones you write, under{" "}
+          <B>Your saved commands</B>), change the working folder, add environment variables for this service only, and turn the virtualenv off for a Python
+          service.
         </p>
       </>
     ),
@@ -78,6 +79,11 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
         <p>
           Create a group with the <B>+</B> beside Groups and add the services you usually run at once. A group shows its services' tickets and logs together,
           and <B>Start all</B> starts every one of them.
+        </p>
+        <p>
+          If some have to be up before others, open <B>Start order</B> and choose <B>In order</B>. Each service then starts once those before it are ready: when
+          its port is open, or by a rule you pick under <B>Ready when</B>, such as a text in its log. The group shows what it's waiting for, and why if a
+          service can't start.
         </p>
       </>
     ),
@@ -120,18 +126,19 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
             <B>Extract</B> a value from a response (<C>orderId → body.id</C>) for later requests to use.
           </li>
           <li>
-            <B>Checks</B> assert on the status, the body or a header. <B>Wait</B> re-sends a request until a check passes, for jobs that finish later.
+            <B>Checks</B> assert on the status, the time, the body or a header. <B>Poll</B> re-sends a request until a condition holds, for jobs that finish
+            later.
           </li>
           <li>
-            <B>Retry</B> re-sends after errors; <B>On failure</B> chooses whether the flow stops or carries on.
+            <B>Retry</B> re-sends after errors, and says whether the flow stops or keeps going if the request still fails.
           </li>
           <li>
-            <B>If</B> blocks run one of two lanes depending on the previous response; <B>at the same time</B> blocks send their requests in parallel.
+            <B>If</B> blocks run one of two lanes depending on the previous response; <B>Parallel</B> blocks send their requests at the same time.
           </li>
         </ul>
         <p>
           <B>Send</B> runs one request; <B>Run flow</B> runs them all and checks first that every variable will have a value. Each run is kept in the history
-          (the last 30), with trends of how long each request takes, and any run can be replayed.
+          (the last 30) with what each request led to and trends of how long it takes, and any run can be replayed.
         </p>
       </>
     ),
@@ -146,10 +153,31 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
           shows the path the request took, service by service, on the flow's map.
         </p>
         <p>
-          For exact timings, let your services send OpenTelemetry traces. Auxin runs a receiver on <C>127.0.0.1:4318</C>; switch on{" "}
-          <B>Send OpenTelemetry traces to Auxin</B> in a service's settings and it starts the service pointed at it. Spans then show as a waterfall under the
-          request, and measured hops replace the approximate ones.
+          For more than that, let your services send OpenTelemetry traces. Auxin runs a receiver on <C>127.0.0.1:4318</C> and starts every service that uses an
+          OpenTelemetry SDK pointed at it, unless its <C>.env</C> names another address. <B>Send OpenTelemetry traces to Auxin</B> in a service's settings turns
+          that on or off.
         </p>
+        <p>
+          The request's <B>Trace</B> tab then opens with its journey: a line for each thing it did, such as <C>stored user:42 in redis</C>, through queues and
+          workers until the work goes quiet. Open a line for its spans and what the service logged at that time. All spans follow below as a waterfall, and
+          measured times replace the approximate ones.
+        </p>
+        <ul>
+          <li>
+            <B>Steps that are still running.</B> A span is normally sent once it has ended. For a Node or Python service, switch on{" "}
+            <B>Show steps while they run</B> to see them from the start.
+          </li>
+          <li>
+            <B>Agents and models.</B> Model calls show their tokens, and their cost if the SDK reports it. Prompts and answers stay hidden until you open them.
+          </li>
+          <li>
+            <B>Langfuse.</B> A service that uses its SDK can send its traces to Auxin instead of a Langfuse server, or to both. Each has a switch in the
+            service's settings.
+          </li>
+          <li>
+            <B>Traces</B> in the sidebar lists the latest 100 traces, also those no flow started, and says for each service whether its traces arrive.
+          </li>
+        </ul>
       </>
     ),
   },
@@ -159,9 +187,9 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <p>
-          The <B>Map</B> draws your workspace's services and the links between them, found in compose files, <C>.env</C> files, Kubernetes and config files, and
-          in the traffic and spans Auxin has seen. Keep the links that are right, remove the ones that aren't, and drag services to arrange them. Reading your
-          code for links too is off until you switch on <B>Code scan</B>.
+          The <B>Map</B> draws your workspace's services, the databases, caches, queues and outside APIs they use, and the links between them. It finds them in
+          compose files, <C>.env</C> files, Kubernetes and config files, and in the traffic and spans Auxin has seen. Keep the links that are right, remove the
+          ones that aren't, and drag services to arrange them. Reading your code for links too is off until you switch on <B>Code scan</B>.
         </p>
       </>
     ),
@@ -174,6 +202,38 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
         <p>
           Pick the environment in a flow's top bar (<C>local</C> to start with). Each one has variables, service addresses and network rules. Secret values go
           in a separate file that Auxin keeps out of git.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "terminal",
+    title: "Use it from the terminal",
+    body: (
+      <>
+        <p>
+          The <C>auxin</C> command controls the open app. Pick <B>Install command line tool</B> in <K>⌘K</K>, or in the Auxin menu on macOS. It goes into{" "}
+          <C>~/.local/bin</C>, and Auxin tells you if your terminal won't find it there.
+        </p>
+        <ul>
+          <li>
+            <C>auxin up checkout</C> starts a group in its order, or a single service, and waits until it's ready. <C>auxin down</C> stops everything Auxin
+            started.
+          </li>
+          <li>
+            <C>auxin status</C> shows what's running and on which port, and <C>auxin logs -f checkout</C> follows the logs.
+          </li>
+          <li>
+            <C>auxin run -- npm run dev</C> runs a service in your own terminal. Auxin shows it as running and gets its OpenTelemetry traces; its log stays in
+            your terminal.
+          </li>
+          <li>
+            <C>auxin flow run checkout</C> runs a flow and prints how each request went. It exits with 0 if the flow passed, 1 if it failed and 2 if it couldn't
+            run, so scripts can use it.
+          </li>
+        </ul>
+        <p>
+          <C>auxin help</C> lists the rest.
         </p>
       </>
     ),
@@ -198,7 +258,10 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
             <C>.auxin/runs/</C>: run history, also kept out of git
           </li>
         </ul>
-        <p>Nothing is uploaded anywhere: Auxin has no account and makes no network calls of its own.</p>
+        <p>
+          Your commands, groups and other settings are saved on this machine only, and spans are only kept in memory. Auxin has no account and makes no network
+          calls of its own. If you switch it on for a service, that service's requests to its own Langfuse pass through Auxin.
+        </p>
       </>
     ),
   },
@@ -215,6 +278,10 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
         </li>
         <li>
           <B>A flow says a service's port isn't known.</B> Start the service once so Auxin sees its port, or set its address in the environment.
+        </li>
+        <li>
+          <B>A request shows only log lines.</B> Open <B>Traces</B> and its <B>Services</B> tab: it says for each service whether its traces arrive, and what to
+          do if they don't.
         </li>
         <li>
           <B>Anything else:</B> <a href="https://github.com/Venkey-doki/Auxin/issues">open an issue on GitHub</a>.
