@@ -433,13 +433,43 @@ fn env_var(dir: &Path, key: &str) -> Option<String> {
     ENV_FILES.iter().find_map(|f| file_var(&dir.join(f), key))
 }
 
-/// The env file that may set `key` for a service started with `command` in `dir`: one that the command names, one
-/// of its own, or the nearest `.env` above it.
+/// The env file that may set `key` for a service started with `command` in `dir`: one that the command or a script it
+/// runs names, one of its own, or the nearest `.env` above it.
 pub fn env_file_with(dir: &Path, command: &str, key: &str) -> Option<PathBuf> {
-    let words = command.split([' ', '=', '"', '\'']).map(|word| dir.join(word));
-    let named = words.filter(|f| f.file_name().is_some_and(|name| name.to_string_lossy().contains("env")));
+    let text = with_scripts(dir, command);
+    let named = words(&text).map(|word| dir.join(word)).filter(|f| f.file_name().is_some_and(|name| name.to_string_lossy().contains("env")));
     let above = dir.ancestors().skip(1).map(|d| d.join(".env")).find(|f| f.is_file());
     named.chain(ENV_FILES.map(|f| dir.join(f))).chain(above).find(|f| file_var(f, key).is_some())
+}
+
+/// `command` and the text of the scripts it runs: shell scripts, the Makefile and those in `package.json`. The last two
+/// count whole, whichever part of them runs, because their parts run each other and share variables.
+fn with_scripts(dir: &Path, command: &str) -> String {
+    let mut texts = vec![command.to_string()];
+    let mut seen = BTreeSet::new();
+    let mut next = 0;
+    while next < texts.len() {
+        let file = |word: &str| match word {
+            "npm" | "pnpm" | "yarn" | "bun" | "--run" => Some("package.json".to_string()),
+            "make" => Some("Makefile".to_string()),
+            _ => word.ends_with(".sh").then(|| word.to_string()),
+        };
+        let files: Vec<String> = words(&texts[next]).filter_map(file).filter(|f| seen.insert(f.clone())).collect();
+        texts.extend(files.iter().filter_map(|f| if f == "package.json" { node_scripts(dir) } else { read(&dir.join(f)) }));
+        next += 1;
+    }
+    texts.join("\n")
+}
+
+fn node_scripts(dir: &Path) -> Option<String> {
+    let pkg: serde_json::Value = serde_json::from_str(&read(&dir.join("package.json"))?).ok()?;
+    let scripts = pkg.get("scripts")?.as_object()?.values().filter_map(|s| s.as_str());
+    Some(scripts.collect::<Vec<_>>().join("\n"))
+}
+
+/// The words of a command or a script. A Makefile's `@` before a command isn't part of it.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || "=\"'`;&|()".contains(c)).map(|word| word.trim_start_matches('@'))
 }
 
 fn file_var(file: &Path, key: &str) -> Option<String> {
@@ -654,6 +684,48 @@ mod tests {
             assert_eq!(found(command, "NODE_OPTIONS").as_deref(), Some("api/config/dev.env"), "{command}");
         }
         assert_eq!(found("sh ./start.sh", "NODE_OPTIONS"), None, "what a script sets isn't in its env file");
+    }
+
+    #[test]
+    fn finds_the_env_file_that_a_script_names() {
+        const SETS: &str = "NODE_OPTIONS=--no-warnings\n";
+        let dir = workspace(&[
+            ("npm/config/dev.env", SETS),
+            ("npm/package.json", r#"{"scripts":{"dev":"npm run js","js":"dotenv -e \"config/dev.env\" -- node ."}}"#),
+            ("make/config/dev.env", SETS),
+            ("make/Makefile", "FILE ?= config/dev.env\ndev: py\npy:\n\t@uv run --env-file $(FILE) python app.py\n"),
+            ("shell/config/dev.env", SETS),
+            ("shell/scripts/dev.sh", "#!/bin/sh\nset -e; (node --env-file=config/dev.env)\n"),
+            // Each runs the next, and the last one the first.
+            ("chain/config/dev.env", SETS),
+            ("chain/Makefile", "dev:\n\t@npm run dev\n"),
+            ("chain/package.json", r#"{"scripts":{"dev":"./dev.sh"}}"#),
+            ("chain/dev.sh", "make dev || node --env-file=config/dev.env .\n"),
+            // Named, but not by a script.
+            ("listed/template.env", SETS),
+            ("listed/package.json", r#"{"files":["template.env"],"scripts":{"dev":"node ."}}"#),
+            ("broken/dev.env", SETS),
+            ("broken/package.json", "dev.env"),
+        ]);
+        let found = |folder: &str, command: &str| {
+            let file = env_file_with(&dir.path().join(folder), command, "NODE_OPTIONS")?;
+            Some(file.strip_prefix(dir.path().join(folder)).unwrap().to_string_lossy().into_owned())
+        };
+        for (folder, command) in [
+            ("npm", "npm run dev"),
+            ("npm", "PORT=4000 yarn dev"),
+            ("npm", "node --run dev"),
+            ("make", "make dev"),
+            ("shell", "./scripts/dev.sh"),
+            ("shell", "bash 'scripts/dev.sh' --fast"),
+            ("chain", "make dev"),
+        ] {
+            assert_eq!(found(folder, command).as_deref(), Some("config/dev.env"), "{command} in {folder}");
+        }
+        // None of these runs a script that names one.
+        for (folder, command) in [("npm", "node ."), ("make", "python app.py"), ("shell", "make dev"), ("listed", "npm run dev"), ("broken", "npm run dev")] {
+            assert_eq!(found(folder, command), None, "{command} in {folder}");
+        }
     }
 
     /// The .env blocks from Langfuse's own docs, and other ways of writing one that dotenv, Node and
