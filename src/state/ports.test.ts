@@ -24,6 +24,8 @@ describe("composeUp", () => {
       [`sh -c "docker compose -f dev.yml up web"`, ["docker", "compose", "-f", "dev.yml"], ["web"]],
       ["(docker compose up web)", ["docker", "compose"], ["web"]],
       ["docker compose build && docker compose -p shop up -d && docker compose logs -f", ["docker", "compose", "-p", "shop"], []],
+      // By the time the last one runs, the others are up.
+      ["docker compose -f db.yml up -d && docker compose -f app.yml up", ["docker", "compose", "-f", "app.yml"], []],
     ];
     for (const [cmd, command, services, env = []] of commands) expect(composeUp(cmd), cmd).toEqual({ command, services, env });
   });

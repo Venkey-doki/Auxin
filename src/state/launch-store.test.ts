@@ -1046,7 +1046,8 @@ describe("ready: containers", () => {
       ["docker compose --profile dev -f dev.yml up --scale web=2 -d web", ["db"], false],
       ["docker compose up web 2>&1 | tee web.log", ["db"], false],
       ["docker compose up -d web && docker compose logs -f web", ["db"], false],
-      ["docker compose up web proxy", ["db", "web"], true], // "proxy" may have been a job
+      ["docker compose up -d db && docker compose up web", ["db"], false],
+      ["docker compose up web proxy", ["db", "web"], false], // "proxy" may take a while to build
       ["docker compose up", ["db"], true],
       ["docker-compose start db", ["db"], true],
       ["docker compose up 2>&1 | tee all.log", ["db"], true],
@@ -1099,10 +1100,24 @@ describe("ready: containers", () => {
     expect(rust.started).toEqual(["db", "api"]);
   });
 
+  it("docker compose up: a job that has done its work doesn't hold up the service it was for", async () => {
+    await compose(undefined, "docker compose up migrate web");
+    rust.containers = { migrate: [] };
+    rust.notUp = { migrate: "down" }; // "Up 1 second"
+    start();
+    await pass(3_000);
+    expect(rust.started).toEqual(["db"]);
+    rust.containers = { migrate: [], web: [] };
+    rust.notUp = { migrate: "done" };
+    await pass(2_600);
+    expect(rust.started).toEqual(["db", "api"]);
+  });
+
   it("docker compose up: a job is done once the command has finished, if Docker doesn't say that it failed", async () => {
     const cases: [string, Record<string, "up" | "done" | "down">, boolean][] = [
       ["docker compose up migrate", { migrate: "done" }, true],
       ["docker compose up migrate", { migrate: "done", db: "up" }, true],
+      ["docker compose up -d web migrate; docker compose rm -f migrate", { web: "up" }, true],
       ["docker compose up -d migrate seed", { migrate: "done", seed: "done", old: "down" }, true],
       ["docker compose up", { migrate: "done" }, true],
       ["docker compose up migrate; docker compose rm -f migrate", { db: "up" }, true],
@@ -1750,6 +1765,23 @@ describe("when a service doesn't become ready", () => {
       await pass(2_900);
       expect(run.result).toEqual({ status: "ready" });
       emit("api", "stopped");
+    }
+  });
+
+  it("a job that waited for another service to come up runs again the next time", async () => {
+    await setup([service("db", { defaultCommand: "docker compose up" }), service("migrate")]); // both at once
+    rust.unseen = new Set(["db"]);
+    rust.containers = {};
+    for (let i = 1; i <= 2; i++) {
+      const run = start();
+      await begun("migrate", i);
+      rust.containers = { db: [[5432, 5432]] };
+      taken(5432);
+      print("db", "db-1 | listening on port 5432");
+      print("migrate", "wait-for-it.sh: localhost:5432 is available after 3 seconds");
+      emit("migrate", "exited", 0);
+      await pass(2_600);
+      expect(run.result).toEqual({ status: "ready" });
     }
   });
 

@@ -520,6 +520,7 @@ mod tests {
     fn real_containers_are_told_apart_by_file() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("My Infra")).unwrap();
+        std::os::unix::fs::symlink("My Infra", root.path().join("link")).unwrap();
         let compose = |file: &str, args: &[&str]| {
             let mut c = Command::new("docker");
             c.args(["compose", "-p", "auxin-lf-real", "-f", file]).args(args).current_dir(root.path());
@@ -545,10 +546,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2_500));
             seen.push(ask(app, &[]));
         }
-        seen.extend([ask(app, &["tool"]), ask(db, &[]), ask("nope.yml", &[])]);
+        seen.extend([ask(app, &["tool"]), ask(db, &[]), ask("link/db.yml", &[]), ask("nope.yml", &[])]);
         compose(app, &["--profile", "dev", "down", "--remove-orphans", "-t", "1"]);
         let (none, both) = (Some(vec![]), Some(vec![("job".to_string(), State::Done), up("web")]));
-        assert_eq!(seen, [none.clone(), none, both.clone(), both, Some(vec![up("tool")]), Some(vec![up("db")]), None]);
+        assert_eq!(seen, [none.clone(), none, both.clone(), both, Some(vec![up("tool")]), Some(vec![up("db")]), Some(vec![up("db")]), None]);
     }
 
     #[test]

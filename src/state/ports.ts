@@ -40,8 +40,8 @@ const TAKES_VALUE =
 
 export function composeUp(cmd: string): ComposeUp | null {
   const unquoted = (s: string) => s.replace(/["']/g, "");
-  // "docker compose up -d && docker compose logs -f" does too.
-  for (const part of runsContainers(cmd) ? cmd.split(/&&|\|\|?|;/) : []) {
+  // "docker compose up -d && docker compose logs -f" does too. Of two that do, the first has done so when the last begins.
+  for (const part of runsContainers(cmd) ? cmd.split(/&&|\|\|?|;/).reverse() : []) {
     const found = /^(.*?)\b((?:docker|podman)(?:-compose)?)\s(.*)/.exec(part.replace(/[(){}]|\s[\d&]*>.*/g, " "));
     if (!found) continue;
     const [, before, program, rest] = found;
@@ -176,8 +176,9 @@ export function isUp(look: Look, { auto, finished, steady }: { auto: boolean; fi
     const states = (wanted.length ? wanted : Object.keys(containers)).map((name) => containers[name]?.state);
     const up = states.filter((s) => s === "up").length;
     if (up && (up === states.length || !wanted.length)) return true;
-    // The others may have been jobs, also those that are gone. Compose finishes with code 0 even if a job fails.
-    return (up > 0 || finished) && steady >= ALIVE_MS && !states.includes("down");
+    // The others may be jobs that are done. One that isn't there has yet to be created, unless the command has finished:
+    // then it's been cleared away. Compose finishes with code 0 even if a job fails.
+    return (finished || (up > 0 && states.every(Boolean))) && steady >= ALIVE_MS && !states.includes("down");
   }
   // The port of a port rule is open even while the container behind it keeps crashing.
   const behind = Object.values(containers ?? {}).filter(({ ports }) => !ports || ports.some(([outside]) => told.includes(outside)));

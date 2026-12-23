@@ -990,11 +990,13 @@ async function lookAt(svc: Service, rule: ReadyRule): Promise<Look> {
   // When it can't be told what a service listens on, or it has finished and may have left something running,
   // all there is to go by is that a port is open and no other service has it.
   const finished = runtime[svc.id]?.status === "exited";
-  const before = finished ? latestRun.get(svc.id)?.before : undefined;
+  const before = latestRun.get(svc.id)?.before;
+  // A port in the log of one that has finished may also be what it waited for.
+  const left = (p: number) => !before?.has(p) && !others.some((s) => runtime[s.id]?.port === p);
   // If no error says which port the system refused, it's the one the service was told to use, unless its log names that.
   const vague = refused.size === 1 && refused.has(0);
   const lost = (p: number) => taken.includes(p) || refused.get(p) === false || (vague && told.includes(p) && !named.includes(p));
-  const likely = [...told, ...named.filter((p) => !before?.has(p))].filter((p) => open.includes(p) && !holder(p) && !lost(p));
+  const likely = [...told, ...(finished ? named.filter(left) : named)].filter((p) => open.includes(p) && !holder(p) && !lost(p));
   const seen = finished ? null : portsOf(svc.id);
   const own = containers ? Object.values(containers).flatMap(({ ports }) => ports?.map(([outside]) => outside) ?? likely) : (seen ?? likely);
   return { ...expected, open, own, certain: seen !== null, containers, wanted: composeUp(svc.command)?.services ?? [], inUse };
