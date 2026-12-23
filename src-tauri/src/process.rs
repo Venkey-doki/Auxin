@@ -243,27 +243,24 @@ impl<R: Runtime> Manager<R> {
 
     /// Called on app exit: SIGTERM every group, give them a moment, then SIGKILL.
     pub fn shutdown_all(&self) {
-        let pids: Vec<u32> = {
+        let pids: Vec<(u32, bool)> = {
             let procs = self.procs.lock().unwrap();
-            procs
-                .values()
-                .map(|r| {
-                    r.stop_requested.store(true, Ordering::SeqCst);
-                    r.pid
-                })
-                .collect()
+            procs.values().map(|r| (r.pid, r.stop_requested.swap(true, Ordering::SeqCst))).collect()
         };
         if pids.is_empty() {
             return;
         }
-        for pid in &pids {
-            terminate_group(*pid);
+        for &(pid, was_asked) in &pids {
+            // Many programs take a second SIGTERM as an order to quit without cleaning up.
+            if !was_asked {
+                terminate_group(pid);
+            }
         }
         let deadline = Instant::now() + Duration::from_millis(2500);
         while Instant::now() < deadline && !self.procs.lock().unwrap().is_empty() {
             thread::sleep(Duration::from_millis(100));
         }
-        for pid in pids {
+        for (pid, _) in pids {
             kill_group(pid);
         }
     }
@@ -811,6 +808,26 @@ mod tests {
         for pid in pids {
             assert!(!group_alive(pid), "group {pid} still alive after shutdown");
         }
+    }
+
+    #[test]
+    fn a_service_is_told_to_stop_only_once() {
+        let app = tauri::test::mock_app();
+        let manager = Arc::new(Manager::new(app.handle().clone()));
+        app.manage(manager.clone());
+        let folder = tempfile::tempdir().unwrap();
+        let said = || std::fs::read_to_string(folder.path().join("log")).unwrap_or_default();
+        let command = r#"exec sh -c 'trap "echo told >> log; sleep 1 && echo cleaned up >> log; exit" TERM; echo ready > log; sleep 30 & wait'"#;
+        manager.start(StartSpec { id: "s".into(), command: command.into(), cwd: folder.path().to_string_lossy().into(), ..Default::default() }).unwrap();
+        wait_until("start", || said() == "ready\n");
+        // Stop, then Quit, and a signal while that goes on.
+        manager.stop("s").unwrap();
+        thread::sleep(Duration::from_millis(200));
+        thread::scope(|s| {
+            s.spawn(|| manager.shutdown_all());
+            s.spawn(|| manager.shutdown_all());
+        });
+        assert_eq!(said(), "ready\ntold\ncleaned up\n");
     }
 
     #[test]

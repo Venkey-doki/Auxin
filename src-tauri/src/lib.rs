@@ -11,6 +11,8 @@ mod netpolicy;
 mod otel;
 mod process;
 mod scan;
+#[cfg(unix)]
+mod signals;
 mod steps;
 mod topology;
 mod workspace_files;
@@ -353,6 +355,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             app.manage(Arc::new(Manager::new(app.handle().clone())));
+            #[cfg(unix)]
+            signals::quit_on_signals(app.handle().clone(), |app| app.exit(0))?;
             app.manage(Arc::new(http::HttpState::default()));
             app.manage(workspace_files::FileWatch::default());
             let traces = Arc::new(otel::OtelState::default());
