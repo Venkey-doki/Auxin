@@ -697,21 +697,23 @@ fn mask_secret_values(s: &str) -> String {
 /// delimiter, or before a space that starts the next `key=` (so `Bearer abc` and
 /// `two words` are masked whole, but `PASSWORD=x url=…` keeps `url=…`).
 fn unquoted_end(s: &str, from: usize) -> usize {
+    let is_delimiter = |c: char| matches!(c, '\n' | '\r' | ',' | '}' | ']' | '&' | ';' | '"' | '\'');
     let mut end = from;
-    // Never looks further than the value goes: a line can be megabytes long, and full of keys.
-    for part in s[from..].split_inclusive(char::is_whitespace) {
-        let delimiter = part.find(['\n', '\r', ',', '}', ']', '&', ';', '"', '\'']);
-        let part = &part[..delimiter.unwrap_or(part.len())];
-        let w = part.trim();
-        let k = w.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))).unwrap_or(w.len());
+    loop {
+        // One search for whatever comes first. A line can be megabytes long and full of keys, so a search for something
+        // that is far away would read the rest of the line again for each.
+        let word = &s[end..];
+        let word = &word[..word.find(|c: char| c.is_whitespace() || is_delimiter(c)).unwrap_or(word.len())];
+        let k = word.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))).unwrap_or(word.len());
         // `key=…`, or `key:` on its own (`user:pass` and `https://…` are part of the value).
-        let next_key = end > from && k > 0 && (w[k..].starts_with('=') || w[k..] == *":");
+        let next_key = end > from && k > 0 && (word[k..].starts_with('=') || word[k..] == *":");
         if next_key {
             break;
         }
-        end += part.len();
-        if delimiter.is_some() {
-            break;
+        end += word.len();
+        match s[end..].chars().next() {
+            Some(space) if !is_delimiter(space) => end += space.len_utf8(),
+            _ => break,
         }
     }
     from + s[from..end].trim_end().len()
@@ -819,11 +821,18 @@ mod tests {
 
     #[test]
     fn redacting_a_long_line_of_secrets_is_fast() {
-        // A prompt or a page can be one long line.
-        let line = "token: a ".repeat(20_000);
-        let started = std::time::Instant::now();
-        assert_eq!(redact(&line), "token: •••••• ".repeat(20_000));
-        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        // A prompt, a page or a tool's answer can be one long line, with spaces or without any.
+        let texts = [
+            ("token: a ", "token: •••••• "),
+            ("token=a&", "token=••••••&"),
+            ("token=,", "token=,"),
+            (r#"{"prompt_tokens":12,"completion_tokens":34},"#, r#"{"prompt_tokens":••••••,"completion_tokens":••••••},"#),
+        ];
+        for (text, masked) in texts {
+            let started = std::time::Instant::now();
+            assert_eq!(redact(&text.repeat(20_000)), masked.repeat(20_000));
+            assert!(started.elapsed() < std::time::Duration::from_secs(5), "{text}: {:?}", started.elapsed());
+        }
     }
 
     #[test]
