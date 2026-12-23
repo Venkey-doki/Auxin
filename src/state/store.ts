@@ -469,6 +469,8 @@ interface Run {
   again?: boolean;
   /** Ports that were open before it began. */
   before?: Set<number>;
+  /** Whether it was started outside Auxin, with another command than the one set here. */
+  other?: boolean;
 }
 /** A service says less than this about its own ports. */
 const NAMED_MAX = 10;
@@ -686,7 +688,8 @@ export const OUTPUT_ELSEWHERE = "Its output stays in its own terminal.";
 /** A service that `auxin run` has started in a terminal shows as running. False if it already runs, here or there. */
 export function startedOutside(id: string, pid: number, command: string): boolean {
   if (isLive(get().runtime[id])) return false;
-  beginRun(id);
+  const words = (cmd = "") => cmd.replace(/["']/g, "").trim().split(/\s+/).join(" ");
+  beginRun(id).other = words(command) !== words(serviceById(id)?.command);
   set((s) => ({ runtime: { ...s.runtime, [id]: { status: "running", external: true, pid, startedAt: Date.now() } } }));
   // A script given to a shell can have many lines.
   systemLog(id, `$ ${command.replace(/\s+/g, " ")}`);
@@ -903,8 +906,10 @@ async function startInOrder(svc: Service, rule: ReadyRule, signal: AbortSignal):
 /** Waits until a started service counts as ready. Returns why it doesn't, if so. */
 async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal): Promise<string | null> {
   const { id, name } = svc;
-  // Outside Auxin, its output can't be seen, nor which port it chose. Staying up has to be enough for the rules that go by those.
-  if (get().runtime[id].external && (rule.kind === "auto" || rule.kind === "log")) rule = { kind: "delay", ms: ALIVE_MS };
+  // Outside Auxin its output can't be seen, but its ports can. They only say something if it runs what we know.
+  if (get().runtime[id].external && (rule.kind === "auto" || rule.kind === "log")) {
+    rule = latestRun.get(id)?.other ? { kind: "delay", ms: ALIVE_MS } : { kind: "auto" };
+  }
   let began = Date.now();
   const upFor = (r: Runtime) => (r.status === "starting" ? 0 : Date.now() - (r.startedAt ?? 0));
   // Up for longer than we'd wait: it counts as ready, as its log may no longer go back that far.
@@ -963,7 +968,8 @@ async function lookAt(svc: Service, rule: ReadyRule): Promise<Look> {
   const expected = expectedPorts(svc, rule);
   const { told, named, last, refused, taken } = expected;
   const pids = Object.values(get().runtime).flatMap((r) => (isLive(r) && r.pid ? [r.pid] : []));
-  const [containers, { open, listening }] = await Promise.all([containersOf(svc), lookAtPorts([...told, ...named, ...last], pids)]);
+  const ofCompose = latestRun.get(svc.id)?.other ? undefined : containersOf(svc);
+  const [containers, { open, listening }] = await Promise.all([ofCompose, lookAtPorts([...told, ...named, ...last], pids)]);
   const { runtime } = get();
   const portsOf = (id: string) => {
     const r = runtime[id];
@@ -1015,7 +1021,7 @@ function nextLook(id: string, signal: AbortSignal): Promise<void> {
 
 /** Where a service will be listening, as far as its rule goes by that. */
 function expectedPorts(svc: Service, rule: ReadyRule): Expected {
-  const none: Expected = { told: [], named: [], last: [], refused: new Map(), taken: [] };
+  const none: Expected = { told: [], named: [], last: [], refused: new Map(), taken: [], outside: false };
   if (rule.kind === "port") return { ...none, told: [rule.port] };
   // Docker is asked which ports a compose project has; its log only knows the ones inside.
   if (rule.kind !== "auto" || composeUp(svc.command)) return none;
@@ -1023,7 +1029,7 @@ function expectedPorts(svc: Service, rule: ReadyRule): Expected {
   if (published) return { ...none, told: published.map(([outside]) => outside) };
   const list = (port: number | null | undefined) => (port ? [port] : []);
   const run = latestRun.get(svc.id);
-  const status = get().runtime[svc.id]?.status;
+  const { status, external } = get().runtime[svc.id] ?? {};
   return {
     told: list(setPort(svc)),
     // What a service names before it crashes may be something it uses.
@@ -1032,6 +1038,7 @@ function expectedPorts(svc: Service, rule: ReadyRule): Expected {
     last: status === "exited" ? [] : list(activeWorkspace()?.overrides[svc.id]?.lastPort),
     refused: run?.refused ?? none.refused,
     taken: status === "exited" ? [...(run?.taken ?? [])] : [],
+    outside: !!external,
   };
 }
 

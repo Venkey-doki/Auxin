@@ -70,11 +70,13 @@ import {
   boot,
   cancelGroupStart,
   deleteGroup,
+  endedOutside,
   forgetWorkspace,
   openWorkspace,
   restartService,
   selectServices,
   setOverride,
+  startedOutside,
   startGroup,
   startService,
   stopAll,
@@ -1995,6 +1997,99 @@ describe("services that are already up", () => {
     expect(rust.started).toEqual(["db", "db"]);
     await pass(2_300);
     expect(run.result).toEqual({ status: "ready" });
+  });
+});
+
+describe("a service that runs outside Auxin", () => {
+  /** `auxin run` has started it in a terminal, and then its group starts. */
+  async function outside(command: string, web: Partial<DetectedService> = {}, ready?: ReadyRule) {
+    cancelGroupStart("g");
+    useStore.setState({ runtime: {} });
+    rust.started = [];
+    rust.ports.clear();
+    await setup([service("web", web), service("api")], { stages: [["web"], ["api"]], ready: ready && { web: ready } });
+    rust.pids.web = ++lastPid;
+    startedOutside("web", lastPid, command);
+    return start();
+  }
+  const log: ReadyRule = { kind: "log", text: "listening" };
+
+  it("is judged by its ports like any other, when it runs the command set here", async () => {
+    // Its log can't be seen, so a rule about that comes down to the same.
+    for (const ready of [undefined, log]) {
+      for (const unseen of [false, true]) {
+        const run = await outside("npm  start", { portHint: 4000 }, ready);
+        rust.unseen = unseen || new Set();
+        await pass(5_000);
+        expect(rust.started).toEqual([]);
+        opens("web", 4000);
+        await pass(300);
+        expect(rust.started).toEqual(["api"]);
+        await pass(2_300);
+        expect(run.result).toEqual({ status: "ready" });
+        expect(useStore.getState().runtime.web.port).toBe(4000);
+      }
+    }
+  });
+
+  it("is ready where it is: its terminal may have given it another port", async () => {
+    await outside("npm start", { portHint: 4000 });
+    opens("web", 5000);
+    await pass(1_700);
+    expect(rust.started).toEqual([]);
+    await pass(600);
+    expect(rust.started).toEqual(["api"]);
+    expect(useStore.getState().runtime.web.port).toBe(5000);
+  });
+
+  it("isn't failed for a port that is only likely, but it is for one that something else has", async () => {
+    for (const unseen of [false, true]) {
+      await outside("npm start", { portHint: 4000 });
+      rust.unseen = unseen || new Set();
+      await pass(58_000);
+      expect(rust.started).toEqual([]);
+      await pass(2_500);
+      expect(rust.started).toEqual(["api"]);
+    }
+    const run = await outside("npm start", { portHint: 4000 });
+    rust.unseen = new Set();
+    taken(4000);
+    await pass(60_300);
+    expect(run.result).toMatchObject({ serviceId: "web", why: "web didn't become ready in 60 s. Port 4000 is already in use by another program." });
+  });
+
+  it("is ready once it has stayed up, when it has another command or no known port", async () => {
+    for (const [command, web] of [
+      ["npm run worker", { portHint: 4000 }],
+      ["npm run worker", { defaultCommand: "docker compose up" }],
+      ["npm start", {}],
+    ] as [string, Partial<DetectedService>][]) {
+      rust.containers = {};
+      await outside(command, web);
+      await pass(1_700);
+      expect(rust.started, command).toEqual([]);
+      await pass(600);
+      expect(rust.started, command).toEqual(["api"]);
+    }
+  });
+
+  it("with a port rule, has to be on that port itself, whatever its command", async () => {
+    rust.containers = {};
+    await outside("npm run other", { defaultCommand: "docker compose up" }, { kind: "port", port: 4000 });
+    taken(4000);
+    await pass(5_000);
+    expect(rust.started).toEqual([]);
+    opens("web", 4000);
+    await pass(300);
+    expect(rust.started).toEqual(["api"]);
+  });
+
+  it("ends the start when it is stopped in its terminal", async () => {
+    const run = await outside("npm start", { portHint: 4000 });
+    await pass(1_000);
+    endedOutside("web", 130);
+    await pass(0);
+    expect(run.result).toMatchObject({ serviceId: "web", why: "web was stopped", notStarted: ["api"] });
   });
 });
 

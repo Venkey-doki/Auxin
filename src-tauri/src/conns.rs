@@ -675,18 +675,30 @@ mod tests {
             assert_eq!(look[&moves.group()], Some(moved));
         }
 
-        #[test]
-        fn a_child_that_does_the_listening() {
-            let port = free_port();
-            // As npm does: a shell that waits for the server it started.
+        /// As npm does: a shell that waits for the server it started.
+        fn through_a_shell(port: u16) -> Command {
             let mut shell = Command::new("sh");
             let server = serve(port, &[]);
             shell.args(["-c", "\"$@\" & wait", "sh"]).arg(server.get_program()).args(server.get_args());
             shell.env("AUXIN_TEST_PORT", port.to_string()).stdout(Stdio::null()).stderr(Stdio::null());
-            assert_eq!(soon(&Service::start(&mut shell)), [port]);
+            shell
+        }
+
+        #[test]
+        fn a_child_that_does_the_listening() {
+            let port = free_port();
+            assert_eq!(soon(&Service::start(&mut through_a_shell(port))), [port]);
 
             let port = free_port();
             assert_eq!(soon(&Service::start(&mut serve(port, &[("AUXIN_TEST_CHILD", "1")]))), [port], "in a group of its own");
+        }
+
+        #[test]
+        fn a_service_started_in_a_terminal() {
+            // `auxin run` leaves it in the terminal's group. What else is in there, like this test, isn't the service.
+            let _other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = free_port();
+            assert_eq!(soon(&Service(through_a_shell(port).spawn().unwrap())), [port]);
         }
 
         #[test]

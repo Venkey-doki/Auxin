@@ -137,6 +137,8 @@ export interface Expected {
   refused: Map<number, boolean>;
   /** For one that has finished: what is taken, by its log. */
   taken: number[];
+  /** Whether its terminal, outside Auxin, may well have told it another port. */
+  outside: boolean;
 }
 
 /** Staying up this long is enough when there's nothing better to go by. */
@@ -163,8 +165,8 @@ export interface Look extends Expected {
 }
 
 /** Whether the port a service was told to use is still free, so that it may yet get there. */
-export function onItsWay({ told, open }: Look): boolean {
-  return told.some((p) => !open.includes(p));
+export function onItsWay({ told, open, outside }: Look): boolean {
+  return !outside && told.some((p) => !open.includes(p));
 }
 
 /** Whether a service is up, having been as it is for `steady` ms. A port someone else has never counts. */
@@ -205,11 +207,11 @@ export function lackedPort({ told, named, last, refused, taken, open, own }: Loo
 }
 
 /**
- * Whether a service that has been running all this time may well be up: nothing told it which port to use, so all that
- * speaks against it is a guess, from its log or from last time. Not if it's plain that it couldn't have a port.
+ * Whether a service that has been running all this time may well be up: we don't know of a port it was told to use, so
+ * all that speaks against it is a guess. Not if it's plain that it couldn't have a port.
  */
 export function mayBeUp(look: Look): boolean {
-  if (look.told.length || look.containers) return false;
+  if ((look.told.length && !look.outside) || look.containers) return false;
   return !look.certain || look.own.length > 0 || lackedPort(look) === undefined;
 }
 
