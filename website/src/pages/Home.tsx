@@ -253,7 +253,7 @@ function CopyLines({ lines }: { lines: string[] }) {
 const USES: { title: string; body: string; state: State; stamp: string; color: string; log: { t: string; tone?: "bad" | "ok" | "dim" }[] }[] = [
   {
     title: "Bring up the whole stack",
-    body: "Start one service or a whole group with one click. Each starts with its own command, folder, virtualenv and variables.",
+    body: "Start one service with one click, or a whole group in the order it needs. Each starts with its own command, folder, virtualenv and variables.",
     state: "running",
     stamp: "3 running",
     color: "#7aa2f7",
@@ -367,7 +367,7 @@ const STEPS: { title: string; body: string; detail: ReactNode }[] = [
   },
   {
     title: "Press start",
-    body: "Start a service from its row, or a whole group at once. If a guess is wrong, set the command, working folder and variables yourself.",
+    body: "Start a service from its row, or a whole group, in order if it needs one. If a guess is wrong, set the command, working folder and variables yourself.",
     detail: (
       <>
         <Play className="inline size-3 align-[-1px]" /> Start all
@@ -381,7 +381,7 @@ const STEPS: { title: string; body: string; detail: ReactNode }[] = [
   },
   {
     title: "Run a flow when you want to test",
-    body: "Chain HTTP requests across your services, check each response, and see the path every request took.",
+    body: "Chain HTTP requests across your services, check each response, and watch what every request sets off.",
     detail: "⌘⇧↵ runs the open flow",
   },
 ];
@@ -459,7 +459,7 @@ function HowTo() {
 const HOPS = [
   { name: "api-gateway", ms: "180 ms", color: "#7aa2f7", edge: "measured" as const },
   { name: "auth-service", ms: "50 ms", color: "#c49bf2", edge: "approx" as const },
-  { name: "billing-worker", ms: "~", color: "#e0b46c" },
+  { name: "billing-worker", ms: "≈30 ms", color: "#e0b46c" },
 ];
 
 function Trace() {
@@ -486,7 +486,8 @@ function Trace() {
           Every request a flow sends is tagged, so Auxin can find it again in each service's log, or in its OpenTelemetry spans when the service sends them.
         </p>
         <p className="mt-3.5 max-w-[58ch] text-base leading-[1.6] text-fg-2">
-          Hops measured from spans are drawn solid. Hops matched from log lines are dashed: they're approximate, and Auxin says so.
+          With spans you read what happened in plain words, while it happens: what was stored in Redis, which queue a message went to, which worker picked it up
+          and which model an agent asked. Times read from log lines are approximate, and Auxin marks them.
         </p>
         <Link to="/features/trace" className="mt-6 inline-flex items-center gap-1.5 text-[15px] font-semibold text-fg hover:underline">
           More on tracing <ArrowRight className="size-4" />
@@ -512,7 +513,7 @@ function Trace() {
         </ol>
         <div
           className="flex flex-wrap items-center gap-y-2.5 border-t border-line px-3.5 py-5"
-          aria-label="Trace of request 1: api-gateway 180 milliseconds, auth-service 50 milliseconds, billing-worker approximate"
+          aria-label="Trace of request 1: api-gateway 180 milliseconds, auth-service 50 milliseconds, billing-worker approximately 30 milliseconds"
         >
           {HOPS.map((h, i) => {
             const step = lit - i * 2;
@@ -551,7 +552,7 @@ function Trace() {
             <span className="inline-block w-[22px] border-t-2 border-ok" /> measured (spans)
           </span>
           <span className="inline-flex items-center gap-2">
-            <span className="inline-block w-[22px] border-t-2 border-dashed border-fg-3" /> approximate (log lines)
+            <span className="inline-block w-[22px] border-t-2 border-dashed border-fg-3" /> ≈ approximate (log lines)
           </span>
           <span>Sample run.</span>
         </div>
@@ -564,7 +565,10 @@ function Trace() {
 
 function Local() {
   const items = [
-    ["No account, no cloud.", "Auxin makes no network calls of its own."],
+    [
+      "No account, no cloud.",
+      "Auxin makes no network calls of its own. If you switch it on for a service, that service's requests to its own Langfuse pass through Auxin.",
+    ],
     ["Your work is files in your repo.", "Flows, environments and the service map live in .auxin/, ready to commit and share."],
     ["Secrets stay out of git.", "They go to *.secret.json files that Auxin adds to .gitignore."],
     ["Nothing outlives it.", "Quitting Auxin stops every process it started."],
@@ -575,7 +579,7 @@ function Local() {
       className="grid gap-[clamp(28px,5vw,80px)] border-t border-line px-[clamp(16px,3vw,32px)] py-[clamp(64px,9vw,128px)] lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]"
     >
       <h2 id="local-h" className="text-[clamp(1.75rem,3.1vw,2.6rem)] leading-[1.12] font-bold tracking-[-0.03em] text-balance">
-        Nothing leaves your machine.
+        Your work stays on your machine.
       </h2>
       <ul className="border-t border-line-strong">
         {items.map(([b, t]) => (

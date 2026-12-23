@@ -748,13 +748,15 @@ mod with_the_app {
         assert_eq!(app.asked("run.exit"), [json!({ "registration": "r2", "code": 5 })]);
     }
 
-    /// A script that runs the tests in the background has Ctrl-C ignored for them, and for all they start.
+    /// Whoever runs the tests may have signals ignored for them, and for all they start: a script that runs
+    /// them in the background Ctrl-C, and nohup SIGHUP. `auxin run` rightly leaves those ignored.
     fn hears_signals(command: &mut Command) {
         const SIG_DFL: usize = 0;
         // SAFETY: only system calls, as is needed between fork and exec.
         unsafe {
             command.pre_exec(|| {
-                for number in [2, 3] {
+                // The numbers of the rest differ between systems. The two that can't be changed stay as they are.
+                for number in 1..32 {
                     signal(number, SIG_DFL);
                 }
                 Ok(())
