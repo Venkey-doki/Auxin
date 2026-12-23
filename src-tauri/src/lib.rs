@@ -1,4 +1,8 @@
 mod conns;
+mod control;
+// Apart from control.rs, which the command line tool's tests include as well.
+#[cfg(test)]
+mod control_tests;
 mod deps;
 mod http;
 mod langfuse_proxy;
@@ -10,12 +14,15 @@ mod steps;
 mod topology;
 mod workspace_files;
 
+use control::Control;
 use process::{Manager, StartSpec};
+use std::ffi::OsString;
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Manager as _, RunEvent, State};
+use tauri::webview::PageLoadEvent;
+use tauri::{AppHandle, Emitter as _, Manager as _, RunEvent, Runtime, State};
 
 #[tauri::command]
 async fn step_exec(app: AppHandle, state: State<'_, Arc<http::HttpState>>, req: steps::StepRequest) -> Result<steps::StepResult, String> {
@@ -152,6 +159,45 @@ fn port_open(port: u16) -> bool {
     })
 }
 
+/// Where the `auxin` command finds this app: `chosen` is AUXIN_SOCKET, which the command reads too.
+fn control_address(chosen: Option<OsString>, config_folder: &Path, identifier: &str) -> PathBuf {
+    match chosen.filter(|address| !address.is_empty()) {
+        Some(address) => address.into(),
+        None if cfg!(windows) => format!(r"\\.\pipe\{identifier}").into(),
+        None => config_folder.join("auxin.sock"),
+    }
+}
+
+fn listen_for_commands<R: Runtime>(app: &AppHandle<R>, address: PathBuf) {
+    let window = app.clone();
+    let control = Control::new(move |event, payload| drop(window.emit(event, payload)));
+    app.manage(control.clone());
+    tauri::async_runtime::spawn(control.run(address));
+}
+
+/// The window can answer the `auxin` command from now on. Returns why the command can't reach it, if so.
+#[tauri::command]
+fn control_ready(control: State<'_, Arc<Control>>) -> Option<String> {
+    control.window_ready()
+}
+
+/// The window starts on a request; false if it's no longer wanted.
+#[tauri::command]
+fn control_take(control: State<'_, Arc<Control>>, call: u64) -> bool {
+    control.take(call)
+}
+
+/// Replies to a request; the result comes `last`. Returns false once nobody reads them.
+#[tauri::command]
+async fn control_reply(
+    control: State<'_, Arc<Control>>,
+    call: u64,
+    replies: Vec<serde_json::Map<String, serde_json::Value>>,
+    last: bool,
+) -> Result<bool, String> {
+    Ok(control.reply(call, replies, last).await)
+}
+
 /// The app identifier before `io.github.venkey-doki.auxin`. The config folder is named
 /// after the identifier, so settings saved under the old one are copied over once.
 const OLD_IDENTIFIER: &str = "com.auxin.app";
@@ -222,7 +268,16 @@ pub fn run() {
             app.manage(traces.clone());
             app.manage(langfuse_proxy::Proxies::default());
             tauri::async_runtime::spawn(otel::run(traces));
+            if let Ok(folder) = app.path().app_config_dir() {
+                listen_for_commands(app.handle(), control_address(std::env::var_os("AUXIN_SOCKET"), &folder, &app.config().identifier));
+            }
             Ok(())
+        })
+        .on_page_load(|webview, page| {
+            // A page that starts to load knows nothing of what the one before it was doing.
+            if let (PageLoadEvent::Started, Some(control)) = (page.event(), webview.try_state::<Arc<Control>>()) {
+                control.window_left();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             scan_workspace,
@@ -249,7 +304,10 @@ pub fn run() {
             sample_connections,
             langfuse_proxy,
             otel_status,
-            otel_spans
+            otel_spans,
+            control_ready,
+            control_take,
+            control_reply
         ])
         .build(tauri::generate_context!())
         .expect("error while building Auxin");
@@ -296,6 +354,59 @@ mod tests {
             drop(listener);
             assert!(!tauri::async_runtime::block_on(check_port(port)), "{host} is closed");
         }
+    }
+
+    #[test]
+    fn the_command_line_tool_finds_the_app_at_the_agreed_address() {
+        let at = |chosen: Option<&str>| control_address(chosen.map(Into::into), Path::new("/config/id"), "id");
+        assert_eq!(at(None), Path::new(if cfg!(windows) { r"\\.\pipe\id" } else { "/config/id/auxin.sock" }));
+        assert_eq!(at(Some("")), at(None));
+        assert_eq!(at(Some("/tmp/s")), Path::new("/tmp/s"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_window_gets_a_request_as_an_event_and_answers_with_commands() {
+        use serde_json::{Value, json};
+        use std::io::{BufRead, BufReader, Write};
+        use tauri::{Listener as _, test, webview::InvokeRequest};
+
+        let dir = tempfile::tempdir().unwrap();
+        let address = dir.path().join("s");
+        let app = test::mock_builder()
+            .invoke_handler(tauri::generate_handler![control_ready, control_take, control_reply])
+            .build(test::mock_context(test::noop_assets()))
+            .unwrap();
+        listen_for_commands(app.handle(), address.clone());
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        let invoke = |cmd: &str, args: Value| -> Value {
+            let request = InvokeRequest {
+                cmd: cmd.into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: args.into(),
+                headers: Default::default(),
+                invoke_key: test::INVOKE_KEY.into(),
+            };
+            test::get_ipc_response(&window, request).unwrap().deserialize().unwrap()
+        };
+        let (tell, told) = std::sync::mpsc::channel();
+        app.listen(control::REQUEST, move |event| tell.send(event.payload().to_string()).unwrap());
+        assert_eq!(invoke("control_ready", json!({})), Value::Null);
+
+        let mut client = (0..500)
+            .find_map(|_| std::os::unix::net::UnixStream::connect(&address).map_err(|_| std::thread::sleep(Duration::from_millis(10))).ok())
+            .expect("the app listens");
+        client.write_all(b"{\"v\":1,\"id\":\"a\",\"cmd\":\"status\"}\n").unwrap();
+        let request: Value = serde_json::from_str(&told.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
+        assert_eq!(request, json!({ "call": 1, "cmd": "status", "args": {} }));
+        assert_eq!(invoke("control_take", json!({ "call": 1 })), true);
+        assert_eq!(invoke("control_reply", json!({ "call": 1, "replies": [{ "ok": true, "result": {} }], "last": true })), true);
+        assert_eq!(invoke("control_take", json!({ "call": 1 })), false);
+        let mut reply = String::new();
+        BufReader::new(client).read_line(&mut reply).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&reply).unwrap(), json!({ "id": "a", "ok": true, "result": {} }));
     }
 
     #[test]

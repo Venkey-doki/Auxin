@@ -570,7 +570,8 @@ export function stopAll(ids?: string[]) {
   (ids ?? Object.keys(runtime)).filter((id) => isLive(runtime[id])).forEach((id) => void stopService(id));
 }
 
-function waitFor(cond: () => boolean, timeoutMs: number): Promise<boolean> {
+/** Resolves once `cond` holds after a change of the store; false if the time is up first. */
+export function waitFor(cond: () => boolean, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     if (cond()) return resolve(true);
     const started = Date.now();
@@ -603,12 +604,14 @@ const LET_GO_MS = 2_000;
 
 const starts = new Map<string, { serviceIds: string[]; abort: AbortController; result: Promise<LaunchResult> }>();
 
-/** Starts the group's services stage by stage; a second call joins the start under way. */
-export function startGroup(id: string): Promise<LaunchResult> {
+/**
+ * Starts the group's services stage by stage; a second call joins the start under way. The group is
+ * the saved one with this id, unless you pass one made for the occasion.
+ */
+export function startGroup(id: string, group = activeWorkspace()?.groups.find((g) => g.id === id)): Promise<LaunchResult> {
   const current = starts.get(id);
   if (current) return current.result;
   const ws = activeWorkspace();
-  const group = ws?.groups.find((g) => g.id === id);
   if (!ws || !group) return Promise.resolve({ status: "cancelled" });
   // A group can still list a service whose folder is gone or hidden.
   const services = new Map(selectServices(get()).map((s) => [s.id, s]));
@@ -718,7 +721,12 @@ async function runStages(
   // A crash has its own notice; say more only when it kept others from starting.
   if (result.notStarted.length || get().runtime[result.serviceId]?.status !== "crashed") {
     const missed = result.notStarted.map((sid) => services.get(sid)!.name).join(", ");
-    toast("error", `Couldn't start all of ${name}`, missed ? `${why.replace(/\.$/, "")}. Not started: ${missed}` : why);
+    // One service started by itself goes by its own id.
+    toast(
+      "error",
+      id === result.serviceId ? `Couldn't start ${name}` : `Couldn't start all of ${name}`,
+      missed ? `${why.replace(/\.$/, "")}. Not started: ${missed}` : why,
+    );
   }
   return { ...result, why };
 }
