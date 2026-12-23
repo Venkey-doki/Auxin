@@ -9,7 +9,7 @@ import { formatUptime, SERVICE_COLORS } from "../lib/util";
 import { navigate, selectServices, serviceForSpan, useStore } from "../state/store";
 import { usePolled } from "./poll";
 
-type Health = "receiving" | "set-up" | "elsewhere" | "off" | "none";
+export type Health = "receiving" | "set-up" | "elsewhere" | "off" | "none";
 
 const HEALTH: Record<Health, { icon: LucideIcon; tone: string; label: string; hint: string }> = {
   receiving: { icon: CircleCheck, tone: "text-ok", label: "Receiving traces", hint: "" },
@@ -25,7 +25,7 @@ const HEALTH: Record<Health, { icon: LucideIcon; tone: string; label: string; hi
 };
 
 /** Spans that came in say more than what its files and settings do. */
-function traceHealth(s: Service, seen: number | undefined): Health {
+export function traceHealth(s: Service, seen: number | undefined): Health {
   if (seen) return "receiving";
   if (s.sendTraces || s.langfuse === "receive" || s.langfuse === "proxy") return "set-up";
   if (s.otelEndpoint || s.langfuse === "own") return "elsewhere";

@@ -197,14 +197,19 @@ function describeData(s: Span, read: Read): About | null {
   return { kind, target, text: kind === "cache" ? cacheText(label, read) : databaseText(label, tech, read) };
 }
 
-function cacheText(label: string, read: Read): string {
-  if (Number(read("db.redis.pipeline_length")) > 1) return `ran commands in ${label}`;
+/** A cache command as it was sent, and its key unless the library hides it. */
+export function cacheCommand(read: Read): { command?: string; key?: string } {
   // In a transaction the operation is "MULTI SET", so the command itself says more.
   const words = read("db.query.text", "db.statement")?.trim().split(/\s+/, 2) ?? [];
-  const command = words[0] || read("db.operation.name", "db.operation")?.split(" ").pop();
-  if (!command) return `used ${label}`;
   // Python hides arguments ("SET ? ?"); Node counts the ones it leaves out ("ECHO [1 other arguments]").
-  const key = words[1] && !/^(\?|\[\d+)$/.test(words[1]) ? words[1] : "a key";
+  const key = words[1] && !/^(\?|\[\d+)$/.test(words[1]) ? words[1] : undefined;
+  return { command: words[0] || read("db.operation.name", "db.operation")?.split(" ").pop(), key };
+}
+
+function cacheText(label: string, read: Read): string {
+  if (Number(read("db.redis.pipeline_length")) > 1) return `ran commands in ${label}`;
+  const { command, key = "a key" } = cacheCommand(read);
+  if (!command) return `used ${label}`;
   const wording = CACHE_WORDING.find(([commands]) => commands.test(command));
   return wording ? `${wording[1]} ${key} ${wording[2]} ${label}` : `used ${label} (${command.toUpperCase()})`;
 }

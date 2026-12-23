@@ -177,7 +177,7 @@ async function main() {
       OTEL_LOGS_EXPORTER: "none",
       // The other detectors ask the network whether this is a cloud's machine, which takes seconds.
       OTEL_NODE_RESOURCE_DETECTORS: "env,host,os,process",
-      // It takes over Python's logs, and with them the lines that say a program is ready.
+      // It takes over Python's logs, and the lines in which Flask and Celery say that they are ready get lost.
       OTEL_PYTHON_DISABLED_INSTRUMENTATIONS: "logging",
       REDIS_URL: redisUrl,
       AMQP_URL: amqpUrl,

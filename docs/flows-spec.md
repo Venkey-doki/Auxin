@@ -251,6 +251,12 @@ Auxin has a built-in OTLP/HTTP trace receiver on `127.0.0.1:4318` (traces only; 
   - Opening a step shows its spans and what its service logged at that time (50 ms either side), from the live logs, so work after the log window (§5.2) has its lines too.
   - Steps arrive out of order, since a span is sent when it ends. The row under the pointer, the focused one or the opened one stays where it is however many come in, and the header says how many new steps came in above. It only moves down when the header, which stays on top, gets higher and would cover it. An opened step stays open when a late span joins it. When the response comes and the journey moves to the Trace tab, the focus stays on its step, and that one or else the opened one is in view there. The page itself never scrolls for this.
   - Without spans there is no journey: the tab shows the log lines, and one line says why and how to turn traces on. When all spans so far are another request's work (a worker read this one's message in the middle of it), it says that there are no steps of this request yet, above those spans.
+  - **Where the trail ends although the work went on** (`src/flows/gaps.ts`), a note under the step says what is known about it. *How to show it* opens the lines that continue it, in Node or Python, with a Copy button. Notes come once Auxin has stopped listening by itself (*done* or *waiting*), and only for:
+    - an item added to a Redis list that is a queue: a worker was seen taking it, or the list is called something like `jobs` or `email-queue`;
+    - a BullMQ job added without BullMQ's telemetry option, known by the keys of its command;
+    - an SQS message that a Node service received, when no work after that is there;
+    - a call that a running service of this workspace answered, when none of its traces reach Auxin. The reason is the one the *Traces* screen gives;
+    - a message nobody was seen picking up, when it was sent without the trace (Python's `botocore` instrumentation alone does that), or when a running service that the map links to the same queue sends no traces here. Otherwise it may simply not have been read, and the journey already says so.
   - **Agents, models and tools** (`src/flows/ai.ts`, `AiDetail.tsx`) are steps too: *asked claude-sonnet* with its tokens in and out, *used tool search_orders* with the calls that tool made under it, and an agent with the tokens of all its model calls. The header adds up the whole request, with the cost where the SDK reports one; Auxin has no price list. Only model calls are added, since an agent's own counts repeat them. A number nobody reported isn't shown, and a `+` marks a sum in which a finished call's part is missing.
   - Prompts, answers and what went in and out of a tool show only when you open them, also in the raw spans. They appear as they came, so they may be cut or partly hidden (see *What is kept*). They stay in memory: run history and the other files in `.auxin/` never get them from a trace. A response that contains an answer is saved with the run like any other response.
 - **Auxin keeps listening until the work goes quiet** (`src/flows/watch.ts`), and the journey shows *Still listening*, or *Still running* while the request or a step isn't over. When no running service of the flow sends traces to Auxin, it says nothing until a span comes anyway. The response, the checks, the next request and run history never wait for it. It ends:
@@ -274,6 +280,22 @@ Auxin has a built-in OTLP/HTTP trace receiver on `127.0.0.1:4318` (traces only; 
 - **Which services send traces** is on the same screen, and one service's state is in its settings: *Receiving traces* (with when the last spans came), *Set up, nothing received yet*, *Sends traces somewhere else* (its `.env` names another address, or it uses its own Langfuse), *Turned off in Auxin*, or *No OpenTelemetry found*. Spans that came in count more than settings. The latest 10 names in spans that match no service here are listed below, because a service whose code sets its own `service.name` is otherwise hard to find. This is kept until Auxin quits, even after the spans themselves are gone, for the latest 1,000 names.
 - Services without an SDK still show up through log lines (§5.1–5.4), marked approximate. Adding zero-code instrumentation (`NODE_OPTIONS=--require @opentelemetry/auto-instrumentations-node/register`, `opentelemetry-instrument python …`) is a change to the start command you make yourself.
 - Not supported: OTLP over gRPC (4317), and services started by neither Auxin nor `auxin run` (Docker containers, say), unless they're already configured to export to Auxin's port.
+
+#### What a queue needs to pass the trace on
+
+Measured on 2026-12-23 with the real libraries and brokers, set up without code changes (`@opentelemetry/auto-instrumentations-node` 0.85.0 in Node, `opentelemetry-distro` 0.67b2 in Python). `fixtures/journey/capture.mjs` does it again; the recorded spans are in `src/flows/fixtures/queues`.
+
+| Between two services | What the worker does joins the request | Tried with |
+|---|---|---|
+| RabbitMQ, Node | with nothing changed | `amqplib` 2.4.4 |
+| Kafka, Node | with nothing changed, message by message or in batches | `kafkajs` 2.2.4 |
+| Celery | with nothing changed, over Redis and over RabbitMQ | `celery` 5.7.0 |
+| SQS, Python | with nothing changed, as long as `opentelemetry-instrumentation-boto3sqs` is installed. `opentelemetry-bootstrap -a install` does that | `boto3` 1.45.7 |
+| SQS, Node | after 2 lines in the worker. Sending and receiving show without them | `@aws-sdk/client-sqs` 3.1196.0 |
+| BullMQ | with its telemetry option on both the `Queue` and the `Worker`. With neither, a job shows only as a Redis command; with the first alone, as a message nobody picked up | `bullmq` 6.9.1, `bullmq-otel` 2.0.1 |
+| A Redis list | after a few lines on both sides, since nothing carries the trace | `ioredis` 6.2.0, `redis` 8.2.1 (Python). Without the lines also `redis` 6.4.0 (Node) |
+
+The broker for Kafka was Redpanda, and SQS was a local stand-in (goaws), not Amazon's. Not run: `@confluentinc/kafka-javascript`. Neither it nor the Node instrumentations mention each other, so its messages are not expected to show at all.
 
 ### 5.1 Tagging the request
 

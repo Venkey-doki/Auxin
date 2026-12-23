@@ -1,0 +1,245 @@
+/**
+ * Where a request's trail ends although its work went on, and the lines that continue it. Which
+ * libraries pass a trace on was measured with the real ones, see queues.test.ts.
+ *
+ * Only for a journey that is over. A gap says what is known: a step that may simply be the last one
+ * is none, and neither is a message that may simply not have been read.
+ */
+import type { Span } from "../lib/api";
+import { cacheCommand, QUEUES, type JourneyStep, type JourneyTarget } from "./journey";
+import { reader } from "./spans";
+
+export interface Gap {
+  /** The step to show it under. */
+  afterStepId: string;
+  reason: "unread" | "redis-list" | "bullmq" | "sqs-node" | "no-otel";
+  text: string;
+  /** The lines to add, when they are known for the service's language. */
+  snippet?: string;
+}
+
+/** What is known beyond the request's own spans. Services go by their name, as in `health`. */
+export interface Known {
+  /** Each service's kind: "node", "python". */
+  kinds?: Record<string, string>;
+  /** The running services that a call to this target reaches, or that use this queue. */
+  servicesAt?: (target: JourneyTarget) => string[];
+  /** Spans that take an item from a Redis list, from traces of their own. */
+  taken?: Span[];
+}
+
+type Found = Omit<Gap, "afterStepId">;
+type Language = "node" | "python";
+
+const endOf = (s: Span) => s.startMs + s.durationMs;
+
+/** `health` has what the Traces screen knows of each service (`traceHealth`). */
+export function findGaps(steps: JourneyStep[], health: Record<string, string>, { kinds = {}, servicesAt = () => [], taken = [] }: Known = {}): Gap[] {
+  const byId = new Map(steps.map((s) => [s.id, s]));
+  const spans = steps.flatMap((s) => s.spans);
+  const spanById = new Map(spans.map((s) => [`${s.traceId}:${s.spanId}`, s]));
+  const parentOf = (s: Span) => spanById.get(`${s.traceId}:${s.parentSpanId}`);
+
+  /** The library that made a span says more than the kind of a service that a Makefile starts. */
+  const languageOf = (s: Span): Language | undefined =>
+    s.scope?.startsWith("@opentelemetry/") ? "node" : s.scope?.startsWith("opentelemetry.") ? "python" : asLanguage(kinds[s.service]);
+
+  /** Whether work came of what `added` put in Redis: its trace was passed on by hand, so the work has the same parent. */
+  const isContinued = (added: Span) =>
+    spans.some((s) => {
+      const parent = parentOf(s);
+      return (
+        parent?.service === added.service &&
+        // Called services and readers of other queues got the trace another way.
+        s.kind !== "server" &&
+        parent.kind !== "producer" &&
+        s.startMs >= added.startMs &&
+        (s.service !== added.service || s.startMs > endOf(parent))
+      );
+    });
+
+  function inList(push: Span): Found | undefined {
+    const { command = "", key } = cacheCommand(reader(push));
+    if (!/^[LR]PUSH$/i.test(command)) return;
+    const pop = taken.find((t) => hasTaken(t, push, key));
+    if ((!pop && !isQueueName(key)) || isContinued(push)) return;
+    const [adds, handles] = [languageOf(push), pop ? languageOf(pop) : languageOf(push)];
+    return {
+      reason: "redis-list",
+      text: "A Redis list carries no trace, so what a worker does with this item isn't shown.",
+      snippet: adds && handles && `${ADD[adds](methodOf(command, push), key ?? "jobs")}\n\n${HANDLE[handles]}`,
+    };
+  }
+
+  function inBullmq(add: Span): Found | undefined {
+    const queue = BULLMQ_ADD.exec(reader(add)("db.query.text", "db.statement") ?? "")?.[2];
+    if (!queue || isContinued(add)) return;
+    return {
+      reason: "bullmq",
+      text: "BullMQ passes the trace on only with its telemetry option, so what the worker does isn't shown.",
+      snippet: BULLMQ(queue),
+    };
+  }
+
+  function afterReceiving(step: JourneyStep): Found | undefined {
+    const receive = step.spans.find((s) => s.kind === "consumer");
+    if (step.kind !== "picked-up" || step.target?.tech !== "sqs" || !receive || languageOf(receive) !== "node") return;
+    // Other libraries have a span for the work itself, "process".
+    if (reader(receive)("messaging.operation.type", "messaging.operation") !== "receive") return;
+    // How the message was sent is the sender's part, also when a service reads its own messages.
+    const others = [...step.spans, ...(byId.get(step.parentId ?? "")?.spans ?? [])];
+    const isShown = spans.some(
+      (s) => s.service === step.service && !others.includes(s) && (s.traceId === receive.traceId || receive.links.some((l) => l.spanId === s.parentSpanId)),
+    );
+    if (isShown) return;
+    return {
+      reason: "sqs-node",
+      text: "In Node, OpenTelemetry ties only the receiving of an SQS message to the request, so the work that follows isn't shown.",
+      snippet: SQS,
+    };
+  }
+
+  function unread(step: JourneyStep): Found | undefined {
+    const sent = byId.get(step.parentId ?? "");
+    if (step.kind !== "wait" || step.state !== "running" || !sent?.target) return;
+    const { tech } = sent.target;
+    const isBy = (library: string) => sent.spans.some((s) => s.scope?.startsWith(`opentelemetry.instrumentation.${library}`));
+    if (tech === "sqs" && isBy("botocore") && !isBy("boto3sqs"))
+      return {
+        reason: "unread",
+        text: "This message was sent without the trace, so Auxin can't see who picks it up.",
+        snippet: "pip install opentelemetry-instrumentation-boto3sqs",
+      };
+    const silent = servicesAt(sent.target).filter((name) => ["none", "off", "elsewhere"].includes(health[name]));
+    if (!silent.length) return;
+    const [use, send, one] = silent.length > 1 ? ["use", "send", "one of them"] : ["uses", "sends", "it"];
+    return {
+      reason: "unread",
+      text: `${listed(silent)} ${use} ${QUEUES[tech] ?? "this queue"} too and ${send} no traces to Auxin. If ${one} picked this up, that isn't shown.`,
+      snippet: silent.length === 1 && health[silent[0]] === "none" ? addOtel(kinds[silent[0]]) : undefined,
+    };
+  }
+
+  function unseen(step: JourneyStep): Found | undefined {
+    // Without a status it may never have reached the service.
+    const isAnswered = step.spans.some((s) => reader(s)("http.response.status_code", "http.status_code"));
+    if (step.kind !== "called" || !step.target || !isAnswered) return;
+    const name = servicesAt(step.target)[0];
+    const why = WHY[health[name]]?.(name);
+    if (!why) return;
+    const hint = health[name] === "off" || health[name] === "elsewhere" ? " The switch is in the service's settings." : "";
+    return {
+      reason: "no-otel",
+      text: `${why}, so what it did here isn't shown.${hint}`,
+      snippet: health[name] === "none" ? addOtel(kinds[name]) : undefined,
+    };
+  }
+
+  const gaps = new Map<string, Gap>();
+  for (const step of steps) {
+    // Many commands can be one step.
+    const inRedis = step.kind === "cache" ? step.spans.map((s) => inList(s) ?? inBullmq(s)) : [];
+    for (const gap of [...inRedis, afterReceiving(step), unread(step), unseen(step)]) {
+      const once = `${gap?.text}\n${gap?.snippet}`;
+      if (gap && !gaps.has(once)) gaps.set(once, { afterStepId: step.id, ...gap });
+    }
+  }
+  return [...gaps.values()];
+}
+
+/* ---------- Telling queues from other uses of Redis ---------- */
+
+/** "jobs", "emails:queue". Not "user:42:tasks": a queue isn't one of many. */
+const isQueueName = (key = "") => /queue|(^|[^a-z])(jobs|tasks)$/i.test(key) && !/\d/.test(key);
+
+/** Root spans of a worker that takes an item, by the names that libraries give them: "BRPOP", "redis-BRPOP". */
+export const TAKES = /(^|-)(B?[LR]POP|B?LMPOP|B?LMOVE|B?RPOPLPUSH)$/i;
+
+/** Whether `pop` took the item that `push` added. */
+function hasTaken(pop: Span, push: Span, key: string | undefined): boolean {
+  const [taking, adding] = [reader(pop), reader(push)];
+  const port = (read: typeof taking) => read("server.port", "net.peer.port") ?? "6379";
+  const { command = "", key: from } = cacheCommand(taking);
+  if (!TAKES.test(command) || port(taking) !== port(adding) || endOf(pop) < push.startMs) return false;
+  if (key && from) return key === from;
+  // Python's library hides keys. But a worker that waits for an item gets it the moment it's added.
+  return /^B/i.test(command) && endOf(pop) <= endOf(push) + 5;
+}
+
+/** The keys of every BullMQ script that adds a job have the queue's settings and then its job counter among them. */
+const BULLMQ_ADD = /(\S+):([^\s:]+):meta \1:\2:id(?!\S)/;
+
+/** "a", "a and b", "a, b and c" */
+const listed = (names: string[]) => names.join(", ").replace(/, (?!.*, )/, " and ");
+
+/* ---------- Lines to add ---------- */
+
+const asLanguage = (kind: string | undefined) => (kind === "node" || kind === "python" ? kind : undefined);
+
+/** "LPUSH" as the library that sent it calls it. */
+function methodOf(command: string, { scope }: Span): string {
+  const name = command.toLowerCase();
+  return scope === "@opentelemetry/instrumentation-redis" ? `${name[0]}Push` : name;
+}
+
+const ADD: Record<Language, (method: string, key: string) => string> = {
+  node: (method, key) => `// where the job is added
+import { context, propagation } from "@opentelemetry/api";
+const trace = {};
+propagation.inject(context.active(), trace);
+await redis.${method}(${JSON.stringify(key)}, JSON.stringify({ ...job, trace }));`,
+  python: (method, key) => `# where the job is added
+from opentelemetry import propagate
+trace = {}
+propagate.inject(trace)
+redis.${method}(${JSON.stringify(key)}, json.dumps({**job, "trace": trace}))`,
+};
+
+const HANDLE: Record<Language, string> = {
+  node: `// where it is handled
+import { context, propagation } from "@opentelemetry/api";
+await context.with(propagation.extract(context.active(), job.trace), () => handle(job));`,
+  python: `# where it is handled
+from opentelemetry import context, propagate
+token = context.attach(propagate.extract(job.get("trace", {})))
+try:
+    handle(job)
+finally:
+    context.detach(token)`,
+};
+
+const BULLMQ = (queue: string) => `// npm install bullmq-otel
+import { BullMQOtel } from "bullmq-otel";
+const telemetry = new BullMQOtel();
+new Queue(${JSON.stringify(queue)}, { connection, telemetry });
+new Worker(${JSON.stringify(queue)}, handleJob, { connection, telemetry });`;
+
+const SQS = `// for each message
+import { context, propagation } from "@opentelemetry/api";
+const trace = { traceparent: message.MessageAttributes?.traceparent?.StringValue };
+await context.with(propagation.extract(context.active(), trace), () => handleMessage(message));`;
+
+const OTEL: Record<Language, string> = {
+  node: `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node
+# then set this for the service and start it again
+NODE_OPTIONS="--require @opentelemetry/auto-instrumentations-node/register"`,
+  python: `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
+opentelemetry-bootstrap -a install
+# then set this for the service, or its log loses the lines of Flask and Celery
+OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
+# and put this before its start command
+opentelemetry-instrument`,
+};
+
+function addOtel(kind: string | undefined): string | undefined {
+  const language = asLanguage(kind);
+  return language && OTEL[language];
+}
+
+/** Why a service's part isn't shown, by its health. None for one whose traces do come. */
+const WHY: Record<string, (name: string) => string> = {
+  none: (name) => `Auxin found no OpenTelemetry in ${name}`,
+  off: (name) => `${name}'s traces are turned off in Auxin`,
+  elsewhere: (name) => `${name} sends its traces somewhere else`,
+  "set-up": (name) => `No traces from ${name} have reached Auxin yet`,
+};
