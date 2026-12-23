@@ -38,7 +38,7 @@ The same server goes by several names, so Auxin first looks for a node that is o
 
 Step 2 is a guess, so it's made anew whenever the map changes and never saved: `observed.json` keeps the address a run showed. It only looks at nodes from files and those you added, so it makes no difference in which order runs showed two servers. A server whose address no span tells is the exception: it's also taken for the one another service named, if there is only one.
 
-A node only traces showed goes away when it wasn't seen for 7 days. Keeping a link to it saves the node in `topology.json` too, so both stay. If you remove a node, it stays removed, also when a trace shows it under another name.
+A node only traces showed goes away when it wasn't seen for 7 days. Keeping a link to it saves the node in `topology.json` too, so both stay. When discovery finds that server later, for example in a new compose file, the node and your link become the one it found; `topology.json` isn't changed. If you remove a node, it stays removed, also when a trace shows it under another name.
 
 A broker (RabbitMQ, Kafka) is one node, whatever its queues are called. Cloud queues (SQS, SNS, Pub/Sub) share one address, so each is a node of its own; with a local emulator that is on the map, such as LocalStack, they are the emulator's node.
 

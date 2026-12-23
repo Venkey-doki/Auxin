@@ -177,8 +177,16 @@ export function mergeTopology(input: {
         evidence: [...n.evidence],
       });
   }
-  for (const n of file.nodes)
-    if (!nodes.has(n.key)) nodes.set(n.key, { ...n, manual: true, evidence: [{ source: "manual", confidence: "manual", detail: "Added by you" }] });
+  // A server you kept from a run is named after its address, until discovery finds the same one.
+  const found = [...nodes.values()];
+  const renamed = new Map<string, string>();
+  for (const n of file.nodes) {
+    if (nodes.has(n.key)) continue;
+    const tech = /^([^@]+)@/.exec(n.key)?.[1];
+    const same = tech && sameNode({ ...n, tech }, found);
+    if (same) renamed.set(n.key, same.key);
+    else nodes.set(n.key, { ...n, manual: true, evidence: [{ source: "manual", confidence: "manual", detail: "Added by you" }] });
+  }
   // Runs name a server by its address. Matched to the nodes above before removals, so that one you
   // removed is recognised instead of coming back under another name.
   const known = [...nodes.values()];
@@ -210,7 +218,12 @@ export function mergeTopology(input: {
   };
   for (const e of discovery?.edges ?? []) add(e.from, e.to, e.kind, e.evidence);
   for (const o of seen) add(o.from, o.to, kindTo(nodes.get(o.to)?.kind), [o.evidence]);
-  for (const e of file.edges) add(e.from, e.to, e.kind, [{ source: "manual", confidence: "manual", detail: "Added or kept by you" }]);
+  for (const e of file.edges) {
+    const [from, to] = [e.from, e.to].map((k) => renamed.get(k) ?? k);
+    // One you removed since is only listed as removed by its new name; the file still has the old one.
+    if ((from !== e.from || to !== e.to) && removed.has(edgeKey({ from, to }))) continue;
+    add(from, to, e.kind, [{ source: "manual", confidence: "manual", detail: "Added or kept by you" }]);
+  }
 
   for (const e of edges.values()) {
     e.confidence = CONFIDENCE_ORDER.find((c) => e.evidence.some((x) => x.confidence === c)) ?? "inferred";
