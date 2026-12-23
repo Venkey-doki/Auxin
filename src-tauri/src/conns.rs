@@ -53,13 +53,32 @@ pub fn listening_ports(services: &[u32]) -> HashMap<u32, Option<Vec<u16>>> {
     services.iter().map(|pid| (*pid, None)).collect()
 }
 
+/// Every TCP port that something on this machine listens on, whoever that is, as far as we may see it. None at
+/// all when it can't be told.
+pub fn open_ports() -> Vec<u16> {
+    if cfg!(target_os = "linux") {
+        let table = |name: &str| std::fs::read_to_string(format!("/proc/net/{name}")).unwrap_or_default();
+        return parse_proc_net(&(table("tcp") + &table("tcp6")));
+    }
+    if cfg!(windows) {
+        return run("netstat", &["-an"], &[], TIMEOUT).map(|(_, out)| parse_netstat(&out)).unwrap_or_default();
+    }
+    // Not netstat here: macOS 27 has it print nothing for programs like ours.
+    let listed = run("lsof", &["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "n"], &[], TIMEOUT);
+    listed.map(|(_, out)| out.lines().filter_map(listed_port).collect()).unwrap_or_default()
+}
+
 /// Files that Compose looks for by itself.
 const COMPOSE_FILES: &[&str] = &["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
 
-/// The running containers of the Compose project that a command in `cwd` starts, each as the ports it publishes:
-/// (on this machine, inside the container). None when Docker can't say.
+/// The services of a Compose project that run, each as the ports its containers publish.
+pub type Running = HashMap<String, Option<Vec<(u16, u16)>>>;
+
+/// The services that run of the Compose project that a command in `cwd` starts, with the ports they publish:
+/// (on this machine, inside the container). No ports for one on this machine's own network, as Docker doesn't
+/// know them. None when Docker can't say.
 // TODO: Windows, once it's checked how Docker writes the folder there.
-pub fn compose_containers(cwd: &Path, file: Option<&str>, env: &[(String, String)]) -> Option<Vec<Vec<(u16, u16)>>> {
+pub fn compose_containers(cwd: &Path, file: Option<&str>, env: &[(String, String)]) -> Option<Running> {
     // As Compose does: the folder of the file it's given, else the nearest one with a compose file.
     let folder = match file {
         Some(f) => cwd.join(f).parent()?.to_path_buf(),
@@ -68,13 +87,26 @@ pub fn compose_containers(cwd: &Path, file: Option<&str>, env: &[(String, String
     if cfg!(windows) {
         return None;
     }
-    let label = format!("label=com.docker.compose.project.working_dir={}", folder.canonicalize().ok()?.display());
+    let folder = folder.canonicalize().ok()?;
+    // Not the ones that keep crashing, nor those of "compose run".
+    let args = ["ps", "--filter", "status=running", "--filter", "label=com.docker.compose.oneoff=False", "--format", COMPOSE_ROW];
     // The first call after Docker has been idle can take seconds.
-    let (ok, out) = run("docker", &["ps", "--filter", &label, "--format", "{{.Ports}}"], env, Duration::from_secs(5))?;
-    ok.then(|| out.lines().map(parse_published).collect())
+    let (ok, out) = run("docker", &args, env, Duration::from_secs(5))?;
+    let mut running = Running::new();
+    for row in out.lines() {
+        let [dir, service, network, ports] = row.split('\t').collect::<Vec<_>>()[..] else { continue };
+        // Compose writes the folder down as it was given, which may be through a link.
+        if Path::new(dir).canonicalize().is_ok_and(|d| d == folder) {
+            let ports = (network != "host").then(|| parse_published(ports));
+            let all = running.entry(service.to_string()).or_insert(Some(vec![]));
+            *all = all.take().zip(ports).map(|(all, more)| [all, more].concat());
+        }
+    }
+    ok.then_some(running)
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+const COMPOSE_ROW: &str = "{{.Label \"com.docker.compose.project.working_dir\"}}\t{{.Label \"com.docker.compose.service\"}}\t{{.Networks}}\t{{.Ports}}";
+
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Runs a program with a hard timeout. Whether it succeeded, and what it printed; None when it is missing,
@@ -149,7 +181,12 @@ fn parse_ps(output: &str, services: &[u32]) -> (HashMap<u32, u32>, BTreeSet<u32>
     (members, unseen)
 }
 
-/// Ports by service, from `lsof -F pn` output: `p<pid>`, then `n*:3000` or `n[::1]:3000` for each socket.
+/// The port in a line of `lsof -F n`: `n*:3000` or `n[::1]:3000`.
+fn listed_port(line: &str) -> Option<u16> {
+    line.strip_prefix('n')?.rsplit(':').next()?.parse().ok()
+}
+
+/// Ports by service, from `lsof -F pn` output: `p<pid>`, then a line for each socket.
 #[cfg_attr(not(unix), allow(dead_code))]
 fn parse_listeners(output: &str, members: &HashMap<u32, u32>) -> HashMap<u32, Vec<u16>> {
     let mut found: HashMap<u32, BTreeSet<u16>> = HashMap::new();
@@ -157,13 +194,32 @@ fn parse_listeners(output: &str, members: &HashMap<u32, u32>) -> HashMap<u32, Ve
     for line in output.lines() {
         if let Some(pid) = line.strip_prefix('p') {
             current = pid.parse().ok().and_then(|pid: u32| members.get(&pid));
-        } else if let (Some(service), Some(name)) = (current, line.strip_prefix('n'))
-            && let Some(port) = name.rsplit(':').next().and_then(|p| p.parse().ok())
-        {
+        } else if let (Some(service), Some(port)) = (current, listed_port(line)) {
             found.entry(*service).or_default().insert(port);
         }
     }
     found.into_iter().map(|(service, ports)| (service, ports.into_iter().collect())).collect()
+}
+
+/// The ports listened on, from what Windows' `netstat` prints: `TCP 127.0.0.1:8080 0.0.0.0:0 LISTENING`, the last
+/// word in the system's language.
+fn parse_netstat(output: &str) -> Vec<u16> {
+    let listener = |line: &str| {
+        let mut words = line.split_whitespace().skip(1);
+        let port = words.next()?.rsplit(':').next()?.parse().ok()?;
+        ["0.0.0.0:0", "[::]:0"].contains(&words.next()?).then_some(port)
+    };
+    output.lines().filter_map(listener).collect()
+}
+
+/// The ports listened on, from Linux's `/proc/net/tcp`: `0: 0100007F:1F90 00000000:0000 0A ...`, in hex.
+fn parse_proc_net(table: &str) -> Vec<u16> {
+    let listener = |line: &str| {
+        let mut words = line.split_whitespace().skip(1);
+        let port = u16::from_str_radix(words.next()?.rsplit(':').next()?, 16).ok()?;
+        (words.nth(1)? == "0A").then_some(port)
+    };
+    table.lines().filter_map(listener).collect()
 }
 
 /// `0.0.0.0:5433->5432/tcp, [::]:5433->5432/tcp, 6379/tcp` → (5433, 5432). Docker writes neighbours as a range.
@@ -364,7 +420,7 @@ mod tests {
         }
     }
 
-    /// With a stand-in for Docker that prints the filter it was given: which folder is asked about?
+    /// With a stand-in for Docker that lists the containers of every project, as asked for.
     #[cfg(unix)]
     #[test]
     fn a_compose_project_is_found_by_its_folder() {
@@ -375,6 +431,7 @@ mod tests {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
         std::fs::write(root.join("shop/compose.yml"), "").unwrap();
+        std::os::unix::fs::symlink(root.join("shop"), root.join("link")).unwrap();
         let docker = |script: &str| {
             std::fs::write(root.join("bin/docker"), format!("#!/bin/sh\n{script}\n")).unwrap();
             std::fs::set_permissions(root.join("bin/docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -382,16 +439,57 @@ mod tests {
         let env = vec![("PATH".to_string(), format!("{}:/usr/bin:/bin", root.join("bin").display())), ("ROOT".to_string(), root.display().to_string())];
         let ask = |cwd: &str, file: Option<&str>| compose_containers(&root.join(cwd), file, &env);
 
-        docker(r#"case "$3" in "label=com.docker.compose.project.working_dir=$ROOT/shop") echo '0.0.0.0:5433->5432/tcp'; echo '';; esac"#);
-        let running = Some(vec![vec![(5433, 5432)], vec![]]);
+        // Compose writes the folder down as it was given: this project was started through the link.
+        docker(
+            r#"case "$*" in *status=running*oneoff=False*) ;; *) exit 1;; esac
+            printf '%s\t%s\t%s\t%s\n' "$ROOT/link" db shop_default '0.0.0.0:5433->5432/tcp' "$ROOT/shop" web shop_default '0.0.0.0:8080->80/tcp'
+            printf '%s\t%s\t%s\t%s\n' "$ROOT/shop" web shop_default '0.0.0.0:8081->80/tcp' "$ROOT/shop" worker shop_default ''
+            printf '%s\t%s\t%s\t%s\n' "$ROOT/shop" proxy host '' "$ROOT/other" db other_default '0.0.0.0:5432->5432/tcp'"#,
+        );
+        let running = Some(HashMap::from([
+            ("db".to_string(), Some(vec![(5433, 5432)])),
+            ("web".to_string(), Some(vec![(8080, 80), (8081, 80)])), // two of them
+            ("worker".to_string(), Some(vec![])),
+            ("proxy".to_string(), None), // on this machine's own network
+        ]));
         assert_eq!(ask("shop", None), running);
         assert_eq!(ask("shop/db", None), running, "the compose file is in the folder above");
         assert_eq!(ask("infra", Some("../shop/compose.dev.yml")), running, "the command names a file elsewhere");
-        assert_eq!(ask("shop", Some("../infra/compose.yml")), Some(vec![]), "none of its containers run");
+        assert_eq!(ask("infra", Some("../link/compose.yml")), running, "through a link");
+        assert_eq!(ask("shop", Some("../infra/compose.yml")), Some(HashMap::new()), "none of its containers run");
         assert_eq!(ask("infra", None), None, "no compose file to go by");
 
         docker("exit 1"); // the daemon isn't running
         assert_eq!(ask("shop", None), None);
+    }
+
+    #[test]
+    fn every_open_port_as_each_system_lists_them() {
+        let windows = "\r\n\
+            Aktive Verbindungen\r\n\r\n  Proto  Lokale Adresse         Remoteadresse          Status\r\n\
+            \x20 TCP    0.0.0.0:135            0.0.0.0:0              ABH\u{d6}REN\r\n\
+            \x20 TCP    127.0.0.1:50000        127.0.0.1:135          HERGESTELLT\r\n\
+            \x20 TCP    [::1]:8080             [::]:0                 ABH\u{d6}REN\r\n\
+            \x20 UDP    0.0.0.0:5353           *:*                                    \r\n";
+        assert_eq!(parse_netstat(windows), [135, 8080]);
+        let linux = "\
+            \x20 sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+            \x20  0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 31337 1\n\
+            \x20  1: 0100007F:D2F0 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 31338 1\n\
+            \x20  0: 00000000000000000000000000000000:1538 00000000000000000000000000000000:0000 0A 00000000:00000000\n";
+        assert_eq!(parse_proc_net(linux), [8080, 5432]);
+    }
+
+    #[test]
+    fn an_open_port_is_listed_for_as_long_as_it_is_open() {
+        for host in ["127.0.0.1:0", "[::1]:0"] {
+            // A machine may be without IPv6.
+            let Ok(listener) = std::net::TcpListener::bind(host) else { continue };
+            let port = listener.local_addr().unwrap().port();
+            assert!(open_ports().contains(&port), "{host}");
+            drop(listener);
+            assert!(!open_ports().contains(&port), "{host}");
+        }
     }
 
     /// Real processes: which one has a port has to come from the system.

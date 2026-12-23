@@ -45,6 +45,11 @@ describe("refusedPort", () => {
       ["ERROR:    [Errno 48] error while attempting to bind on address ('127.0.0.1', 8000): address already in use", 8000],
       ["12:30:45 OSError: [Errno 98] Address already in use", 0],
       ["  code: 'EADDRINUSE',", 0],
+      ['Error: Os { code: 98, kind: AddrInUse, message: "Address already in use" }', 0],
+      ["2026-12-23 20:59:01,345 ERROR OSError: [Errno 98] Address already in use", 0],
+      ["2026-12-23 20:59:01,345 [Errno 98] error while attempting to bind on address ('::1', 8000, 0, 0): address already in use", 8000],
+      ["Failed to start http://localhost:3000: listen tcp :3001: bind: address already in use", 3001],
+      ["Could not listen on port 3000: Address already in use (os error 48)", 3000],
       ["Listening on http://localhost:3000", undefined],
       ["Seeding users: that email address is already in use, skipping", undefined],
     ];

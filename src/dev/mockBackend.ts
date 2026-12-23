@@ -494,6 +494,8 @@ export function installMockBackend() {
           return [...live.keys()].some((id) => SCRIPTS[id.split("/").pop()!]?.port === a.port);
         case "listening_ports":
           return Object.fromEntries([...live].map(([id, pid]) => [pid, [SCRIPTS[id.split("/").pop()!]?.port].filter(Boolean)]));
+        case "open_ports":
+          return [...live.keys()].map((id) => SCRIPTS[id.split("/").pop()!]?.port).filter(Boolean);
         case "plugin:dialog|open":
           return ROOT;
         case "plugin:dialog|message":

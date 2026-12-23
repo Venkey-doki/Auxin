@@ -3,7 +3,7 @@ import { useId, useState } from "react";
 import type { Group, ReadyRule, Service } from "../lib/types";
 import { SERVICE_COLORS } from "../lib/util";
 import { normalizeStages } from "../state/launch";
-import { isCompose } from "../state/ports";
+import { composeUp } from "../state/ports";
 import { activeWorkspace, expectedPort, selectServices, setOverride, updateGroup, useStore } from "../state/store";
 import { TBtn } from "./Ticket";
 import { cx, IconButton, inputClass, Seg, SegButton } from "./ui";
@@ -274,7 +274,7 @@ export function ReadyWhen({ service }: { service: Service }) {
           ))}
         </select>
         {draft.kind === "auto" && (
-          <span className="text-fg-3">{isCompose(service.command) ? "containers running" : port != null ? `port ${port}` : "up for 2 s"}</span>
+          <span className="text-fg-3">{composeUp(service.command) ? "containers running" : port != null ? `port ${port}` : "up for 2 s"}</span>
         )}
         {draft.kind === "port" && (
           <span className="w-16">

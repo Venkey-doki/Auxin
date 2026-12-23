@@ -24,7 +24,11 @@ const PORT_WORD = /\bport\s*[:=]?\s*(\d{2,5})\b/gi;
  */
 export function detectPorts(plain: string): number[] {
   if (!ANNOUNCE.test(plain) || /\b(connect(ed|ing)?|to redis|database|db at|debugger)\b/i.test(plain)) return [];
-  return [...plain.matchAll(PORT_URL), ...plain.matchAll(PORT_WORD)].map((m) => Number(m[1])).filter((n) => n >= 80 && n <= 65535);
+  return portsIn(plain, PORT_URL, PORT_WORD);
+}
+
+function portsIn(plain: string, ...forms: RegExp[]): number[] {
+  return forms.flatMap((form) => [...plain.matchAll(form)].map((m) => Number(m[1]))).filter((n) => n >= 80 && n <= 65535);
 }
 
 /**
@@ -33,8 +37,8 @@ export function detectPorts(plain: string): number[] {
  */
 export function refusedPort(plain: string): number | undefined {
   if (!/\bEADDRINUSE\b|\baddress already in use\b/i.test(plain)) return undefined;
-  const n = Number(/.*[:,]\s?(\d{2,5})\b/.exec(plain)?.[1]);
-  return n >= 80 && n <= 65535 ? n : 0;
+  // Python writes an address as ('127.0.0.1', 8000).
+  return portsIn(plain, /['"], (\d{2,5})\b/g, PORT_WORD, PORT_URL).pop() ?? 0;
 }
 
 export function formatUptime(ms: number): string {

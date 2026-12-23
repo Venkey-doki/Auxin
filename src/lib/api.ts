@@ -109,6 +109,9 @@ export type Listening = Record<number, number[] | null>;
 /** A port a container publishes: on this machine, and the one inside the container it leads to. */
 export type Published = [outside: number, inside: number];
 
+/** The services of a compose project that run, and what they publish; null for one on this machine's own network. */
+export type Containers = Record<string, Published[] | null>;
+
 export const api = {
   scanWorkspace: (root: string) => invoke<DetectedService[]>("scan_workspace", { root }),
   inspectFolder: (path: string) => invoke<DetectedService | null>("inspect_folder", { path }),
@@ -119,8 +122,10 @@ export const api = {
   checkPort: (port: number) => invoke<boolean>("check_port", { port }),
   /** What the services with these process ids listen on themselves. */
   listeningPorts: (pids: number[]) => invoke<Listening>("listening_ports", { pids }),
-  /** The running containers of the Compose project in this folder, or of this file; null if Docker can't say. */
-  composeContainers: (cwd: string, file: string | null, env: [string, string][]) => invoke<Published[][] | null>("compose_containers", { cwd, file, env }),
+  /** Every port that something on this machine listens on. */
+  openPorts: () => invoke<number[]>("open_ports"),
+  /** What runs of the compose project in this folder, or of this file; null if Docker can't say. */
+  composeContainers: (cwd: string, file: string | null, env: [string, string][]) => invoke<Containers | null>("compose_containers", { cwd, file, env }),
   loadConfig: () => invoke<string | null>("load_config"),
   saveConfig: (json: string) => invoke<void>("save_config", { json }),
   openInEditor: (path: string) => invoke<void>("open_in_editor", { path }),
