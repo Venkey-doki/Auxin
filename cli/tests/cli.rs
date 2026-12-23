@@ -801,6 +801,17 @@ mod with_the_app {
     }
 
     #[test]
+    fn an_address_that_is_too_long_says_what_to_do() {
+        let address = Path::new("/tmp").join("s".repeat(200));
+        let problem =
+            "Can't reach Auxin: the path is too long for a socket (205 bytes). Set AUXIN_SOCKET to a shorter one, for the app and for the auxin command.";
+        let output = auxin(&address, &["status"]).output().unwrap();
+        assert_eq!((output.status.code(), stderr(&output)), (Some(2), format!("error: {problem}\n")));
+        let output = auxin(&address, &["run", "--", "true"]).output().unwrap();
+        assert_eq!((output.status.code(), stderr(&output)), (Some(0), format!("warning: {problem} This run isn't traced.\n")));
+    }
+
+    #[test]
     fn the_app_quitting_or_talking_nonsense_exits_2() {
         let quits = App::start(|_, conn| {
             conn.event("stage", json!({ "stage": 1, "of": 1, "services": ["web"] }));
