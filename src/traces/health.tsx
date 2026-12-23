@@ -33,6 +33,8 @@ function traceHealth(s: Service, seen: number | undefined): Health {
 }
 
 const readLastSeen = () => api.otelLastSeen();
+/** Test runs and one-off jobs can each send a name of their own. */
+const STRANGERS_SHOWN = 10;
 
 /** When each service's last spans arrived, by its id, and the names in spans that belong to no service here. */
 function useLastSeen(services: Service[]) {
@@ -41,12 +43,14 @@ function useLastSeen(services: Service[]) {
     if (!lastSeen) return undefined;
     const seen = new Map<string, number>();
     const strangers: string[] = [];
-    for (const [name, at] of Object.entries(lastSeen)) {
+    // The latest first: that is the service someone just started and is looking for.
+    for (const [name, at] of Object.entries(lastSeen).sort((a, b) => b[1] - a[1])) {
       const id = serviceForSpan(services, name)?.id;
       if (id) seen.set(id, Math.max(at, seen.get(id) ?? 0));
       else strangers.push(name);
     }
-    return { seen, strangers: strangers.sort() };
+    // In a fixed order, or they would change places on every read.
+    return { seen, strangers: strangers.slice(0, STRANGERS_SHOWN).sort(), more: strangers.length - STRANGERS_SHOWN };
   }, [lastSeen, services]);
 }
 
@@ -95,7 +99,8 @@ export function ServicesHealth({ port }: { port: number }) {
       <p className="px-2 pt-3 text-sm text-fg-3">
         {last.strangers.length > 0 && (
           <>
-            Traces also came from <span className="font-mono text-fg-2 select-text">{last.strangers.join(", ")}</span>, which no service here is called.{" "}
+            Traces also came from <span className="font-mono text-fg-2 select-text">{last.strangers.join(", ")}</span>
+            {last.more > 0 && ` and ${last.more} more`}, which no service here is called.{" "}
           </>
         )}
         Anything else on this computer can send traces here too, with OTLP over HTTP to{" "}

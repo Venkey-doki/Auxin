@@ -38,6 +38,10 @@ const CUT: &str = "… (cut at 16 KB)";
 /// Kept before others when a span has more than `MAX_ATTRS`. OpenInference puts the prompt and
 /// the answer in `input.value` and `output.value`.
 const KEEP_FIRST: [&str; 9] = ["gen_ai.", "llm.", "langfuse.", "openinference.", "input.value", "output.value", "db.", "messaging.", "http."];
+/// How many service names are remembered, and how many characters of each. Test runs and one-off
+/// jobs can put an id in theirs.
+const MAX_SERVICES: usize = 1000;
+const MAX_NAME: usize = 200;
 /// How far links are followed from the traces asked for: queues in a row, and traces in all.
 const MAX_LEVELS: usize = 8;
 const MAX_TRACES: usize = 200;
@@ -122,7 +126,8 @@ struct Store {
     order: VecDeque<String>,
     /// Trace id → stored traces with a span that links to it.
     linked_from: HashMap<String, HashSet<String>>,
-    /// Service name → when its last spans arrived, in ms since the epoch. Outlives the spans.
+    /// Service name → when its last spans arrived, in ms since the epoch. Outlives the spans; at most
+    /// `MAX_SERVICES`.
     last_seen: HashMap<String, f64>,
     /// What `traces` takes in memory: the sum of `Span::bytes`.
     bytes: usize,
@@ -180,6 +185,13 @@ impl OtelState {
                 })
                 .push(span);
             status.spans += 1;
+        }
+        if last_seen.len() > MAX_SERVICES {
+            let mut oldest: Vec<(f64, String)> = last_seen.iter().map(|(name, &at)| (at, name.clone())).collect();
+            oldest.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, name) in &oldest[..oldest.len() - MAX_SERVICES] {
+                last_seen.remove(name);
+            }
         }
         while (status.spans > MAX_SPANS || *bytes > MAX_BYTES)
             && let Some(oldest) = order.pop_front()
@@ -452,7 +464,7 @@ fn flatten(req: ExportTraceServiceRequest) -> Vec<Span> {
     let mut out = Vec::new();
     for rs in req.resource_spans {
         let service = rs.resource.iter().flat_map(|r| &r.attributes).find(|kv| kv.key == "service.name").map(|kv| text(kv.value.as_ref()));
-        let service = service.filter(|s| !s.is_empty()).unwrap_or_else(|| "unknown".into());
+        let service: String = service.filter(|s| !s.is_empty()).unwrap_or_else(|| "unknown".into()).chars().take(MAX_NAME).collect();
         for s in rs.scope_spans.into_iter().flat_map(|ss| ss.spans) {
             let status = s.status.unwrap_or_default();
             out.push(Span {
@@ -1086,6 +1098,32 @@ mod tests {
         assert!(state.spans_for(&[T1.into()]).is_empty());
         assert_eq!(state.last_seen()["web"], seen["web"]);
         assert!(state.last_seen().contains_key("s"));
+    }
+
+    #[test]
+    fn only_so_many_service_names_are_remembered() {
+        // Test runs and one-off jobs can put an id in their name.
+        let state = OtelState::default();
+        let named = |name: String| Span { service: name, ..linked(1, &[]) };
+        state.insert(vec![named("web".into())]);
+        let later = || std::thread::sleep(Duration::from_millis(2));
+        later();
+        state.insert((1..MAX_SERVICES).map(|i| named(format!("run-{i}"))).collect());
+        assert_eq!(state.last_seen().len(), MAX_SERVICES);
+        // The one heard from longest ago goes, which is no longer "web" once it sent something again.
+        later();
+        state.insert(vec![named("web".into())]);
+        later();
+        state.insert(vec![named("new".into())]);
+        let seen = state.last_seen();
+        assert!(seen.len() == MAX_SERVICES && seen.contains_key("web") && seen.contains_key("new"));
+        // Many at once.
+        state.insert((0..5000).map(|i| named(format!("job-{i}"))).collect());
+        assert_eq!(state.last_seen().len(), MAX_SERVICES);
+
+        // Nor is a name kept that is a whole text.
+        let long = ExportTraceServiceRequest { resource_spans: vec![resource(Some(&"é".repeat(5000)), vec![PSpan::default()])] };
+        assert_eq!(flatten(long)[0].service, "é".repeat(MAX_NAME));
     }
 
     fn num(key: &str, v: i64) -> KeyValue {

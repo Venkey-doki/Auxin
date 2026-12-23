@@ -142,6 +142,15 @@ describe("which services send traces", () => {
     expect(said.billing + said.worker).not.toContain("checkout");
   });
 
+  it("names only the latest few when many can't be placed", async () => {
+    const runs = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`run-${i}`, NOW - 60_000 - i]));
+    api.otelLastSeen.mockResolvedValue({ ...runs, checkout: NOW });
+    await health();
+    expect(text()).toContain("Traces also came from checkout, run-0, run-1,");
+    expect(text()).toContain("run-8 and 21 more");
+    expect(text()).not.toContain("run-9");
+  });
+
   it("notices when the first spans come in", async () => {
     await health();
     expect(text()).toContain("nothing received yet");
