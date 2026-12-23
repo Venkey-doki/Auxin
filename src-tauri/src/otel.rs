@@ -269,6 +269,21 @@ impl Store {
         }
         None
     }
+
+    /// Forgets the trace that was received first. False if there is none.
+    fn drop_oldest(&mut self) -> bool {
+        let Some(oldest) = self.order.pop_front() else { return false };
+        self.linked_from.remove(&oldest);
+        self.changes.last.remove(&oldest);
+        for span in self.traces.remove(&oldest).unwrap_or_default() {
+            self.status.spans -= 1;
+            self.bytes -= span.bytes();
+            for link in span.links {
+                unlink(&mut self.linked_from, link.trace_id, &oldest);
+            }
+        }
+        true
+    }
 }
 
 /// Forgets that trace `from` links to trace `to`.
@@ -355,19 +370,7 @@ impl OtelState {
                 last_seen.remove(name);
             }
         }
-        while (status.spans > MAX_SPANS || *bytes > MAX_BYTES)
-            && let Some(oldest) = order.pop_front()
-        {
-            linked_from.remove(&oldest);
-            changes.last.remove(&oldest);
-            for span in traces.remove(&oldest).unwrap_or_default() {
-                status.spans -= 1;
-                *bytes -= span.bytes();
-                for link in span.links {
-                    unlink(linked_from, link.trace_id, &oldest);
-                }
-            }
-        }
+        while (g.status.spans > MAX_SPANS || g.bytes > MAX_BYTES) && g.drop_oldest() {}
     }
 
     /// Every span of `trace_ids`, plus the traces their messages led to, through several queues
@@ -409,14 +412,8 @@ impl OtelState {
             if shown.contains(id.as_str()) {
                 continue;
             }
-            let below = |line| g.led_to(&HashSet::from([line]), &requests);
-            let mut line = g.origin(id, &requests);
-            let mut ids: HashSet<&str> = below(line).into_iter().collect();
-            // The way down from its sender is lost when that was dropped and more of it came in later.
-            if !ids.contains(id.as_str()) {
-                line = id;
-                ids = below(line).into_iter().collect();
-            }
+            let line = g.origin(id, &requests);
+            let mut ids: HashSet<&str> = g.led_to(&HashSet::from([line]), &requests).into_iter().collect();
             // One level back, as opening it shows. What a request read are replies, some from others with a line of their own.
             if !requests.contains(line) {
                 ids.extend(g.senders(line));
@@ -487,10 +484,16 @@ impl Store {
         ids
     }
 
+    /// The messages this trace read from other stored ones. If one of those was dropped and then went on, what was read
+    /// before is gone, and `readers` no longer knows of it. The two have to agree: what goes both ways looks for loops.
+    fn read_by<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Link> {
+        let is_known = move |to: &str| to != id && self.traces.contains_key(to) && self.linked_from.get(to).is_some_and(|r| r.contains(id));
+        self.traces.get(id).into_iter().flatten().flat_map(|s| &s.links).filter(move |l| is_known(&l.trace_id))
+    }
+
     /// The stored traces whose messages this one read.
     fn senders<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
-        let links = self.traces.get(id).into_iter().flatten().flat_map(|s| &s.links).map(|l| l.trace_id.as_str());
-        links.filter(move |&to| to != id && self.traces.contains_key(to))
+        self.read_by(id).map(|l| l.trace_id.as_str())
     }
 
     /// The stored traces that read messages of this one.
@@ -517,8 +520,7 @@ impl Store {
     fn requests<'a>(&'a self, ids: impl Iterator<Item = &'a str>) -> HashSet<&'a str> {
         let mut requests = HashSet::new();
         for traces in self.loops(ids) {
-            let links =
-                |id: &'a str| self.traces[id].iter().flat_map(|s| &s.links).filter(|l| traces.contains(l.trace_id.as_str())).filter(move |l| l.trace_id != id);
+            let links = |id: &'a str| self.read_by(id).filter(|l| traces.contains(l.trace_id.as_str()));
             let message = |l: &'a Link| (l.trace_id.as_str(), l.span_id.as_str());
             let read: HashSet<(&str, &str)> = traces.iter().flat_map(|id| links(id)).map(message).collect();
             // When each message was sent, at the earliest and at the latest. That is when its span began, but a span that
@@ -528,9 +530,9 @@ impl Store {
                 sent.insert((&s.trace_id, &s.span_id), (s.start_ms, if s.links.is_empty() { s.start_ms } else { f64::INFINITY }));
             }
             let sent = |message: &(&str, &str)| sent.get(message).copied().unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
-            let mut asked: HashMap<&str, (f64, f64)> = HashMap::new();
+            let mut asked: HashMap<&str, (f64, f64)> = traces.iter().map(|&id| (id, (f64::INFINITY, f64::INFINITY))).collect();
             for m in &read {
-                let first = asked.entry(m.0).or_insert((f64::INFINITY, f64::INFINITY));
+                let Some(first) = asked.get_mut(m.0) else { continue };
                 *first = (first.0.min(sent(m).0), first.1.min(sent(m).1));
             }
             // One that began with a call isn't a worker.
@@ -1562,6 +1564,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_worker_that_was_dropped_and_goes_on_starts_anew() {
+        // Worker 1 lives in one trace. It asked helper 2, which told mailer 3.
+        let state = OtelState::default();
+        state.insert(vec![linked(1, &[]), linked(2, &[1]), linked(3, &[2])]);
+        assert!(state.0.lock().unwrap().drop_oldest());
+        // Then it reads a message of request 5, and asks helper 6.
+        state.insert(vec![linked(5, &[]), linked(1, &[5]), linked(6, &[1])]);
+        // More than once, as sets have no fixed order.
+        for _ in 0..50 {
+            assert_eq!(listed(&state, 10), [5, 2]);
+            assert_eq!([1, 6, 2, 3].map(|t| state.trace(&tid(t)).unwrap().line), [tid(5), tid(5), tid(2), tid(2)]);
+            assert_eq!((traces_for(&state, 5), traces_for(&state, 1)), (vec![1, 5, 6], vec![1, 5, 6]));
+            // The message that 2 read is gone.
+            assert_eq!(traces_for(&state, 2), [2, 3]);
+        }
+    }
+
+    #[test]
     fn every_trace_is_in_the_list_whatever_reads_whatever() {
         let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
         let mut any = |n: usize| {
@@ -1579,20 +1599,34 @@ pub(crate) mod tests {
                 let start_ms = (any(40) * 100 + i) as f64 / 10.0;
                 spans.push(Span { span_id: format!("{:016x}", i % 2), kind: KINDS[1 + any(5)], start_ms, links, ..linked(1 + i / 2, &[]) });
             }
-            let mut lines = HashSet::new();
-            for _ in 0..2 {
+            let lines = |state: &OtelState, spans: &[Span]| {
+                let list = state.recent(100);
+                let stored: HashSet<String> = state.0.lock().unwrap().order.iter().cloned().collect();
+                let shown: HashSet<String> = list.iter().flat_map(|t| state.spans_for(std::slice::from_ref(&t.trace_id))).map(|s| s.trace_id).collect();
+                assert_eq!(shown, stored, "{case}: {list:?} {spans:?}");
+                // Where the window marks the line of an opened trace.
+                let listed: BTreeSet<String> = list.into_iter().map(|t| t.trace_id).collect();
+                assert!(stored.iter().all(|t| listed.contains(&state.trace(t).unwrap().line)), "{case}: {listed:?} {spans:?}");
+                listed
+            };
+            let [state, other] = [(); 2].map(|()| {
                 spans.sort_by_cached_key(|_| any(1000));
                 let state = OtelState::default();
                 state.insert(spans.clone());
-                let list = state.recent(100);
-                let shown: HashSet<String> = list.iter().flat_map(|t| state.spans_for(std::slice::from_ref(&t.trace_id))).map(|s| s.trace_id).collect();
-                assert_eq!(shown.len(), traces, "{case}: {list:?} {spans:?}");
-                // Where the window marks the line of an opened trace.
-                let listed: BTreeSet<String> = list.into_iter().map(|t| t.trace_id).collect();
-                assert!((1..=traces).all(|t| listed.contains(&state.trace(&tid(t)).unwrap().line)), "{case}: {listed:?} {spans:?}");
-                lines.insert(listed);
+                state
+            });
+            assert_eq!(state.0.lock().unwrap().order.len(), traces);
+            assert_eq!(lines(&state, &spans), lines(&other, &spans), "{case}: {spans:?}");
+            // A full store drops traces, and some of them go on.
+            for i in 0..spans.len() {
+                if any(2) == 0 {
+                    state.0.lock().unwrap().drop_oldest();
+                }
+                state.insert_new(vec![spans[i].clone()]);
+                if i % 4 == 3 {
+                    lines(&state, &spans);
+                }
             }
-            assert_eq!(lines.len(), 1, "{case}: {lines:?} {spans:?}");
         }
     }
 
