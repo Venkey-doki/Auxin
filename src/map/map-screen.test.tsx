@@ -168,6 +168,22 @@ describe("a server on this machine, saved when each of its names was a node of i
     expect(place()).toEqual(["40px", "50px"]);
   });
 
+  it("isn't listed as removed when you only removed a duplicate of it", () => {
+    const edges = [{ from: "api", to: db, kind: "database" as const, evidence: [], written: [byIp, db] }];
+    act(() => useMap.setState({ discovery: { ...useMap.getState().discovery!, edges }, file: { ...emptyTopology(), removed: [db, `api→${db}`] } }));
+    expect(links()).toEqual([`api to ${db}`]);
+    expect(infrastructure()).not.toContain("Removed by you");
+  });
+
+  it("is removed and brought back as one, by all of its names", () => {
+    click(button("Remove postgres from the map"));
+    expect(useMap.getState().file.removed).toEqual([db, byIp]);
+    expect(infrastructure()).toContain(`Removed by you${db}Scanning again`);
+    click(button("Bring back"));
+    expect(useMap.getState().file.removed).toEqual([]);
+    expect(links()).toEqual([`api to ${db}`]);
+  });
+
   it("is listed as removed by the name you removed, and comes back from there", () => {
     act(() => useMap.setState({ file: { ...emptyTopology(), removed: [`api→${byIp}`] } }));
     expect(links()).toEqual([]);
