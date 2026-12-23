@@ -400,6 +400,52 @@ describe("recent traces", () => {
     });
   });
 
+  describe("with the keyboard", () => {
+    const opened = () => host.querySelector<HTMLElement>('[aria-label="Opened trace"]')!;
+    const press = async (label: string) => {
+      button(label).focus();
+      await click(label);
+    };
+    const escape = () => act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    beforeEach(() => {
+      kept([summary({ traceId: B, rootName: "nightly report" }), summary({})]);
+      spansFrom({ [A]: [span({ spanId: "INSERT orders" })], [B]: [span({ traceId: B, spanId: "send mails" })] });
+    });
+
+    it("an opened trace has the focus, and gives it back to its line when it's closed", async () => {
+      await mount(<TracesScreen />);
+      await press("POST /orders");
+      expect(document.activeElement).toBe(button("Close trace"));
+      // It stays where it is while the trace grows.
+      const step = opened().querySelector<HTMLElement>('[role="listitem"] button')!;
+      act(() => step.focus());
+      kept([summary({ traceId: B, rootName: "nightly report" }), summary({ spans: 2 })]);
+      await pass(3000);
+      expect(document.activeElement).toBe(step);
+
+      await escape();
+      expect(opened()).toBeNull();
+      expect(document.activeElement).toBe(button("POST /orders"));
+
+      await press("POST /orders");
+      await click("Close trace");
+      expect(document.activeElement).toBe(button("POST /orders"));
+      // The same key that opened it.
+      await press("POST /orders");
+      await press("POST /orders");
+      expect(document.activeElement).toBe(button("POST /orders"));
+    });
+
+    it("the list has the focus when that line is gone", async () => {
+      await mount(<TracesScreen />);
+      await press("POST /orders");
+      kept([summary({ traceId: B, rootName: "nightly report" })], [{ ...summary({}), line: A }]);
+      await pass(3000);
+      await escape();
+      expect(document.activeElement).toBe(button("nightly report"));
+    });
+  });
+
   describe("an opened trace", () => {
     const journey = () => [...host.querySelectorAll('[aria-label="Journey"] [role="listitem"]')].map((r) => r.textContent ?? "");
     const headerOf = () => host.querySelector('[aria-label="Journey"] header')?.textContent ?? "";

@@ -54,6 +54,7 @@ export function TracesScreen() {
 }
 
 function Recent({ port }: { port: number }) {
+  const panes = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState<TraceSummary | null>(null);
   const openId = opened?.traceId;
   // The opened trace is asked for as well, because its line can go: newer traces take its place, or it
@@ -75,12 +76,22 @@ function Recent({ port }: { port: number }) {
       </div>
     );
 
+  // Back to the line that was opened, for the keyboard. It may be gone by now.
+  const close = () => {
+    const line = (which: string) => panes.current!.querySelector<HTMLElement>(`[aria-label="Recent traces"] ${which}`);
+    (line('[aria-expanded="true"]') ?? line("[aria-expanded]"))?.focus();
+    setOpened(null);
+  };
+
   return (
     <div className="@container min-h-0 flex-1">
       {/* Side by side when there's room, else the opened trace goes below the list. */}
-      <div className={cx("grid h-full", opened && "grid-rows-[minmax(0,2fr)_minmax(0,3fr)] @[860px]:grid-cols-2 @[860px]:grid-rows-[minmax(0,1fr)]")}>
+      <div
+        ref={panes}
+        className={cx("grid h-full", opened && "grid-rows-[minmax(0,2fr)_minmax(0,3fr)] @[860px]:grid-cols-2 @[860px]:grid-rows-[minmax(0,1fr)]")}
+      >
         <TraceList traces={recent} open={openLine} onOpen={setOpened} />
-        {opened && <OpenedTrace key={openId} trace={latest ?? opened} onClose={() => setOpened(null)} />}
+        {opened && <OpenedTrace key={openId} trace={latest ?? opened} onClose={close} />}
       </div>
     </div>
   );
@@ -182,11 +193,16 @@ function OpenedTrace({ trace, onClose }: { trace: TraceSummary; onClose: () => v
   }, [id, trace.revision, trace.spans]);
 
   return (
-    <section className="flex min-h-0 min-w-0 flex-col border-t border-line @[860px]:border-t-0 @[860px]:border-l" aria-label="Opened trace">
+    <section
+      onKeyDown={(e) => e.key === "Escape" && onClose()}
+      className="flex min-h-0 min-w-0 flex-col border-t border-line @[860px]:border-t-0 @[860px]:border-l"
+      aria-label="Opened trace"
+    >
       <div className="flex h-11 flex-none items-center gap-2 border-b border-line pr-3 pl-4">
         <span className="truncate font-semibold">{trace.rootName || "unnamed"}</span>
         <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg-3 select-text">{id}</span>
-        <IconButton label="Close trace" onClick={onClose}>
+        {/* The rest of the list can be long, so the keyboard would take many steps to get here. */}
+        <IconButton label="Close trace" onClick={onClose} autoFocus>
           <X />
         </IconButton>
       </div>
