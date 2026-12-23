@@ -209,10 +209,10 @@ export function MapScreen() {
   );
 }
 
-/** How links are drawn, in the map's corner. */
+/** How links are drawn, in the map's corner. On two lines when it would cover the zoom buttons in the other one. */
 function Legend() {
   return (
-    <div className="pointer-events-none absolute right-3 bottom-3 flex items-center gap-3 rounded-md border border-line-strong bg-surface/95 px-2.5 py-1.5 text-xs text-fg-3">
+    <div className="pointer-events-none absolute right-3 bottom-3 flex max-w-[calc(100%-150px)] flex-wrap items-center gap-x-3 gap-y-0.5 rounded-md border border-line-strong bg-surface/95 px-2.5 py-1.5 text-xs text-fg-3">
       <span className="flex items-center gap-1.5">
         <svg width="22" height="6" aria-hidden>
           <path d="M1 3h20" stroke="#6b7277" strokeWidth="1.6" />
