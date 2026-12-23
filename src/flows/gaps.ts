@@ -41,6 +41,12 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
   const spans = steps.flatMap((s) => s.spans);
   const spanById = new Map(spans.map((s) => [`${s.traceId}:${s.spanId}`, s]));
   const parentOf = (s: Span) => spanById.get(`${s.traceId}:${s.parentSpanId}`);
+  /** The spans that `s` is in. */
+  const around = (s: Span) => {
+    const outer = new Set<Span>();
+    for (let up = parentOf(s); up && !outer.has(up); up = parentOf(up)) outer.add(up);
+    return outer;
+  };
 
   /** The library that made a span says more than the kind of a service that a Makefile starts. */
   const languageOf = (s: Span): Language | undefined =>
@@ -52,17 +58,23 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
    * was given, so what comes of that hangs under the same span as `added`. So does the rest of its own
    * job, which looks like the next job of a worker that reads both lists; what can't be told is no gap.
    */
-  const isContinued = (added: Span, pops: Span[] = []) =>
-    spans.some((s) => {
+  const isContinued = (added: Span, pops: Span[] = []) => {
+    const outer = around(added);
+    return spans.some((s) => {
       const parent = parentOf(s);
       if (!parent || s === added || s.startMs < added.startMs) return false;
       const isBeside = parent === parentOf(added);
       if (!isBeside && parent.service !== added.service) return false;
       // Called services and readers of other queues got the trace another way.
       if (s.kind === "server" || (parent.kind === "producer" && (!isBeside || s.kind === "consumer"))) return false;
-      // One service can be its own worker. The request waits for its own work, but not for that of a worker.
-      return s.service !== parent.service || pops.some((t) => t.service === s.service) || endOf(s) > endOf(parent) + CLOCK_MS;
+      if (s.service !== parent.service) return true;
+      // One service can be its own worker. Its job hangs under a span that `added` is in too, unlike a call that a
+      // library reports inside a span of its own, such as S3's.
+      if (!outer.has(parent)) return false;
+      // Work that outlasts the request may be such a job, or just work that the request doesn't wait for.
+      return pops.length ? pops.some((t) => t.service === s.service) : endOf(s) > endOf(parent) + CLOCK_MS;
     });
+  };
 
   /** Whether a list is cut to its latest items, as a history is. */
   const isCut = (key: string | undefined) =>

@@ -226,6 +226,10 @@ finally:
       // When another one took it, that is the request's own work.
       expect(findGaps(slow, {}, { taken: [pop("worker")] })).toHaveLength(1);
       expect(findGaps(slow, {})).toHaveLength(1);
+      // Also when the request didn't wait for it.
+      const quick = answeredAt(named("SET").startMs + 5);
+      expect(findGaps(quick, {}, { taken: [pop("worker")] })).toHaveLength(1);
+      expect(findGaps(quick, {}, { taken: [pop("api")] })).toEqual([]);
     });
 
     it("isn't seen in a command the request waited for, although Node's clock can make that seem to end later", () => {
@@ -235,6 +239,41 @@ finally:
       const cached = command("SET cache x", { parentSpanId: "http", startMs: 1002, durationMs: 0.81 });
       expect(gapsOf([request, push, cached])).toHaveLength(1);
     });
+  });
+
+  it("isn't continued by a call that a library reports inside a span of its own", () => {
+    // As Node measured it: S3's span ends once it has the headers, and its request once the body was read.
+    const request = span({ spanId: "http", kind: "server", startMs: 1000, durationMs: 48.5, attributes: { "http.request.method": "POST" } });
+    const push = command("LPUSH jobs [1 other arguments]", { parentSpanId: "http", startMs: 1000, durationMs: 2.28 });
+    const s3 = span({ spanId: "s3", parentSpanId: "http", name: "S3.GetObject", startMs: 1003, durationMs: 2.84, attributes: { "rpc.system": "aws-api" } });
+    const get = span({ parentSpanId: "s3", name: "GET", startMs: 1004, durationMs: 42.71, attributes: { "http.request.method": "GET" } });
+    expect(gapsOf([request, push, s3, get])).toHaveLength(1);
+  });
+
+  it("isn't continued by work that came by another queue", () => {
+    const request = span({ spanId: "http", kind: "server", durationMs: 50, attributes: { "http.request.method": "POST", "http.route": "/jobs" } });
+    const push = command("LPUSH jobs [1 other arguments]", { parentSpanId: "http", startMs: 1001 });
+    // A service that was called has a list of its own, with the lines.
+    const call = span({ spanId: "call", parentSpanId: "http", startMs: 1010, attributes: { "http.request.method": "POST", "server.address": "billing" } });
+    const billing = span({
+      spanId: "billing",
+      parentSpanId: "call",
+      kind: "server",
+      service: "billing",
+      startMs: 1011,
+      attributes: { "http.request.method": "POST" },
+    });
+    const theirs = command("LPUSH invoice-jobs [1 other arguments]", { service: "billing", parentSpanId: "billing", startMs: 1012 });
+    const work = command("SET done yes", { service: "mailer", parentSpanId: "billing", startMs: 1030 });
+    const steps = buildJourney([request, push, call, billing, theirs, work], [T1]);
+    expect(findGaps(steps, {}).map((gap) => textOf(steps, gap))).toEqual(["added an item to jobs in redis"]);
+
+    // The trace was taken from an SQS message by hand, so the work hangs under the span that sent it.
+    const sqs = recorded("sqs-continued");
+    const server = sqs.find((s) => s.kind === "server")!;
+    const beside = { ...push, traceId: server.traceId, parentSpanId: server.spanId, startMs: server.startMs };
+    const both = journeyOf([...sqs, beside]);
+    expect(findGaps(both, {}).map((gap) => textOf(both, gap))).toEqual(["added an item to jobs in redis"]);
   });
 
   it("reading a list, or work of the same service that goes on after it, isn't a gap or the end of one", () => {
@@ -263,6 +302,8 @@ finally:
     const push = command("LPUSH jobs [1 other arguments]", { parentSpanId: "own", startMs: 1006 });
     expect(gapsOf([request, own, push])).toHaveLength(1);
     expect(gapsOf([request, own, push, command("SET done yes", { service: "worker", parentSpanId: "http", startMs: 1020 })])).toEqual([]);
+    // Also when the service is its own worker: this outlasts the request.
+    expect(gapsOf([request, own, push, command("SET done yes", { parentSpanId: "http", startMs: 1048 })])).toEqual([]);
   });
 
   it("many items for one list are one gap, under the first", () => {
