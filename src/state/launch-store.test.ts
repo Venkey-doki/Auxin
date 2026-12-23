@@ -1279,28 +1279,113 @@ describe("ready: containers", () => {
     }
   });
 
-  it("compose: isn't failed over an empty answer when it may have been told to use another project", async () => {
-    for (const [command, outside] of [
+  /**
+   * Runs a test for commands that may have been told to use another project than the one Compose is asked about. What it
+   * says then is nothing, or what was left behind when that one was last used.
+   */
+  async function inAnotherProject(test: (begin: (ready?: ReadyRule) => Promise<ReturnType<typeof start>>, what: string) => Promise<void>) {
+    const commands = [
       ["dotenv -e dev.env -- docker compose up", false],
       ["docker compose up", true], // its terminal may have a COMPOSE_PROJECT_NAME
-    ] as const) {
-      for (const crashed of [false, true]) {
-        const what = `${command} ${crashed}`;
+    ] as const;
+    for (const [command, outside] of commands) {
+      for (const left of [undefined, "done", "down"] as const) {
         useStore.setState({ runtime: {}, toasts: [] });
         rust.started = [];
-        await compose(undefined, command);
-        rust.containers = crashed ? { db: [] } : {};
-        rust.notUp = { db: "down" };
-        if (outside) startedOutside("db", (rust.pids.db = ++lastPid), command);
+        rust.ports.clear();
+        const begin = async (ready?: ReadyRule) => {
+          await compose(ready, command);
+          if (left) [rust.containers, rust.notUp] = [{ db: [] }, { db: left }];
+          if (outside) startedOutside("db", (rust.pids.db = ++lastPid), command);
+          return start();
+        };
+        await test(begin, `${command}, ${left}`);
+        stopAll();
+        ["db", "api"].forEach((id) => emit(id, "stopped"));
+      }
+    }
+  }
+
+  it("compose: isn't failed over what Compose says when it may have been told to use another project", async () => {
+    await inAnotherProject(async (begin, what) => {
+      const run = await begin();
+      await pass(59_000);
+      expect(rust.started, what).not.toContain("api");
+      await pass(3_500);
+      expect(run.result, what).toEqual({ status: "ready" });
+      const doubt = "Waiting for its containers. It's still running, so the start went on after 60 s.";
+      expect(toasts(), what).toEqual([["db may not be ready", doubt]]);
+    });
+  });
+
+  it("compose: nor when the command has finished by then", async () => {
+    await compose(undefined, "dotenv -- docker compose up -d");
+    rust.containers = { db: [] };
+    rust.notUp = { db: "down" };
+    const run = start();
+    await pass(100);
+    emit("db", "exited", 0);
+    await pass(63_000);
+    expect(run.result).toEqual({ status: "ready" });
+    const doubt = "Waiting for its containers. It finished without an error, so the start went on after 60 s.";
+    expect(toasts()).toEqual([["db may not be ready", doubt]]);
+  });
+
+  it("compose: with a port rule, goes by the port when it may have been told to use another project", async () => {
+    const rule: ReadyRule = { kind: "port", port: 5433 };
+    await inAnotherProject(async (begin, what) => {
+      const run = await begin(rule);
+      await pass(5_000);
+      expect(rust.started, what).not.toContain("api");
+      taken(5433); // by Docker
+      await pass(300);
+      expect(rust.started, what).toContain("api");
+      await pass(2_300);
+      expect(run.result, what).toEqual({ status: "ready" });
+      expect(toasts(), what).toEqual([]);
+    });
+    // The user has said where it will be, so that is no guess.
+    await inAnotherProject(async (begin, what) => {
+      const run = await begin(rule);
+      await pass(60_300);
+      expect(run.result, what).toMatchObject({ why: "db didn't become ready in 60 s. Waiting for port 5433." });
+    });
+  });
+
+  it("compose: with a port rule, still goes by a container that has the port", async () => {
+    await compose({ kind: "port", port: 5433 }, "dotenv -- docker compose up");
+    rust.containers = { db: [[5433, 5432]] };
+    rust.notUp = { db: "down" }; // it keeps crashing
+    taken(5433);
+    const run = start();
+    await pass(5_000);
+    expect(rust.started).toEqual(["db"]);
+    rust.notUp = {};
+    await pass(2_600);
+    expect(run.result).toEqual({ status: "ready" });
+  });
+
+  it("compose: with a port rule, one that was left running is no other program's, as far as we know", async () => {
+    for (const [command, containers] of [
+      ["dotenv -- docker compose up", {}],
+      ["podman compose up", null],
+      ["export COMPOSE_PROJECT_NAME=shop && docker compose up", null],
+    ] as [string, typeof rust.containers][]) {
+      for (const theirs of [false, true]) {
+        useStore.setState({ runtime: {}, toasts: [] });
+        rust.started = [];
+        rust.ports.clear();
+        await compose({ kind: "port", port: 5433 }, command);
+        rust.containers = containers;
+        taken(5433);
         const run = start();
-        await pass(59_000);
-        expect(rust.started, what).not.toContain("api");
-        await pass(3_500);
-        const why = "db didn't become ready in 60 s. Waiting for its containers.";
-        if (crashed) expect(run.result, what).toMatchObject({ why });
-        else expect(run.result, what).toEqual({ status: "ready" });
-        const doubt = ["db may not be ready", "Waiting for its containers. It's still running, so the start went on after 60 s."];
-        expect(toasts(), what).toEqual([crashed ? ["Couldn't start all of Shop", `${why.slice(0, -1)}. Not started: api`] : doubt]);
+        await pass(1_700);
+        expect(rust.started, command).toEqual(["db"]);
+        // Compose gives up soon if the port isn't free.
+        if (theirs) emit("db", "crashed", 1);
+        await pass(3_000);
+        const why = "db crashed with exit code 1. Port 5433 is already in use by another program";
+        expect(run.result, command).toEqual(theirs ? { status: "failed", serviceId: "db", why, notStarted: ["api"] } : { status: "ready" });
         stopAll();
         ["db", "api"].forEach((id) => emit(id, "stopped"));
       }

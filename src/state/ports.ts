@@ -216,13 +216,14 @@ export function lackedPort({ told, named, last, refused, taken, open, own }: Loo
 }
 
 /**
- * Whether a service that has been running all this time may well be up: we don't know for sure of a port it was told to
- * use, or of its containers, so all that speaks against it is a guess. Not if it's plain that it couldn't have a port.
+ * Whether a service on automatic that hasn't crashed in all this time may well be up: we don't know for sure of a port
+ * it was told to use, or of its containers, so all that speaks against it is a guess. Not if it's plain that it couldn't
+ * have a port.
  */
-export function mayBeUp(look: Look): boolean {
+export function mayBeUp(look: Look, finished: boolean): boolean {
   const { told, containers, outside, certain, own } = look;
-  const known = outside ? Object.keys(containers ?? {}).length : told.length || containers;
-  if (known) return false;
+  if (containers) return outside; // Compose may have been asked about another project
+  if (finished || (told.length && !outside)) return false;
   return !certain || own.length > 0 || lackedPort(look) === undefined;
 }
 

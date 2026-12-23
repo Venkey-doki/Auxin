@@ -877,6 +877,9 @@ function whyDown({ id, name }: Service): string | null {
   return r.status === "stopping" || r.status === "stopped" ? `${name} was stopped` : null;
 }
 
+/** How long ago a service began to run. */
+const upFor = (r: Runtime) => (r.status === "starting" ? 0 : Date.now() - (r.startedAt ?? 0));
+
 /** Starts a service unless it's up already. Returns why it couldn't, if so. */
 async function startInOrder(svc: Service, rule: ReadyRule, signal: AbortSignal): Promise<string | null> {
   const { id, name } = svc;
@@ -916,7 +919,6 @@ async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal): Pr
     rule = latestRun.get(id)?.other ? { kind: "delay", ms: ALIVE_MS } : { kind: "auto" };
   }
   let began = Date.now();
-  const upFor = (r: Runtime) => (r.status === "starting" ? 0 : Date.now() - (r.startedAt ?? 0));
   // Up for longer than we'd wait: it counts as ready, as its log may no longer go back that far.
   if (rule.kind !== "exit" && get().runtime[id].status === "running" && upFor(get().runtime[id]) >= READY_LIMIT_MS) return null;
 
@@ -961,8 +963,8 @@ async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal): Pr
     if (rule.kind !== "delay" && Date.now() - began >= READY_LIMIT_MS) {
       let what = rule.kind === "log" ? `Waiting for its log to say "${rule.text}".` : "Waiting for it to finish.";
       if (look) what = lacked != null ? `${await look.inUse(lacked)}.` : whyNotUp(look);
-      if (look && r.status === "running" && mayBeUp(look)) {
-        const doubt = `${what} It's still running, so the start went on after ${READY_LIMIT_MS / 1000} s.`;
+      if (look && auto && r.status !== "starting" && mayBeUp(look, finished)) {
+        const doubt = `${what} It${finished ? " finished without an error" : "'s still running"}, so the start went on after ${READY_LIMIT_MS / 1000} s.`;
         toast("info", `${name} may not be ready`, doubt);
         // The toast is gone within seconds.
         systemLog(id, `It may not be ready. ${doubt}`);
@@ -977,10 +979,13 @@ async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal): Pr
 /** Sees which of the ports a service may be on are open, and which it listens on itself. */
 async function lookAt(svc: Service, rule: ReadyRule): Promise<Look> {
   const expected = expectedPorts(svc, rule);
-  const { told, named, last, refused, taken } = expected;
+  const { told, named, last, refused, taken, outside } = expected;
   const pids = Object.values(get().runtime).flatMap((r) => (isLive(r) && r.pid ? [r.pid] : []));
   const ofCompose = latestRun.get(svc.id)?.other ? undefined : containersOf(svc);
-  const [containers, { open, listening }] = await Promise.all([ofCompose, lookAtPorts([...told, ...named, ...last], pids)]);
+  const [answer, { open, listening }] = await Promise.all([ofCompose, lookAtPorts([...told, ...named, ...last], pids)]);
+  // If Compose may have been asked about another project, and knows nothing of the port in a port rule, it can't say.
+  const knows = Object.values(answer ?? {}).some(({ ports }) => ports?.some(([port]) => told.includes(port)));
+  const containers = answer && outside && told.length && !knows ? null : answer;
   const { runtime } = get();
   const portsOf = (id: string) => {
     const r = runtime[id];
@@ -1000,15 +1005,20 @@ async function lookAt(svc: Service, rule: ReadyRule): Promise<Look> {
 
   // When it can't be told what a service listens on, or it has finished and may have left something running,
   // all there is to go by is that a port is open and no other service has it.
-  const finished = runtime[svc.id]?.status === "exited";
+  const its = runtime[svc.id];
+  const finished = its?.status === "exited";
   const before = latestRun.get(svc.id)?.before;
   // A port in the log of one that has finished may also be what it waited for.
   const left = (p: number) => !before?.has(p) && !others.some((s) => runtime[s.id]?.port === p);
   // If no error says which port the system refused, it's the one the service was told to use, unless its log names that.
   const vague = refused.size === 1 && refused.has(0);
-  const lost = (p: number) => taken.includes(p) || refused.get(p) === false || (vague && told.includes(p) && !named.includes(p));
+  // Docker has the ports of a compose project. If Compose can't say which, one that was open before may be that of a
+  // container left running. If another program has it, the command soon fails.
+  const unsaid = containers === null && its?.status !== "crashed";
+  const tooSoon = (p: number) => unsaid && isLive(its) && upFor(its) < ALIVE_MS && (before?.has(p) ?? true);
+  const lost = (p: number) => taken.includes(p) || refused.get(p) === false || (vague && told.includes(p) && !named.includes(p)) || tooSoon(p);
   const likely = [...told, ...(finished ? named.filter(left) : named)].filter((p) => open.includes(p) && !holder(p) && !lost(p));
-  const seen = finished ? null : portsOf(svc.id);
+  const seen = finished || unsaid ? null : portsOf(svc.id);
   const own = containers ? Object.values(containers).flatMap(({ ports }) => ports?.map(([outside]) => outside) ?? likely) : (seen ?? likely);
   return { ...expected, open, own, certain: seen !== null, containers, wanted: composeUp(svc.command)?.services ?? [], inUse };
 }
@@ -1034,18 +1044,18 @@ function nextLook(id: string, signal: AbortSignal): Promise<void> {
 
 /** Where a service will be listening, as far as its rule goes by that. */
 function expectedPorts(svc: Service, rule: ReadyRule): Expected {
-  const none: Expected = { told: [], named: [], last: [], refused: new Map(), taken: [], outside: false };
-  if (rule.kind === "port") return { ...none, told: [rule.port] };
-  // Docker is asked which ports a compose project has; its log only knows the ones inside.
-  if (rule.kind !== "auto") return none;
   const { status, external } = get().runtime[svc.id] ?? {};
   const compose = composeUp(svc.command);
-  if (compose) return { ...none, outside: !!(external || compose.wrapped) };
+  const none: Expected = { told: [], named: [], last: [], refused: new Map(), taken: [], outside: !!(external || compose?.wrapped) };
+  if (rule.kind === "port") return { ...none, told: [rule.port] };
+  // Docker is asked which ports a compose project has; its log only knows the ones inside.
+  if (rule.kind !== "auto" || compose) return none;
   const published = publishedPorts(svc.command);
-  if (published) return { ...none, told: published.map(([outside]) => outside) };
+  if (published) return { ...none, told: published.map(([outside]) => outside), outside: false };
   const list = (port: number | null | undefined) => (port ? [port] : []);
   const run = latestRun.get(svc.id);
   return {
+    ...none,
     told: list(setPort(svc)),
     // What a service names before it crashes may be something it uses.
     named: status === "crashed" ? [] : [...(run?.named ?? [])],
@@ -1053,7 +1063,6 @@ function expectedPorts(svc: Service, rule: ReadyRule): Expected {
     last: status === "exited" ? [] : list(activeWorkspace()?.overrides[svc.id]?.lastPort),
     refused: run?.refused ?? none.refused,
     taken: status === "exited" ? [...(run?.taken ?? [])] : [],
-    outside: !!external,
   };
 }
 

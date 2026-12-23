@@ -51,12 +51,13 @@ A start fails when a service crashes, is stopped, isn't ready within 60 s (excep
 
 **When the system can't say** what a service listens on (Windows, no `lsof`, or work done by processes elsewhere: Docker inside a script, Gradle's daemon, `sudo`), an open port counts as its own if it was told to use it or its log names it, unless another service is known to have it or the system refused it. This is weaker: a port that something else opens during the start counts too.
 
-**When Compose can't say,** staying up for 2 s has to do: with `podman compose`, on Windows, without `ps --orphans`, and for a command only a shell can read (`cd infra && …`, `export TAG=dev && …`, `-f $DIR/…`). If another program runs the command (`dotenv -- docker compose up`), or a terminal outside Auxin does, Auxin may ask about the wrong project. That Compose knows of no containers is then only a hint.
+**When Compose can't say,** staying up for 2 s has to do: with `podman compose`, on Windows, without `ps --orphans`, and for a command only a shell can read (`cd infra && …`, `export TAG=dev && …`, `-f $DIR/…`). If another program runs the command (`dotenv -- docker compose up`), or a terminal outside Auxin does, Auxin may ask about the wrong project. That none of its containers run is then only a hint: automatic waits for one, and goes on after 60 s, also if the command has finished with code 0. A `port` rule goes by the port being open in all these cases. If it was open before the start, it counts once the command has run for 2 s: it may belong to containers left running, and Compose soon fails if it belongs to another program.
 
 What needs a rule of its own:
 
 - A command that keeps running while a daemon it started has the port: `log` or `delay`.
 - A service that opens its own port more than 10 s after one for metrics: `port`.
+- A compose command that another program, or a terminal outside Auxin, has use another project: `port`. On automatic, each start takes 60 s.
 - A job whose log says that a port is "in use", or something "already running" there, although that's fine: `exit`.
 
 ## 2. Files and storage
