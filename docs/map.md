@@ -10,7 +10,7 @@ The **Map** screen (sidebar, under Running now) shows every service in the works
 | **Observed** | What runs showed: a request traced through two services' logs, an open TCP connection between them, or OpenTelemetry spans, which also show databases, caches and queues | `.auxin/runs/observed.json` | no |
 | **Your edits** | Links you added or kept, links and nodes you removed, nodes you added, positions | `.auxin/topology.json` | yes |
 
-Your edits win: a removed link or node stays removed however often it's found again, until you bring it back from the list on the Map screen.
+Your edits win: a removed link or node stays removed however often it's found again, until you bring it back from the list on the Map screen. Removals go by [name](#when-a-name-changes).
 
 `observed.json` only holds what the next run would show again, so if it can't be read, it is ignored and written anew.
 
@@ -32,17 +32,23 @@ When a service sends OpenTelemetry spans, the databases, caches and queues in th
 
 A broker (RabbitMQ, Kafka) is one node, whatever its queues are called. Cloud queues (SQS, SNS, Pub/Sub) share one address, so each is a node of its own; with a local emulator that is on the map, such as LocalStack, they are the emulator's node. A call that names no queue, such as listing them, adds nothing.
 
-A node only traces showed goes away when it wasn't seen for 7 days. Keeping a link to it saves the node in `topology.json` too, so both stay. When discovery finds a server with that address or container name later, for example in a new compose file, the node and your link become the one it found; `topology.json` isn't changed. If you remove a node or a link, it stays removed, also when a trace or a file shows that server under another name.
+A node only traces showed goes away when it wasn't seen for 7 days. Keeping a link to it saves the node in `topology.json` too, so both stay.
 
 ### Which node a server is
 
 The same server goes by several names. Auxin takes it for the first of these:
 
-1. **The node with its address or name.** All names of this machine count as one (`localhost`, `127.0.0.1`, `host.docker.internal`, a socket), and a missing port is the technology's usual one. A container has every port it publishes, and its compose, container or Kubernetes name. A model's provider has only its name. If you added a node with that address, it's that one.
-2. **The only node it can be**, if no other server can be that node too. A server whose address no span tells can be any node of its technology. One at `localhost` can be a container whose port there isn't known. A server on MongoDB Atlas can be any cluster in its domain. And a node you added with just a technology's name (`Redis`) can be a server anywhere.
-3. **A node of its own.** Two addresses are two servers, because one that is shown twice does less harm than one that is missing. That goes for a container name that no file mentions, and for this machine's own address in your network (`192.168.…`).
+1. **The only node with its address or name.** All names of this machine count as one (`localhost`, `127.0.0.1`, `host.docker.internal`, a socket), and a missing port is the technology's usual one. A container has every port it publishes and its compose, container or Kubernetes name; a model's provider has only its name. A node you added with that address and port goes first.
+2. **The only node it can be**, if no other server can be that node too. A server at `localhost` can be a container whose port there isn't known, one on MongoDB Atlas a cluster in its domain, and one whose address no span tells any node of its technology. A node you added with just a technology's name (`Redis`) can be any of its servers.
+3. **A node of its own.** Showing a server twice does less harm than hiding one, so two addresses are two servers. That includes a container name that no file mentions and this machine's own address in your network (`192.168.…`).
 
-Step 2 is a guess, so it's made anew whenever the map changes and never saved: `observed.json` keeps the address a run showed, also when a file names that server.
+Step 2 is a guess, made anew whenever the map changes and never saved: `observed.json` keeps the address a run showed.
+
+### When a name changes
+
+- **What you kept** becomes the node that a file gives that address or container name. `topology.json` isn't changed.
+- **What you removed** goes by its name on the map. The same server under another name is shown, with its links: you may have removed a duplicate, or added it by hand under a better name.
+- **A link you removed** also goes by the address runs recorded, so it stays removed when a file names that server. A link that a file shows under the new name is another one.
 
 ## How links are drawn
 

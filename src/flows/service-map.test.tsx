@@ -283,6 +283,18 @@ describe("what a request used, on the map", () => {
     expect(useMap.getState().file).toMatchObject({ nodes: [{ key: "redis@localhost:6379" }], edges: [{ from: "gw", to: "redis@localhost:6379" }] });
   });
 
+  it("a link you kept can be removed here under the name that a file gave its server since", () => {
+    const kept = { nodes: [{ key: "redis@localhost:6379", kind: "cache" as const, label: "redis", endpoint: "localhost:6379" }] };
+    const edges = [{ from: "gw", to: "redis@localhost:6379", kind: "cache" as const }];
+    act(() => useMap.setState({ file: { ...emptyTopology(), ...kept, edges }, discovery: { nodes: [redis("cache", "localhost:6379")], edges: [] } }));
+    used("a", { spans: [server, get], journeyState: "done" });
+    const click = (el: Element) => act(() => void el.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    click(host.querySelector('[aria-label^="gw to cache"]')!);
+    click([...host.querySelectorAll("button")].find((b) => b.textContent.trim() === "Remove")!);
+    expect(links()).not.toContain("gw to cache");
+    expect(useMap.getState().file).toMatchObject({ edges: [], removed: ["gw→cache"] });
+  });
+
   it("tells a server from a service of the flow with the same name", () => {
     act(() => useMap.setState({ observed: [], discovery: { nodes: [redis("worker")], edges: [] } }));
     // The service's own key is its folder, so both are on the project map.

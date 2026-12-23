@@ -1,5 +1,5 @@
 /**
- * Which node a server is, played the way it happens in a project.
+ * Which node a server is, and what removing one means, played the way it happens in a project.
  * The rule these check is in docs/map.md, "Which node a server is".
  */
 import { describe, expect, it } from "vitest";
@@ -76,12 +76,12 @@ function project() {
       observed = [];
       ran.length = 0;
     },
-    /** Remove, Keep link and Add a node, as the Map screen does them. Only what it shows can be removed or kept. */
+    /** Remove, Keep link, Add a node and Bring back, as the Map screen does them. Only what it shows can be removed or kept. */
     remove(what: string) {
       const { nodes, edges } = merge();
       expect([...nodes.map((n) => n.key), ...edges.map(edgeKey)]).toContain(what);
       const [from, to] = ends(what);
-      file = to ? removeEdge(file, from, to) : removeNode(file, what);
+      file = to ? removeEdge(file, from, to, nodes) : removeNode(file, what, nodes);
     },
     keep(link: string) {
       const { nodes, edges } = merge();
@@ -90,6 +90,10 @@ function project() {
     },
     add(label: string, kind: NodeKind, endpoint?: string) {
       file = addNode(file, { key: label.toLowerCase().replace(" ", "-"), kind, label, ...(endpoint ? { endpoint } : {}) });
+    },
+    bringBack(what: string) {
+      expect(file.removed).toContain(what);
+      file = { ...file, removed: file.removed.filter((k) => k !== what) };
     },
     /** The map: its nodes that aren't services, and its links. */
     get map() {
@@ -195,6 +199,15 @@ describe("two addresses are two servers", () => {
     expect(p.map).toEqual({ nodes: ["cache", other], links: [`worker→${other}`] });
   });
 
+  it("two names of a Kubernetes service, as long as only runs show them", () => {
+    const [short, full] = ["redis@cache:6379", "redis@cache.default.svc.cluster.local:6379"];
+    const p = project();
+    p.run(`api→${short}`, `worker→${full}`);
+    expect(p.map.links).toEqual([`api→${short}`, `worker→${full}`]);
+    p.files([env(short)]);
+    expect(p.map).toEqual({ nodes: [short], links: [`api→${short}`, `worker→${short}`] });
+  });
+
   it("two here, when either can be the container whose port isn't known", () => {
     for (const files of [[], [env("redis@localhost:6380")]]) {
       const p = project();
@@ -217,10 +230,204 @@ describe("two addresses are two servers", () => {
     });
   });
 
+  it("one here, when two containers publish its port, as in a compose file for tests, also after you removed one", () => {
+    const p = project();
+    p.files([container("db", "postgres", [5432], "my-db"), container("db-test", "postgres", [5432], "my-db")]);
+    p.run("api→postgres@localhost:5432", "worker→postgres@db:5432", "web→postgres@my-db:5432");
+    const own = ["api→postgres@localhost:5432", "web→postgres@my-db:5432"];
+    expect(p.map).toEqual({ nodes: ["db", "db-test", "postgres@localhost:5432", "postgres@my-db:5432"], links: [...own, "worker→db"] });
+    p.remove("db");
+    expect(p.map.links).toEqual(own);
+  });
+
+  it("one here, when you added two nodes with its address", () => {
+    const p = project();
+    p.add("Main cache", "cache", "localhost:6379");
+    p.add("Cache", "cache", "127.0.0.1:6379");
+    p.run("api→redis@localhost:6379");
+    expect(p.map).toEqual({ nodes: ["cache", "main-cache", "redis@localhost:6379"], links: ["api→redis@localhost:6379"] });
+    // A file does say which it is.
+    p.files([container("redis", "redis", [6379])]);
+    expect(p.map).toEqual({ nodes: ["cache", "main-cache", "redis"], links: ["api→redis"] });
+  });
+
   it("one you added with its address, and a container that has the name you gave it", () => {
     const p = project();
     p.add("Cache", "cache", "10.0.0.5:6379");
     p.run("api→redis@cache:6379", "worker→redis@10.0.0.5:6379");
     expect(p.map).toEqual({ nodes: ["cache", "redis@cache:6379"], links: ["api→redis@cache:6379", "worker→cache"] });
+  });
+});
+
+describe("what you removed", () => {
+  it("a link stays removed when a file names the server later, until you bring it back", () => {
+    const p = project();
+    p.run("api→redis@localhost:6379");
+    p.remove("api→redis@localhost:6379");
+    p.files([container("cache", "redis", [6379])]);
+    p.run("api→redis@localhost:6379");
+    expect(p.map).toEqual({ nodes: ["cache"], links: [] });
+    p.bringBack("api→redis@localhost:6379");
+    expect(p.map.links).toEqual(["api→cache"]);
+  });
+
+  it("a link stays removed when its server is only taken for another one now", () => {
+    const p = project();
+    p.run("api→redis");
+    p.remove("api→redis@redis");
+    p.files([container("cache", "redis", [6379])]);
+    p.run("worker→redis");
+    expect(p.map).toEqual({ nodes: ["cache"], links: ["worker→cache"] });
+  });
+
+  it("a node with a file's name stays removed, by whichever address runs show it", () => {
+    const p = project();
+    p.files([container("cache", "redis", [6379])], ["api→cache"]);
+    p.remove("cache");
+    p.run("api→redis@localhost:6379", "worker→redis@cache:6379");
+    expect(p.map).toEqual({ nodes: [], links: [] });
+  });
+
+  it("a node that a file shows under another name isn't the one you removed, and has all its links", () => {
+    const p = project();
+    p.run("api→redis@localhost:6379");
+    p.remove("redis@localhost:6379");
+    expect(p.map).toEqual({ nodes: [], links: [] });
+    p.files([container("cache", "redis", [6379])], ["worker→cache"]);
+    expect(p.map).toEqual({ nodes: ["cache"], links: ["api→cache", "worker→cache"] });
+  });
+
+  it("removing a duplicate never takes the real node with it, once Auxin knows they are one", () => {
+    // A version that knew only the first port showed RabbitMQ twice, and so does a port that can't be read.
+    for (const [real, duplicate] of [
+      [container("rabbitmq", "rabbitmq", [15672, 5672]), "rabbitmq@localhost:5672"],
+      [container("cache", "redis", [6379]), "redis@localhost:6379"],
+    ] as const) {
+      const p = project();
+      p.files([{ ...real, ports: [], endpoint: null }, env(duplicate)], [`api→${duplicate}`, `worker→${real.key}`]);
+      p.run(`web→${duplicate}`);
+      const left = p.map.nodes;
+      expect(left).toEqual([real.key, duplicate]);
+      p.remove(duplicate);
+      expect(p.map).toEqual({ nodes: [real.key], links: [`worker→${real.key}`] });
+      p.files([real], [`api→${real.key}`, `worker→${real.key}`]);
+      expect(p.map).toEqual({ nodes: [real.key], links: [`api→${real.key}`, `web→${real.key}`, `worker→${real.key}`] });
+    }
+  });
+
+  it("removing a duplicate link never hides the one that a file shows", () => {
+    const p = project();
+    p.files([container("cache", "redis"), env("redis@localhost:6379")], ["api→redis@localhost:6379"]);
+    p.run("api→redis@localhost:6379");
+    p.remove("api→redis@localhost:6379");
+    p.files([container("cache", "redis", [6379])], ["api→cache"]);
+    expect(p.map).toEqual({ nodes: ["cache"], links: ["api→cache"] });
+  });
+
+  it.each([
+    ["only runs showed", [], "redis@localhost:6379"],
+    ["a .env file names", [env("redis@localhost:6379")], "redis@localhost:6379"],
+    ["compose names", [container("cache", "redis", [6379])], "cache"],
+  ])("a server that %s gets its links back when you add it by hand under a better name", (_, files, key) => {
+    const p = project();
+    p.files(files);
+    p.run("api→redis@localhost:6379");
+    p.remove(key);
+    p.add("Main cache", "cache", "localhost:6379");
+    expect(p.map).toEqual({ nodes: ["main-cache"], links: ["api→main-cache"] });
+    p.run("worker→redis@localhost:6379");
+    expect(p.map).toEqual({ nodes: ["main-cache"], links: ["api→main-cache", "worker→main-cache"] });
+    // Removing yours leaves what was found, as before you added it.
+    p.remove("main-cache");
+    p.bringBack(key);
+    expect(p.map).toEqual({ nodes: [key], links: [`api→${key}`, `worker→${key}`] });
+  });
+
+  it("a removal goes by the name on the map, so a renamed container is shown again", () => {
+    const p = project();
+    p.files([container("cache", "redis", [6379])]);
+    p.run("api→redis@localhost:6379");
+    p.remove("api→cache");
+    expect(p.map.links).toEqual([]);
+    p.files([container("redis-cache", "redis", [6379])]);
+    expect(p.map).toEqual({ nodes: ["redis-cache"], links: ["api→redis-cache"] });
+  });
+
+  it.each(["api→cache", "cache"])("removing what you kept under another name also takes it out of your file: %s", (what) => {
+    const p = project();
+    p.run("api→redis@localhost:6379");
+    p.keep("api→redis@localhost:6379");
+    const compose = container("cache", "redis", [6379]);
+    p.files([compose]);
+    p.remove(what);
+    expect(p.map.links).toEqual([]);
+    p.forgetRuns();
+    // On a git branch without the compose file.
+    p.files([]);
+    expect(p.map.links).toEqual([]);
+    p.files([compose]);
+    expect(p.map).toEqual({ nodes: what === "cache" ? [] : ["cache"], links: [] });
+  });
+});
+
+describe("what you keep", () => {
+  it("can be removed again, also when you added a node with the same address", () => {
+    const p = project();
+    p.files([env("redis@localhost:6379")], ["api→redis@localhost:6379"]);
+    p.keep("api→redis@localhost:6379");
+    p.add("Main cache", "cache", "localhost:6379");
+    p.remove("api→redis@localhost:6379");
+    expect(p.map).toEqual({ nodes: ["main-cache", "redis@localhost:6379"], links: [] });
+  });
+
+  it("is shown when you had removed it before, also under another name", () => {
+    const p = project();
+    const compose = container("cache", "redis", [6379]);
+    p.files([compose]);
+    p.run("api→redis@localhost:6379");
+    p.remove("cache");
+    // On a git branch without the compose file.
+    p.files([]);
+    p.keep("api→redis@localhost:6379");
+    p.files([compose]);
+    expect(p.map).toEqual({ nodes: ["cache"], links: ["api→cache"] });
+  });
+});
+
+describe("a model's provider is a node like any other", () => {
+  const provider = "ext:anthropic";
+
+  it("it stays removed, and so does a link to it, until you bring it back", () => {
+    for (const what of [provider, `api→${provider}`]) {
+      const p = project();
+      p.run(`api→${provider}`);
+      p.remove(what);
+      p.run(`api→${provider}`);
+      expect(p.map.links).toEqual([]);
+      p.bringBack(what);
+      expect(p.map).toEqual({ nodes: [provider], links: [`api→${provider}`] });
+    }
+  });
+
+  it("it is the one you added with its name, also after you removed the one that runs showed", () => {
+    for (const remove of [false, true]) {
+      const p = project();
+      p.run(`api→${provider}`);
+      if (remove) p.remove(provider);
+      p.add("Anthropic", "external", "api.anthropic.com");
+      p.run(`worker→${provider}`, "worker→ext:openai");
+      expect(p.map).toEqual({ nodes: ["anthropic", "ext:openai"], links: ["api→anthropic", "worker→anthropic", "worker→ext:openai"] });
+      p.remove("anthropic");
+      if (remove) p.bringBack(provider);
+      expect(p.map.nodes).toEqual([provider, "ext:openai"]);
+    }
+  });
+
+  it("it stays with its link once you keep that", () => {
+    const p = project();
+    p.run(`api→${provider}`);
+    p.keep(`api→${provider}`);
+    p.forgetRuns();
+    expect(p.map).toEqual({ nodes: [provider], links: [`api→${provider}`] });
   });
 });

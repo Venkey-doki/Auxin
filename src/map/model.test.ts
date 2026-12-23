@@ -320,10 +320,11 @@ describe("what runs showed", () => {
 
     it("can be removed under its new name, and so can your link", () => {
       const seen = [used("api", redis)];
-      const unlinked = removeEdge(kept, "api", "cache");
+      const { nodes } = withDiscovery(composeRedis, seen, kept);
+      const unlinked = removeEdge(kept, "api", "cache", nodes);
       expect(conf(withDiscovery(composeRedis, seen, unlinked))).toEqual({});
       expect(conf(withDiscovery(composeRedis, seen, keepEdge(unlinked, "api", "cache", "cache")))).toEqual({ "api→cache": "manual" });
-      const gone = withDiscovery(composeRedis, seen, removeNode(kept, "cache"));
+      const gone = withDiscovery(composeRedis, seen, removeNode(kept, "cache", nodes));
       expect([infra(gone), conf(gone)]).toEqual([[], {}]);
     });
 
@@ -357,27 +358,30 @@ describe("what you removed, once discovery finds it under another name", () => {
   };
   const none = emptyTopology();
 
-  it("a link stays removed, and so does a node", () => {
-    for (const seen of [[], [used("api")]]) {
-      expect(on(removeEdge(none, "api", "redis@localhost:6379"), seen)).toEqual({ infra: ["cache"], links: ["worker→cache"] });
-      // Containers use its name.
-      expect(on(removeEdge(none, "api", "redis@cache:6379"), seen)).toEqual({ infra: ["cache"], links: ["worker→cache"] });
-      expect(on(removeNode(none, "redis@localhost:6379"), seen)).toEqual({ infra: [], links: [] });
+  const all = { infra: ["cache"], links: ["api→cache", "worker→cache"] };
+
+  it("a link that runs show stays removed, whichever address of the server it had", () => {
+    // Containers use its name.
+    for (const n of [node("localhost:6379"), node("cache:6379")]) {
+      const seen = [used("api", n), used("web")];
+      expect(on(removeEdge(none, "api", n.key), seen, { nodes: [cache], edges: [] })).toEqual({ infra: ["cache"], links: ["web→cache"] });
     }
   });
 
-  it("nothing else goes with it: not another server, nor a container named like a queue", () => {
-    const all = { infra: ["cache"], links: ["api→cache", "worker→cache"] };
-    for (const key of ["redis@localhost:6380", "redis@10.0.0.6:6379", "redis@my-redis:6379", "sqs@cache", "kafka@cache", "redis@redis"])
-      expect(on(removeEdge(removeNode(none, key), "api", key))).toEqual(all);
+  it("nothing that a file shows goes with it: not that server, nor another one", () => {
+    const same = ["redis@localhost:6379", "redis@cache:6379"];
+    const others = ["redis@localhost:6380", "redis@10.0.0.6:6379", "redis@my-redis:6379", "sqs@cache", "kafka@cache", "redis@redis"];
+    for (const seen of [[], [used("api")]])
+      for (const key of [...same, ...others]) expect(on(removeEdge(removeNode(none, key), "api", key), seen)).toEqual(all);
   });
 
-  it("isn't back when a run's server is only taken for it", () => {
+  it("a link isn't back when a run's server is only taken for another one", () => {
     const only: Discovery = { nodes: [{ ...cache, endpoint: null }], edges: [] };
     for (const n of [node("localhost:6379"), node("redis")]) {
       expect(on(none, [used("api", n)], only).links).toEqual(["api→cache"]);
       expect(on(removeEdge(none, "api", n.key), [used("api", n), used("worker")], only)).toEqual({ infra: ["cache"], links: ["worker→cache"] });
-      expect(on(removeNode(none, n.key), [used("api", n)], only)).toEqual({ infra: ["cache"], links: [] });
+      // The node it's taken for isn't the one you removed.
+      expect(on(removeNode(none, n.key), [used("api", n)], only)).toEqual({ infra: ["cache"], links: ["api→cache"] });
     }
   });
 
@@ -393,7 +397,7 @@ describe("what you removed, once discovery finds it under another name", () => {
       now: Date.parse(NOW),
     });
     const kept = keepEdge(removeNode(none, "redis@localhost:6379"), "worker", "redis@cache:6379", "cache", nodes);
-    expect(on(kept, [used("api")])).toEqual({ infra: ["cache"], links: expect.arrayContaining(["worker→cache"]) });
+    expect(on(kept, [used("api")], { nodes: [cache], edges: [] })).toEqual(all);
   });
 });
 

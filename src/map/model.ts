@@ -8,7 +8,7 @@
  *   databases, caches and queues in their spans);
  * - your edits, saved in `.auxin/topology.json` and shared through git: links you
  *   added or kept, things you removed, nodes you added, and positions.
- * Your edits always win: a removed link stays removed however often it's found again.
+ * Your edits always win: what you removed stays removed however often it's found again under that name.
  */
 import { currentKey, endpointOf, isSeenOnly, sameNode } from "../flows/targets";
 import type { Service } from "../lib/types";
@@ -60,7 +60,7 @@ export interface TopologyFile {
   nodes: { key: string; kind: NodeKind; label: string; endpoint?: string }[];
   /** Links you added, or kept from what was found. */
   edges: { from: string; to: string; kind: EdgeKind }[];
-  /** Keys you removed: `a→b` for links, a node key for nodes. Never shown again. */
+  /** Keys you removed: `a→b` for links, a node key for nodes. Nothing with that key is shown again. */
   removed: string[];
   positions: Record<string, { x: number; y: number }>;
 }
@@ -190,14 +190,13 @@ export function mergeTopology(input: {
         evidence: [...n.evidence],
       });
   }
-  // Your edits name a server that a run showed by its address. Discovery can find the same one under another name.
+  // You can have kept a server by its address. Discovery can find the same one under another name.
   const found = [...nodes.values()];
   const rename = (key: string) => currentKey(key, found);
-  const renameEnds = (link: string) => link.split("→").map(rename).join("→");
   for (const n of file.nodes) {
     if (!nodes.has(rename(n.key))) nodes.set(n.key, { ...n, manual: true, evidence: [{ source: "manual", confidence: "manual", detail: "Added by you" }] });
   }
-  const removed = new Set(file.removed.flatMap((k) => [k, renameEnds(k)]));
+  const removed = new Set(file.removed);
   // Runs name a server by its address. Matched to the nodes above before removals, so that one you
   // removed is recognised instead of coming back under another name.
   const known = [...nodes.values()];
@@ -214,14 +213,12 @@ export function mergeTopology(input: {
     const { kind, label, tech } = o.node;
     if (!nodes.has(to)) nodes.set(to, { key: to, kind, label, tech, endpoint: endpointOf(o.node), manual: false, evidence: [] });
     nodes.get(to)!.evidence.push(evidence);
-    // What you removed isn't back either when a guess now takes it for another server.
-    return removed.has(o.to) || removed.has(edgeKey(o)) ? [] : [{ from: o.from, to, evidence }];
+    // A link you removed when its server went by its address stays removed now that a file gives it another name.
+    return removed.has(edgeKey(o)) ? [] : [{ from: o.from, to, evidence }];
   });
-  for (const k of file.removed) {
-    const now = renameEnds(k);
-    // It stays if you kept it by another of its addresses.
-    if (!file.nodes.some((n) => n.key === k || (now !== k && rename(n.key) === now))) nodes.delete(now);
-  }
+  // Only the node with that name, unless you kept it since. One that a file shows under another name is not what you
+  // removed, even when it has the same address: you may have removed a duplicate of it.
+  for (const k of removed) if (!file.nodes.some((n) => rename(n.key) === k)) nodes.delete(k);
 
   const edges = new Map<string, MapEdge>();
   const add = (from: string, to: string, kind: EdgeKind, evidence: Evidence[]) => {
@@ -235,12 +232,7 @@ export function mergeTopology(input: {
   };
   for (const e of discovery?.edges ?? []) add(e.from, e.to, e.kind, e.evidence);
   for (const o of seen) add(o.from, o.to, kindTo(nodes.get(o.to)?.kind), [o.evidence]);
-  for (const e of file.edges) {
-    const [from, to] = [rename(e.from), rename(e.to)];
-    // One you removed since is only listed as removed by its new name; the file still has the old one.
-    if ((from !== e.from || to !== e.to) && file.removed.includes(edgeKey({ from, to }))) continue;
-    add(from, to, e.kind, [{ source: "manual", confidence: "manual", detail: "Added or kept by you" }]);
-  }
+  for (const e of file.edges) add(rename(e.from), rename(e.to), e.kind, [{ source: "manual", confidence: "manual", detail: "Added or kept by you" }]);
 
   for (const e of edges.values()) {
     e.confidence = CONFIDENCE_ORDER.find((c) => e.evidence.some((x) => x.confidence === c)) ?? "inferred";
@@ -278,21 +270,24 @@ export function keepEdge(t: TopologyFile, from: string, to: string, kind: EdgeKi
   };
 }
 
-export function removeEdge(t: TopologyFile, from: string, to: string): TopologyFile {
+/** Removes a link. With the map's `nodes`, also when you kept it while its server had another name. */
+export function removeEdge(t: TopologyFile, from: string, to: string, nodes: MapNode[] = []): TopologyFile {
   const k = edgeKey({ from, to });
-  return { ...t, edges: t.edges.filter((e) => edgeKey(e) !== k), removed: t.removed.includes(k) ? t.removed : [...t.removed, k] };
+  const shownAs = (e: { from: string; to: string }) => edgeKey({ from: currentKey(e.from, nodes), to: currentKey(e.to, nodes) });
+  return { ...t, edges: t.edges.filter((e) => shownAs(e) !== k), removed: t.removed.includes(k) ? t.removed : [...t.removed, k] };
 }
 
 export function addNode(t: TopologyFile, node: TopologyFile["nodes"][number]): TopologyFile {
   return { ...t, nodes: [...t.nodes.filter((n) => n.key !== node.key), node], removed: t.removed.filter((r) => r !== node.key) };
 }
 
-/** Removes a node and every link you added to or from it. */
-export function removeNode(t: TopologyFile, key: string): TopologyFile {
+/** Removes a node and every link you added to or from it. With the map's `nodes`, also what you kept under another of its names. */
+export function removeNode(t: TopologyFile, key: string, nodes: MapNode[] = []): TopologyFile {
+  const isIt = (k: string) => currentKey(k, nodes) === key;
   return {
     ...t,
-    nodes: t.nodes.filter((n) => n.key !== key),
-    edges: t.edges.filter((e) => e.from !== key && e.to !== key),
+    nodes: t.nodes.filter((n) => !isIt(n.key)),
+    edges: t.edges.filter((e) => !isIt(e.from) && !isIt(e.to)),
     removed: t.removed.includes(key) ? t.removed : [...t.removed, key],
   };
 }

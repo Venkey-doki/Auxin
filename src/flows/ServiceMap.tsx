@@ -161,7 +161,7 @@ export function ServiceMap({ doc, openId, height, setHeight }: { doc: FlowDoc; o
               fromLabel={labelOf(g.from)}
               toLabel={labelOf(g.to)}
               onKeep={() => editTopology((t) => keepEdge(t, e.from, e.to, e.kind, topology.nodes))}
-              onRemove={() => editTopology((t) => removeEdge(t, e.from, e.to))}
+              onRemove={() => editTopology((t) => removeEdge(t, e.from, e.to, topology.nodes))}
               onClose={close}
             />
           );

@@ -151,6 +151,9 @@ describe("resolveTarget", () => {
     expect(resolveTarget(redis("cache", 6379), [seen])).toBe("redis@cache:6379");
     const elsewhere = { ...seen, key: "redis@10.0.0.5:6379", endpoint: "10.0.0.5:6379" };
     expect(resolveTarget(redis("localhost", 6379), [elsewhere, found("cache", "cache", "redis")])).toBe("cache");
+    // Once this one is recorded they're two nodes, so it isn't lit as the other until then.
+    const full = "cache.default.svc.cluster.local";
+    expect(resolveTarget(redis(full), [{ ...seen, key: "redis@cache:6379", endpoint: "cache:6379" }])).toBe(`redis@${full}:6379`);
     expect(resolveTarget(redis(), [seen])).toBe(seen.key);
   });
 

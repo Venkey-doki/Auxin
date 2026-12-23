@@ -133,7 +133,7 @@ export function MapScreen() {
                   fromLabel={label(e.from)}
                   toLabel={label(e.to)}
                   onKeep={() => editTopology((t) => keepEdge(t, e.from, e.to, e.kind, nodes))}
-                  onRemove={() => editTopology((t) => removeEdge(t, e.from, e.to))}
+                  onRemove={() => editTopology((t) => removeEdge(t, e.from, e.to, nodes))}
                   onClose={close}
                 />
               );
@@ -172,7 +172,7 @@ export function MapScreen() {
                         size="sm"
                         label={`Remove ${n.label} from the map`}
                         className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                        onClick={() => editTopology((t) => removeNode(t, n.key))}
+                        onClick={() => editTopology((t) => removeNode(t, n.key, nodes))}
                       >
                         <Trash2 />
                       </IconButton>

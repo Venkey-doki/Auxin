@@ -2,7 +2,7 @@
  * Which node of the project map a journey step's target is. The same server goes by several
  * names (localhost, 127.0.0.1, its container's name), so it is, in this order:
  *
- * 1. the node with its address or name (`findKnown`). This is certain.
+ * 1. the only node with its address or name (`findKnown`). This is certain.
  * 2. the only node that it can be, if no other server can be that node too (`guess`). Made anew
  *    each time and never saved.
  * 3. a node of its own. Two addresses are two servers: a server that is shown twice does less
@@ -92,23 +92,26 @@ function addressesOf(n: MapNode, tech = n.tech): Address[] {
 
 const isAt = (n: MapNode, at: Address) => addressesOf(n).some((its) => its.host === at.host && its.port === at.port);
 
+const only = <T>(list: T[]): T | undefined => (list.length === 1 ? list[0] : undefined);
+
 /**
- * The node with this key, or the one with its address or name. If you added one with that address, it's that
- * one: the other can be a node you removed to give it a better name.
+ * The node with this key, or the only one with its address or name. If you added one with that address, it's
+ * that one: the other can be a node you removed to give it a better name.
  */
 function findKnown(key: string, at: Address | undefined, nodes: MapNode[]): MapNode | undefined {
   const exact = nodes.find((n) => n.key === key);
   if (!at) return exact;
   const servers = serversIn(nodes);
+  const here = servers.filter((n) => isAt(n, at));
   // Containers reach each other by their compose or Kubernetes name, or by their container's own. The name of one
   // you added is only what you call it when you also said where it is.
   const named = servers.filter((n) => !n.manual || !n.endpoint);
   return (
-    servers.find((n) => n.manual && isAt(n, at)) ??
+    only(here.filter((n) => n.manual)) ??
     exact ??
-    servers.find((n) => isAt(n, at)) ??
-    named.find((n) => isSameHost(n.key.toLowerCase(), at.host)) ??
-    named.find((n) => n.containerName === at.host)
+    only(here.filter((n) => !n.manual)) ??
+    only(named.filter((n) => isSameHost(n.key.toLowerCase(), at.host))) ??
+    only(named.filter((n) => n.containerName === at.host))
   );
 }
 
@@ -130,15 +133,16 @@ function canBe(n: MapNode, at: Address, tech: string | undefined): boolean {
  * that node too: at most one of them is, and nothing says which.
  */
 function guess(node: ObservedNode, at: Address | undefined, nodes: MapNode[], seen: ObservedNode[]): MapNode | undefined {
-  const alike = serversIn(nodes).filter((n) => {
-    if (at && !canBe(n, at, node.tech)) return false;
-    if (n.tech) return n.tech === node.tech;
-    // Nodes you added and images discovery doesn't know have only a name.
-    const name = n.label.toLowerCase();
-    return name === node.tech || (n.kind === node.kind && name === node.label.toLowerCase());
-  });
-  if (alike.length !== 1) return undefined;
-  const [it] = alike;
+  const it = only(
+    serversIn(nodes).filter((n) => {
+      if (at && !canBe(n, at, node.tech)) return false;
+      if (n.tech) return n.tech === node.tech;
+      // Nodes you added and images discovery doesn't know have only a name.
+      const name = n.label.toLowerCase();
+      return name === node.tech || (n.kind === node.kind && name === node.label.toLowerCase());
+    }),
+  );
+  if (!it) return undefined;
   const isRival = (other: ObservedNode | MapNode) => {
     const its = other.key.startsWith(`${node.tech}@`) ? parseAddress(endpointOf(other), node.tech) : undefined;
     if (!at || !its || isSame(its, at) || !canBe(it, its, node.tech)) return false;
