@@ -30,6 +30,15 @@ describe("composeUp", () => {
     for (const [cmd, command, services, env = []] of commands) expect(composeUp(cmd), cmd).toEqual({ command, services, env });
   });
 
+  it("tells when another program runs it, which may have it use another project", () => {
+    for (const cmd of ["dotenv -e dev.env -- docker compose up", "op run --env-file=.env -- docker compose up db"]) {
+      expect(composeUp(cmd)?.wrapped, cmd).toBe(true);
+    }
+    for (const cmd of ["TAG='a b' /usr/local/bin/docker compose up", `TAG=1 bash -lc "docker compose up"`, "npm run build && docker compose up"]) {
+      expect(composeUp(cmd)?.wrapped, cmd).toBeUndefined();
+    }
+  });
+
   it("leaves other commands alone", () => {
     for (const cmd of [
       "docker compose run --rm web npm start",

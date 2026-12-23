@@ -1092,7 +1092,11 @@ describe("ready: containers", () => {
   });
 
   it("docker compose up: is asked about with the files it names, as a folder can have several", async () => {
-    const services = [docker("db", "docker compose -f db.yml up"), docker("web", "docker compose -f app.yml up"), service("api")];
+    const services = [
+      docker("db", "docker compose -f db.yml up"),
+      docker("web", "DOCKER_HOST=tcp://10.0.0.5:2375 docker compose -f app.yml up"),
+      service("api"),
+    ];
     await setup(services, { stages: [["db"], ["web"], ["api"]], env: { web: [["TAG", "dev"]] } });
     const up: Record<string, Containers> = { "db.yml": { db: { state: "up", ports: [] } }, "app.yml": {} };
     const answer = vi.mocked(api.composeContainers).getMockImplementation()!;
@@ -1101,7 +1105,11 @@ describe("ready: containers", () => {
     start();
     await pass(5_000);
     expect(rust.started).toEqual(["db", "web"]);
-    expect(vi.mocked(api.composeContainers).mock.lastCall).toEqual(["/w/web", ["docker", "compose", "-f", "app.yml"], [], [["TAG", "dev"]]]);
+    const env = [
+      ["TAG", "dev"],
+      ["DOCKER_HOST", "tcp://10.0.0.5:2375"],
+    ];
+    expect(vi.mocked(api.composeContainers).mock.lastCall).toEqual(["/w/web", ["docker", "compose", "-f", "app.yml"], [], env]);
     up["app.yml"] = { web: { state: "up", ports: [] } };
     await pass(300);
     expect(rust.started).toEqual(["db", "web", "api"]);
@@ -1245,6 +1253,13 @@ describe("ready: containers", () => {
       "docker compose -f ~/infra/compose.yml up",
       "docker compose -f ../My\\ Infra/compose.yml up",
       "DOCKER_HOST=$REMOTE docker compose up",
+      "export COMPOSE_PROJECT_NAME=shop && docker compose up",
+      "set -a; . ./dev.env; docker compose up",
+      "source dev.env && docker compose up",
+      'sh -c "source dev.env; docker compose up"',
+      "if [ -f dev.env ]; then . ./dev.env; fi; docker compose up",
+      'eval "$(direnv export bash)" && docker compose up',
+      "unset DOCKER_HOST; docker compose up",
     ];
     for (const command of commands) {
       useStore.setState({ runtime: {} });
@@ -1260,6 +1275,34 @@ describe("ready: containers", () => {
       expect(rust.started, command).toEqual(["db", "api"]);
       stopAll();
       emit("db", "stopped");
+    }
+  });
+
+  it("compose: isn't failed over an empty answer when it may have been told to use another project", async () => {
+    for (const [command, outside] of [
+      ["dotenv -e dev.env -- docker compose up", false],
+      ["docker compose up", true], // its terminal may have a COMPOSE_PROJECT_NAME
+    ] as const) {
+      for (const crashed of [false, true]) {
+        const what = `${command} ${crashed}`;
+        useStore.setState({ runtime: {}, toasts: [] });
+        rust.started = [];
+        await compose(undefined, command);
+        rust.containers = crashed ? { db: [] } : {};
+        rust.notUp = { db: "down" };
+        if (outside) startedOutside("db", (rust.pids.db = ++lastPid), command);
+        const run = start();
+        await pass(59_000);
+        expect(rust.started, what).not.toContain("api");
+        await pass(3_500);
+        const why = "db didn't become ready in 60 s. Waiting for its containers.";
+        if (crashed) expect(run.result, what).toMatchObject({ why });
+        else expect(run.result, what).toEqual({ status: "ready" });
+        const doubt = ["db may not be ready", "Waiting for its containers. It's still running, so the start went on after 60 s."];
+        expect(toasts(), what).toEqual([crashed ? ["Couldn't start all of Shop", `${why.slice(0, -1)}. Not started: api`] : doubt]);
+        stopAll();
+        ["db", "api"].forEach((id) => emit(id, "stopped"));
+      }
     }
   });
 

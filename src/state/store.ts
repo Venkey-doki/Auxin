@@ -1033,12 +1033,14 @@ function expectedPorts(svc: Service, rule: ReadyRule): Expected {
   const none: Expected = { told: [], named: [], last: [], refused: new Map(), taken: [], outside: false };
   if (rule.kind === "port") return { ...none, told: [rule.port] };
   // Docker is asked which ports a compose project has; its log only knows the ones inside.
-  if (rule.kind !== "auto" || composeUp(svc.command)) return none;
+  if (rule.kind !== "auto") return none;
+  const { status, external } = get().runtime[svc.id] ?? {};
+  const compose = composeUp(svc.command);
+  if (compose) return { ...none, outside: !!(external || compose.wrapped) };
   const published = publishedPorts(svc.command);
   if (published) return { ...none, told: published.map(([outside]) => outside) };
   const list = (port: number | null | undefined) => (port ? [port] : []);
   const run = latestRun.get(svc.id);
-  const { status, external } = get().runtime[svc.id] ?? {};
   return {
     told: list(setPort(svc)),
     // What a service names before it crashes may be something it uses.

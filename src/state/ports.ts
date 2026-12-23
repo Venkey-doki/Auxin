@@ -32,7 +32,12 @@ interface ComposeUp {
   services: string[];
   /** The variables it sets for itself. */
   env: [string, string][];
+  /** Whether another program runs it, as in "dotenv -- docker compose up", and may have it use another project. */
+  wrapped?: true;
 }
+
+/** What has a shell run the rest of a command elsewhere, or with other variables: "export TAG=dev && ". */
+const CHANGES_SHELL = /(?:^|[;&|({"']|\b(?:then|do|else)\s)\s*(?:cd|pushd|export|source|\.|set|unset|eval)\s/;
 
 /** Options of docker and compose that are followed by a value. */
 const TAKES_VALUE =
@@ -50,8 +55,11 @@ export function composeUp(cmd: string): ComposeUp | null {
     if (!program.endsWith("-compose") && args[names.shift() ?? 0] !== "compose") continue;
     const [verb, ...services] = names;
     if (args[verb] !== "up" && args[verb] !== "start") continue;
-    const env = [...before.matchAll(/(\w+)=("[^"]*"|'[^']*'|\S*)/g)].map(([, name, value]): [string, string] => [name, unquoted(value)]);
-    return { command: [program, ...args.slice(0, verb)], services: services.map((i) => args[i]), env };
+    const sets = /(\w+)=("[^"]*"|'[^']*'|\S*)/g;
+    const env = [...before.matchAll(sets)].map(([, name, value]): [string, string] => [name, unquoted(value)]);
+    // A shell doesn't count: sh -c "docker compose up".
+    const wrapped = /\w\s/.test(before.replace(sets, "").replace(/\w*sh\s+-\w+\s/, "")) || undefined;
+    return { command: [program, ...args.slice(0, verb)], services: services.map((i) => args[i]), env, wrapped };
   }
   return null;
 }
@@ -107,7 +115,7 @@ export async function containersOf({ command, cwd, env }: Service): Promise<Cont
   if (!up) return undefined;
   // What a shell makes of these is beyond us.
   const forShell = [...up.command, ...up.env.map(([, value]) => value)].some((word) => /[$`*\\]|^~/.test(word));
-  if (forShell || /\bpodman\b|\bcd\s/.test(command)) return null;
+  if (forShell || CHANGES_SHELL.test(command) || /\bpodman\b/.test(command)) return null;
   return api.composeContainers(cwd, up.command, up.services, [...env, ...up.env]).catch(() => null);
 }
 
@@ -137,7 +145,7 @@ export interface Expected {
   refused: Map<number, boolean>;
   /** For one that has finished: what is taken, by its log. */
   taken: number[];
-  /** Whether its terminal, outside Auxin, may well have told it another port. */
+  /** Whether its terminal, outside Auxin, or what runs its Compose command may well have told it something else. */
   outside: boolean;
 }
 
@@ -208,12 +216,14 @@ export function lackedPort({ told, named, last, refused, taken, open, own }: Loo
 }
 
 /**
- * Whether a service that has been running all this time may well be up: we don't know of a port it was told to use, so
- * all that speaks against it is a guess. Not if it's plain that it couldn't have a port.
+ * Whether a service that has been running all this time may well be up: we don't know for sure of a port it was told to
+ * use, or of its containers, so all that speaks against it is a guess. Not if it's plain that it couldn't have a port.
  */
 export function mayBeUp(look: Look): boolean {
-  if ((look.told.length && !look.outside) || look.containers) return false;
-  return !look.certain || look.own.length > 0 || lackedPort(look) === undefined;
+  const { told, containers, outside, certain, own } = look;
+  const known = outside ? Object.keys(containers ?? {}).length : told.length || containers;
+  if (known) return false;
+  return !certain || own.length > 0 || lackedPort(look) === undefined;
 }
 
 /** Why a service isn't up yet, if it isn't for a port that someone else has. */
