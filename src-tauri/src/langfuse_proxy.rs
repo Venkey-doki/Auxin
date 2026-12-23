@@ -3,7 +3,7 @@
 //! are copied into `OtelState`. It is the only part of Auxin that sends a service's data anywhere,
 //! so it serves only services switched on by the user and contacts only the address it was given.
 
-use crate::otel::{OtelState, decode};
+use crate::otel::{LANGFUSE_TRACES as TRACES, OtelState, decode};
 use http_body_util::BodyExt as _;
 use hyper::body::{Bytes, Incoming};
 use hyper::{HeaderMap, Method, Request, Response, StatusCode, Version, header, server::conn::http1, service::service_fn};
@@ -17,8 +17,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpSocket};
 
-/// Where the SDKs send traces, after their base URL.
-const TRACES: &str = "/api/public/otel/v1/traces";
 /// About one connection rather than the message (RFC 9110, 7.6.1), so each side has its own.
 const HOP_BY_HOP: [&str; 8] = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"];
 

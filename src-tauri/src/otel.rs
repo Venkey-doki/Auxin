@@ -29,7 +29,7 @@ use tokio::net::{TcpListener, TcpSocket};
 /// Standard OTLP/HTTP port, then a fallback for when the user's own collector holds it.
 pub const PORTS: [u16; 2] = [4318, 4319];
 /// What the Langfuse SDKs add to their base URL.
-const LANGFUSE_TRACES: &str = "/api/public/otel/v1/traces";
+pub const LANGFUSE_TRACES: &str = "/api/public/otel/v1/traces";
 /// Where the start helpers send spans that have begun.
 const STARTS: &str = "/v1/auxin/start";
 /// The error of a span whose program was gone before it ended.
