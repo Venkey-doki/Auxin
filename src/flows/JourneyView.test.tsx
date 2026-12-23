@@ -814,6 +814,16 @@ describe("a long journey", () => {
     expect(row("step 300.")).toBeUndefined();
   });
 
+  it("goes there too when it was a step of an earlier request that had the focus", () => {
+    const focusRef = { current: `${"b".repeat(32)}:step 2.` };
+    mount({ steps: many, open: `${T1}:step 300.`, focusRef });
+    scrollTo(pane().scrollTop);
+    expect(topOf(row("step 300."))).toBe(HEAD);
+    // It never had the focus, and the next journey isn't to look for the old one either.
+    expect(document.activeElement).toBe(document.body);
+    expect(focusRef.current).toBeNull();
+  });
+
   it("stays at the top when the opened step is in view, though not all of it", () => {
     mount({ steps: many, open: `${T1}:step 6.` });
     expect(topOf(row("step 6.")) + heightOf(row("step 6."))).toBeGreaterThan(PANE);

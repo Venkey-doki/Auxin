@@ -60,8 +60,9 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
   const { keys } = rows;
   const held = useRef<Element>(null);
   // The step to go to: the one that had the focus when its journey went away, else the one that was open already.
+  // That journey can also have been an earlier request's, which has none of these steps.
   const openBefore = useRef<string | null>(open);
-  const goTo = () => focusRef?.current ?? openBefore.current;
+  const goTo = () => [focusRef?.current, openBefore.current].find((key) => key && keys.includes(key));
 
   // Its functions can't be memoised by the React Compiler, which this app doesn't use.
   // eslint-disable-next-line react-hooks/incompatible-library
@@ -113,7 +114,7 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
     if (!button) return;
     openBefore.current = null;
     // Only this pane goes to the step. The page may have been scrolled to another request meanwhile.
-    if (focusRef?.current && document.activeElement === document.body) button.focus({ preventScroll: true });
+    if (key === focusRef?.current && document.activeElement === document.body) button.focus({ preventScroll: true });
     if (focusRef) focusRef.current = null;
     const { top, bottom } = button.getBoundingClientRect();
     if (bottom > scroller.getBoundingClientRect().bottom) scroller.scrollTop += top - header.current!.getBoundingClientRect().bottom;
