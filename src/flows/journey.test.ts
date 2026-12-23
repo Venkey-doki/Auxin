@@ -1,0 +1,832 @@
+import { describe, expect, it } from "vitest";
+import type { Span } from "../lib/api";
+import { buildJourney, type JourneyStep } from "./journey";
+
+const T1 = "a".repeat(32);
+const T2 = "b".repeat(32);
+const T3 = "c".repeat(32);
+
+type Attrs = Record<string, string>;
+type Part = Omit<Partial<Span>, "attributes"> & { attributes?: Attrs };
+
+let nextId = 0;
+const span = ({ attributes = {}, ...p }: Part): Span => ({
+  traceId: T1,
+  spanId: `s${nextId++}`,
+  parentSpanId: null,
+  name: "span",
+  kind: "client",
+  service: "api",
+  startMs: 0,
+  durationMs: 1,
+  status: "unset",
+  statusMessage: null,
+  links: [],
+  ...p,
+  attributes: Object.entries(attributes),
+});
+
+const only = (p: Part): JourneyStep => {
+  const [step, ...rest] = buildJourney([span(p)], [T1]);
+  // A sent message is followed by nobody reading it; `unread_message` checks that.
+  expect(rest).toHaveLength(step.kind === "sent" ? 1 : 0);
+  return step;
+};
+const texts = (steps: JourneyStep[]) => steps.map((s) => `${s.service}: ${s.text}`);
+
+// What the instrumentations really send. Node: the packages in fixtures/otel (new names) and
+// their releases from before the rename (old names). Python: opentelemetry-python-contrib.
+const ioredis = (query: string): Part => ({
+  name: query.split(" ")[0],
+  attributes: {
+    "db.operation.name": query.split(" ")[0],
+    "db.system.name": "redis",
+    "db.query.text": query,
+    "server.address": "localhost",
+    "server.port": "6379",
+  },
+});
+const pg = (query: string): Part => ({
+  name: `pg.query:${query.split(" ")[0]} shop`,
+  attributes: {
+    "db.system.name": "postgresql",
+    "db.namespace": "shop",
+    "server.address": "localhost",
+    "server.port": "5432",
+    "db.query.text": query,
+  },
+});
+const sqsSend: Part = {
+  name: "emails send",
+  kind: "producer",
+  attributes: {
+    "rpc.system": "aws-api",
+    "rpc.method": "SendMessage",
+    "rpc.service": "SQS",
+    "cloud.region": "us-east-1",
+    "messaging.system": "aws_sqs",
+    "messaging.destination.name": "emails",
+    "url.full": "http://localhost:4566/000000000000/emails",
+    "messaging.message.id": "m-1",
+  },
+};
+const sqsReceive: Part = {
+  name: "emails receive",
+  kind: "consumer",
+  service: "email-worker",
+  traceId: T2,
+  attributes: {
+    "rpc.system": "aws-api",
+    "rpc.method": "ReceiveMessage",
+    "rpc.service": "SQS",
+    "messaging.system": "aws_sqs",
+    "messaging.destination.name": "emails",
+    "url.full": "http://localhost:4566/000000000000/emails",
+    "messaging.operation.type": "receive",
+    "messaging.batch.message_count": "1",
+  },
+};
+const kafka = (op: "send" | "process" | "poll", topic = "orders"): Part => ({
+  name: `${op} ${topic}`,
+  kind: op === "send" ? "producer" : op === "poll" ? "client" : "consumer",
+  attributes: {
+    "messaging.system": "kafka",
+    "messaging.destination.name": topic,
+    "messaging.operation.type": op === "poll" ? "receive" : op,
+    "messaging.operation.name": op,
+  },
+});
+const httpServer = (route = "/users", status = "201"): Part => ({
+  name: `POST ${route}`,
+  kind: "server",
+  attributes: { "http.request.method": "POST", "url.scheme": "http", "url.path": route, "http.route": route, "http.response.status_code": status },
+});
+const httpClient = (url: string, status = "200"): Part => ({
+  name: "POST",
+  attributes: {
+    "http.request.method": "POST",
+    "url.full": url,
+    "url.path": new URL(url).pathname,
+    "server.address": new URL(url).hostname,
+    "server.port": new URL(url).port || "443",
+    "http.response.status_code": status,
+  },
+});
+
+describe("journey wording", () => {
+  it.each<[string, Part, string]>([
+    ["ioredis", ioredis("set user:42 [1 other arguments]"), "stored user:42 in redis"],
+    [
+      "ioredis, old names",
+      {
+        name: "set",
+        attributes: { "db.system": "redis", "db.statement": "set user:42 [1 other arguments]", "net.peer.name": "localhost", "net.peer.port": "6379" },
+      },
+      "stored user:42 in redis",
+    ],
+    ["ioredis read", ioredis("get user:42"), "read user:42 from redis"],
+    [
+      "node-redis",
+      { name: "redis-GET", attributes: { "db.system.name": "redis", "db.operation.name": "GET", "db.query.text": "GET user:42" } },
+      "read user:42 from redis",
+    ],
+    [
+      "node-redis in a transaction",
+      { name: "redis-SET", attributes: { "db.system.name": "redis", "db.operation.name": "MULTI SET", "db.query.text": "SET user:42 [1 other arguments]" } },
+      "stored user:42 in redis",
+    ],
+    ["a hash", ioredis("hset user:42 name [1 other arguments]"), "stored user:42 in redis"],
+    ["a list used as a queue", ioredis("lpush jobs [1 other arguments]"), "added an item to jobs in redis"],
+    ["taking from that list", ioredis("brpop jobs 0"), "took an item from jobs in redis"],
+    ["removing a key", ioredis("del user:42"), "deleted user:42 from redis"],
+    ["removing part of a key", ioredis("srem online 42"), "removed an item from online in redis"],
+    ["pub/sub", ioredis("publish news [1 other arguments]"), "published to news in redis"],
+    ["a command without a key", ioredis("ping"), "used redis (PING)"],
+    [
+      "python redis hides arguments",
+      { name: "SET", attributes: { "db.system": "redis", "db.statement": "SET ? ?", "net.peer.name": "localhost" } },
+      "stored a key in redis",
+    ],
+    [
+      "python redis pipeline",
+      { name: "SET GET", attributes: { "db.system": "redis", "db.statement": "SET ? ?\nGET ?", "db.redis.pipeline_length": "2" } },
+      "ran commands in redis",
+    ],
+    ["redis with nothing else said", { name: "redis", attributes: { "db.system": "redis" } }, "used redis"],
+    [
+      "memcached",
+      { name: "memcached get", attributes: { "db.system.name": "memcached", "db.operation.name": "get", "db.query.text": "get user:42" } },
+      "read user:42 from memcached",
+    ],
+
+    ["pg", pg("INSERT INTO users(name) VALUES($1) RETURNING id"), "saved in postgres (INSERT users)"],
+    ["pg read", pg('SELECT "u"."id" FROM "public"."users" "u" WHERE id = $1'), "read from postgres (SELECT public.users)"],
+    ["pg lower case", pg("update users set name = $1"), "saved in postgres (UPDATE users)"],
+    ["pg delete", pg("DELETE FROM sessions WHERE id = $1"), "deleted from postgres (DELETE sessions)"],
+    ["pg transaction", pg("COMMIT"), "used postgres (COMMIT)"],
+    ["pg schema change", pg("CREATE TABLE users(id int)"), "used postgres (CREATE users)"],
+    ["pg without a table", pg("SELECT 1"), "read from postgres (SELECT)"],
+    ["a comment first", pg("-- name: GetUser :one\nSELECT * FROM users"), "read from postgres (SELECT users)"],
+    ["a CTE", pg("WITH old AS (SELECT id FROM carts) INSERT INTO orders SELECT id FROM old"), "saved in postgres (INSERT orders)"],
+    ["FROM inside a function", pg("SELECT EXTRACT(EPOCH FROM created_at) FROM orders"), "read from postgres (SELECT orders)"],
+    [
+      "sqlalchemy",
+      {
+        name: "INSERT shop",
+        attributes: { "db.system": "postgresql", "db.name": "shop", "db.statement": "INSERT INTO users (name) VALUES (%(name)s)", "net.peer.name": "db" },
+      },
+      "saved in postgres (INSERT users)",
+    ],
+    ["a connection", { name: "pg-pool.connect", attributes: { "db.system.name": "postgresql", "server.address": "localhost" } }, "connected to postgres"],
+    [
+      "mysql2",
+      { name: "SELECT", attributes: { "db.system.name": "mysql", "db.query.text": "SELECT * FROM `users` WHERE id = ?" } },
+      "read from mysql (SELECT users)",
+    ],
+    [
+      "mongodb",
+      {
+        name: "insert users",
+        attributes: { "db.system.name": "mongodb", "db.operation.name": "insert", "db.collection.name": "users", "db.query.text": '{"name":"?"}' },
+      },
+      "saved in mongodb (insert users)",
+    ],
+    [
+      "mongodb, old names",
+      { name: "mongodb.find", attributes: { "db.system": "mongodb", "db.operation": "find", "db.mongodb.collection": "users", "db.statement": '{"_id":"?"}' } },
+      "read from mongodb (find users)",
+    ],
+    [
+      "pymongo",
+      { name: "shop.insert", attributes: { "db.system": "mongodb", "db.name": "shop", "db.statement": "insert", "db.mongodb.collection": "users" } },
+      "saved in mongodb (insert users)",
+    ],
+    [
+      "findAndModify writes",
+      { name: "x", attributes: { "db.system": "mongodb", "db.operation": "findAndModify", "db.mongodb.collection": "users" } },
+      "saved in mongodb (findAndModify users)",
+    ],
+    [
+      "dynamodb",
+      {
+        name: "DynamoDB.PutItem",
+        attributes: {
+          "rpc.system": "aws-api",
+          "rpc.service": "DynamoDB",
+          "db.system.name": "dynamodb",
+          "db.operation.name": "PutItem",
+          "aws.dynamodb.table_names": "[orders]",
+        },
+      },
+      "saved in dynamodb (PutItem orders)",
+    ],
+    ["a database that says nothing else", { name: "db", attributes: { "db.system.name": "microsoft.sql_server" } }, "used mssql"],
+
+    ["sqs in Node", sqsSend, 'sent a message to "emails" (SQS)'],
+    ["sqs read in Node", { ...sqsReceive, traceId: T1 }, 'picked up a message from "emails" (SQS)'],
+    [
+      "sqs in Python (botocore)",
+      {
+        name: "SQS.SendMessage",
+        attributes: {
+          "rpc.system": "aws-api",
+          "rpc.service": "SQS",
+          "rpc.method": "SendMessage",
+          "aws.queue_url": "http://localhost:4566/000000000000/emails",
+        },
+      },
+      'sent a message to "emails" (SQS)',
+    ],
+    [
+      "sqs read in Python (botocore)",
+      {
+        name: "SQS.ReceiveMessage",
+        attributes: {
+          "rpc.system": "aws-api",
+          "rpc.service": "SQS",
+          "rpc.method": "ReceiveMessage",
+          "messaging.system": "aws.sqs",
+          "messaging.destination": "emails",
+        },
+      },
+      'picked up a message from "emails" (SQS)',
+    ],
+    [
+      "other sqs calls",
+      { name: "SQS.DeleteMessage", attributes: { "rpc.system": "aws-api", "rpc.service": "SQS", "rpc.method": "DeleteMessage" } },
+      "called SQS (DeleteMessage)",
+    ],
+    [
+      "sns gives the topic's full address",
+      {
+        name: "signups send",
+        kind: "consumer",
+        attributes: {
+          "messaging.system": "aws.sns",
+          "messaging.destination": "signups",
+          "messaging.destination.name": "arn:aws:sns:us-east-1:000000000000:signups",
+        },
+      },
+      'picked up a message from "signups" (SNS)',
+    ],
+    [
+      "sns to a phone keeps the number out",
+      { name: "phone_number send", kind: "consumer", attributes: { "messaging.system": "aws.sns", "messaging.destination.name": "+15550100" } },
+      "picked up a message (SNS)",
+    ],
+    ["kafka", { ...kafka("process"), kind: "consumer" }, 'picked up a message from "orders" (Kafka)'],
+    [
+      "rabbitmq, default exchange: the routing key is the queue",
+      {
+        name: "publish <default>",
+        kind: "consumer",
+        attributes: {
+          "messaging.system": "rabbitmq",
+          "messaging.destination": "",
+          "messaging.destination_kind": "topic",
+          "messaging.rabbitmq.routing_key": "emails",
+        },
+      },
+      'picked up a message from "emails" (RabbitMQ)',
+    ],
+    [
+      "celery",
+      { name: "run/tasks.send_email", kind: "consumer", attributes: { "celery.action": "run", "messaging.destination": "celery" } },
+      'picked up a message from "celery" (Celery)',
+    ],
+    ["a queue without a name", { name: "x", kind: "consumer", attributes: { "messaging.system": "gcp_pubsub" } }, "picked up a message (Pub/Sub)"],
+    [
+      "a queue system we have no name for",
+      { name: "x", kind: "consumer", attributes: { "messaging.system": "activemq", "messaging.destination.name": "a" } },
+      'picked up a message from "a" (activemq)',
+    ],
+
+    ["express", httpServer(), "received POST /users"],
+    [
+      "flask, old names",
+      {
+        name: "/users/<id>",
+        kind: "server",
+        attributes: { "http.method": "GET", "http.route": "/users/<id>", "http.target": "/users/42?token=abc", "http.status_code": "200" },
+      },
+      "received GET /users/<id>",
+    ],
+    [
+      "no route: the path without its query",
+      { name: "GET", kind: "server", attributes: { "http.method": "GET", "http.target": "/users/42?token=abc" } },
+      "received GET /users/42",
+    ],
+    [
+      "only a full address",
+      { name: "GET", kind: "server", attributes: { "http.method": "GET", "http.url": "http://localhost:8000/users?x=1" } },
+      "received GET /users",
+    ],
+    [
+      "django leaves out the first slash",
+      { name: "GET users/", kind: "server", attributes: { "http.method": "GET", "http.route": "users/" } },
+      "received GET /users/",
+    ],
+    [
+      "grpc server",
+      { name: "grpc.orders.Orders/Create", kind: "server", attributes: { "rpc.system": "grpc", "rpc.service": "orders.Orders", "rpc.method": "Create" } },
+      "received orders.Orders/Create",
+    ],
+
+    ["an outside call", httpClient("https://api.stripe.com/v1/charges"), "called api.stripe.com (POST)"],
+    ["a local call", httpClient("http://localhost:4001/charge"), "called localhost:4001 (POST)"],
+    [
+      "python requests, old names",
+      { name: "GET", attributes: { "http.method": "GET", "http.url": "http://localhost:9000/x?key=1", "http.status_code": "200" } },
+      "called localhost:9000 (GET)",
+    ],
+    ["s3", { name: "S3.PutObject", attributes: { "rpc.system": "aws-api", "rpc.service": "S3", "rpc.method": "PutObject" } }, "called S3 (PutObject)"],
+    [
+      "grpc client, newest names",
+      { name: "x", attributes: { "rpc.system.name": "grpc", "rpc.method": "orders.Orders/Create" } },
+      "called orders.Orders (Create)",
+    ],
+    ["your own span", { name: "price the cart", kind: "internal" }, "price the cart"],
+  ])("%s", (_, part, text) => {
+    expect(only(part).text).toBe(text);
+  });
+
+  it("unknown_attributes_fall_back_to_the_span_name", () => {
+    const kinds = { server: "received", client: "called", producer: "sent", consumer: "picked-up", internal: "work", unspecified: "work" } as const;
+    for (const [kind, journeyKind] of Object.entries(kinds)) {
+      const [step] = buildJourney([span({ name: "do something", kind: kind as Span["kind"], attributes: { "acme.flavour": "mint" } })], [T1]);
+      expect(step).toMatchObject({ kind: journeyKind, text: "do something" });
+      expect(step.target).toBeUndefined();
+    }
+    expect(only({ name: "", kind: "internal" }).text).toBe("unnamed step");
+  });
+
+  it("values_are_never_shown", () => {
+    // Custom serializers and `enhancedDatabaseReporting` put whole commands in the span.
+    expect(only(ioredis("SET user:42 secret")).text).toBe("stored user:42 in redis");
+    expect(only(ioredis("AUTH admin secret")).text).toBe("used redis (AUTH)");
+    expect(only(ioredis("EVAL secret 0")).text).toBe("used redis (EVAL)");
+    expect(only(pg("SELECT 'copied from secret'")).text).toBe("read from postgres (SELECT)");
+    expect(only(pg("SELECT 'from secret")).text).toBe("read from postgres (SELECT)");
+    expect(only({ attributes: { "db.system": "mysql", "db.statement": 'SELECT "from secret"' } }).text).toBe("read from mysql (SELECT)");
+    expect(only(httpClient("https://hooks.example.com/services/secret?token=secret")).text).toBe("called hooks.example.com (POST)");
+  });
+});
+
+describe("journey targets", () => {
+  it("say what was used and where, by the names the map uses", () => {
+    expect(only(ioredis("get a")).target).toEqual({ kind: "cache", tech: "redis", label: "redis", host: "localhost", port: 6379 });
+    expect(only(pg("SELECT 1")).target).toEqual({ kind: "database", tech: "postgres", label: "postgres", host: "localhost", port: 5432 });
+    expect(only({ attributes: { "db.system": "mariadb", "net.peer.name": "db", "net.peer.port": "3306" } })).toMatchObject({
+      text: "used mariadb",
+      target: { kind: "database", tech: "mysql", label: "mariadb", host: "db", port: 3306 },
+    });
+    expect(only({ attributes: { "db.system.name": "valkey", "db.query.text": "GET a" } })).toMatchObject({
+      kind: "cache",
+      text: "read a from valkey",
+      target: { tech: "redis" },
+    });
+    expect(only(kafka("process")).target).toEqual({ kind: "queue", tech: "kafka", label: "orders" });
+    expect(only({ ...sqsReceive, traceId: T1 }).target).toEqual({ kind: "queue", tech: "sqs", label: "emails", host: "localhost", port: 4566 });
+    expect(only(httpClient("https://api.stripe.com/v1")).target).toEqual({
+      kind: "external",
+      tech: "http",
+      label: "api.stripe.com",
+      host: "api.stripe.com",
+      port: 443,
+    });
+    expect(only({ attributes: { "rpc.system": "aws-api", "rpc.service": "S3", "rpc.method": "GetObject" } }).target).toEqual({
+      kind: "external",
+      tech: "s3",
+      label: "S3",
+    });
+    expect(only(httpServer()).target).toBeUndefined();
+  });
+
+  it("new names win over old ones when a span carries both", () => {
+    expect(
+      only({
+        attributes: { "db.system": "redis", "db.system.name": "postgresql", "db.query.text": "SELECT 1", "net.peer.name": "old", "server.address": "new" },
+      }),
+    ).toMatchObject({ kind: "database", target: { tech: "postgres", host: "new" } });
+  });
+});
+
+describe("journey shape", () => {
+  // POST /users → postgres → redis → SQS → a worker in its own trace, linked back.
+  const server = span({ ...httpServer(), service: "user-service", spanId: "server", parentSpanId: "auxin", durationMs: 40 });
+  const child = (p: Part) => span({ service: "user-service", parentSpanId: "server", ...p });
+  const send = child({ ...sqsSend, spanId: "send", startMs: 20, durationMs: 6 });
+  const receive = span({ ...sqsReceive, spanId: "receive", startMs: 366, durationMs: 4, links: [{ traceId: T1, spanId: "send" }] });
+
+  it("tells a request's story in order", () => {
+    const steps = buildJourney(
+      [
+        receive,
+        send,
+        child({ ...ioredis("set user:42 [1 other arguments]"), startMs: 12 }),
+        child({ ...pg("INSERT INTO users(name) VALUES($1)"), startMs: 2, durationMs: 8 }),
+        server,
+      ],
+      [T1.toUpperCase()],
+    );
+    expect(steps.map((s) => [s.depth, s.kind, s.service, s.text])).toEqual([
+      [0, "received", "user-service", "received POST /users"],
+      [1, "database", "user-service", "saved in postgres (INSERT users)"],
+      [1, "cache", "user-service", "stored user:42 in redis"],
+      [1, "sent", "user-service", 'sent a message to "emails" (SQS)'],
+      [2, "wait", "user-service", 'waited 340 ms in "emails"'],
+      [2, "picked-up", "email-worker", 'picked up a message from "emails" (SQS)'],
+    ]);
+    expect(steps.every((s) => s.state === "ok" && s.count === 1)).toBe(true);
+    expect(steps[1]).toMatchObject({ parentId: steps[0].id, startMs: 2, endMs: 10 });
+    expect(new Set(steps.map((s) => s.id)).size).toBe(steps.length);
+  });
+
+  it("queue_wait_is_shown", () => {
+    const wait = (startMs: number, durationMs = 5) => buildJourney([server, send, { ...receive, startMs, durationMs }], [T1]).find((s) => s.kind === "wait");
+    expect(wait(366)).toMatchObject({
+      startMs: 26,
+      endMs: 366,
+      state: "ok",
+      text: 'waited 340 ms in "emails"',
+      target: { tech: "sqs", label: "emails" },
+      spans: [],
+    });
+    expect(wait(2726)?.text).toBe('waited 2.7 s in "emails"');
+    expect(wait(26)).toBeUndefined();
+    expect(wait(20)).toBeUndefined();
+  });
+
+  it("a long poll counts from when the message was sent, not from when the worker began listening", () => {
+    const steps = buildJourney([server, send, { ...receive, startMs: -15_000, durationMs: 15_030 }], [T1]);
+    expect(steps.find((s) => s.kind === "picked-up")).toMatchObject({ startMs: 26, endMs: 30 });
+  });
+
+  it("unread_message", () => {
+    const later = child({ ...ioredis("del draft:42"), startMs: 30 });
+    const steps = buildJourney([server, send, later], [T1]);
+    expect(steps.map((s) => s.kind)).toEqual(["received", "sent", "cache", "wait"]);
+    expect(steps[3]).toMatchObject({
+      parentId: steps[1].id,
+      state: "running",
+      startMs: 26,
+      endMs: null,
+      text: "nobody has picked it up yet",
+      target: { label: "emails" },
+      spans: [],
+    });
+    // A message that was never accepted isn't waiting for anyone.
+    const failed = buildJourney([server, { ...send, status: "error", statusMessage: "AccessDenied" }], [T1]);
+    expect(failed[failed.length - 1]).toMatchObject({ kind: "sent", state: "error", error: "AccessDenied" });
+  });
+
+  it("client_and_server_of_one_call_are_one_stop", () => {
+    const call = span({ ...httpClient("http://localhost:4001/charge"), spanId: "call", parentSpanId: "root", startMs: 5, durationMs: 30 });
+    const steps = buildJourney(
+      [
+        span({ ...httpServer("/orders"), spanId: "root", durationMs: 50 }),
+        call,
+        span({ ...httpServer("/charge"), spanId: "handler", parentSpanId: "call", service: "billing", startMs: 8, durationMs: 20 }),
+        span({ ...pg("SELECT * FROM cards"), parentSpanId: "handler", service: "billing", startMs: 9 }),
+      ],
+      [T1],
+    );
+    expect(steps.map((s) => [s.depth, s.service, s.text])).toEqual([
+      [0, "api", "received POST /orders"],
+      [1, "billing", "received POST /charge"],
+      [2, "billing", "read from postgres (SELECT cards)"],
+    ]);
+    expect(steps[1]).toMatchObject({ startMs: 8, endMs: 28 });
+    expect(steps[1].spans.map((s) => s.spanId)).toEqual(["call", "handler"]);
+  });
+
+  it("a call answered twice is two stops beside each other", () => {
+    const answer = (service: string, startMs: number) => span({ ...httpServer("/hook"), parentSpanId: "call", service, startMs });
+    const steps = buildJourney([span({ ...httpClient("http://localhost:4001/hook"), spanId: "call" }), answer("a", 1), answer("b", 2)], [T1]);
+    expect(steps.map((s) => [s.depth, s.service, s.spans.length])).toEqual([
+      [0, "a", 2],
+      [0, "b", 1],
+    ]);
+  });
+
+  it("a failure on either side of a call shows, with the reason", () => {
+    const call = (p: Part, answer: Part) =>
+      buildJourney(
+        [
+          span({ ...httpClient("http://localhost:4001/charge", "404"), spanId: "call", ...p }),
+          span({ ...httpServer("/charge", "500"), parentSpanId: "call", startMs: 1, ...answer }),
+        ],
+        [T1],
+      )[0];
+    expect(call({ status: "error" }, {})).toMatchObject({ kind: "received", state: "error", error: "HTTP 404" });
+    expect(call({ status: "error" }, { status: "error" })).toMatchObject({ state: "error", error: "HTTP 500" });
+    expect(call({}, { status: "error", statusMessage: "card declined" })).toMatchObject({ state: "error", error: "card declined" });
+    expect(only({ status: "error", attributes: { "error.type": "ECONNREFUSED" } }).error).toBe("ECONNREFUSED");
+    expect(only({ status: "error" })).toMatchObject({ state: "error", error: undefined });
+  });
+
+  it("repeated_commands_collapse", () => {
+    const commands = Array.from({ length: 300 }, (_, i) =>
+      child({ ...ioredis(i % 2 ? `get job:${i}` : `hset job:${i} state [1 other arguments]`), startMs: 1 + i, durationMs: 0.5 }),
+    );
+    const steps = buildJourney([server, ...commands], [T1]);
+    expect(steps).toHaveLength(2);
+    expect(steps[1]).toMatchObject({ kind: "cache", count: 300, text: "ran commands in redis", startMs: 1, endMs: 300.5, state: "ok" });
+    expect(steps[1].spans).toHaveLength(300);
+
+    commands[100] = { ...commands[100], status: "error", statusMessage: "READONLY" };
+    const withFailure = buildJourney([server, ...commands], [T1]);
+    expect(withFailure.map((s) => [s.state, s.count])).toEqual([
+      ["ok", 1],
+      ["ok", 100],
+      ["error", 1],
+      ["ok", 199],
+    ]);
+  });
+
+  it("collapses only real repetition", () => {
+    const run = (queries: string[], make = pg) => buildJourney([server, ...queries.map((q, i) => child({ ...make(q), startMs: 1 + i }))], [T1]).slice(1);
+    // The same query for every row is one line that keeps its words.
+    expect(run(Array(40).fill("SELECT * FROM items WHERE id = $1"))).toMatchObject([{ count: 40, text: "read from postgres (SELECT items)" }]);
+    // A transaction's statements each say something different.
+    expect(run(["BEGIN", "INSERT INTO a", "INSERT INTO b", "UPDATE c", "DELETE FROM d", "COMMIT"])).toHaveLength(6);
+    // A few commands are worth reading one by one.
+    expect(run(["get a", "set b", "del c"], ioredis)).toHaveLength(3);
+    // Two Redis servers are two places.
+    const cache = (port: string, startMs: number) => {
+      const p = ioredis("get a");
+      return child({ ...p, attributes: { ...p.attributes, "server.port": port }, startMs });
+    };
+    expect(buildJourney([server, ...[1, 2, 3, 4].map((i) => cache("6379", i)), ...[5, 6, 7, 8].map((i) => cache("6380", i))], [T1])).toHaveLength(9);
+  });
+
+  it("a command that led to another step keeps its own line, so that step still has its parent", () => {
+    const commands = Array.from({ length: 12 }, (_, i) => child({ ...ioredis(`get job:${i}`), spanId: `cmd${i}`, startMs: 1 + i }));
+    const proxy = span({ name: "look up shard", kind: "internal", service: "redis-proxy", parentSpanId: "cmd5", startMs: 6 });
+    const steps = buildJourney([server, ...commands, proxy], [T1]);
+    expect(steps.map((s) => s.count)).toEqual([1, 5, 1, 1, 6]);
+    expect(steps.find((s) => s.service === "redis-proxy")).toMatchObject({ parentId: steps[2].id, depth: 2 });
+  });
+
+  it("missing_parent_still_shows", () => {
+    const steps = buildJourney(
+      [span({ ...pg("SELECT 1"), parentSpanId: "never-arrived" }), { ...receive, links: [{ traceId: T1, spanId: "never-arrived" }] }],
+      [T1],
+    );
+    expect(steps.map((s) => [s.depth, s.parentId, s.kind])).toEqual([
+      [0, null, "database"],
+      [0, null, "picked-up"],
+    ]);
+  });
+
+  it("follows a chain of queues, and each reader of one message", () => {
+    const steps = buildJourney(
+      [
+        span({ ...kafka("send"), spanId: "send1" }),
+        span({ ...kafka("process"), spanId: "read1", parentSpanId: "send1", service: "billing", startMs: 11, durationMs: 9 }),
+        span({ ...kafka("process"), spanId: "read2", parentSpanId: "send1", service: "search", startMs: 21 }),
+        span({ ...kafka("send", "invoices"), spanId: "send2", parentSpanId: "read1", service: "billing", startMs: 15 }),
+        span({ ...kafka("process", "invoices"), traceId: T3, service: "mailer", startMs: 26, links: [{ traceId: T1, spanId: "send2" }] }),
+      ],
+      [T1],
+    );
+    expect(steps.map((s) => `${"  ".repeat(s.depth)}${s.service}: ${s.text}`)).toEqual([
+      'api: sent a message to "orders" (Kafka)',
+      '  api: waited 10 ms in "orders"',
+      '  billing: picked up a message from "orders" (Kafka)',
+      '    billing: sent a message to "invoices" (Kafka)',
+      '      billing: waited 10 ms in "invoices"',
+      '      mailer: picked up a message from "invoices" (Kafka)',
+      '  api: waited 20 ms in "orders"',
+      '  search: picked up a message from "orders" (Kafka)',
+    ]);
+  });
+
+  it("one worker failing and trying again is two stops with one wait", () => {
+    const read = (startMs: number, status: Span["status"]) => span({ ...kafka("process"), parentSpanId: "send1", service: "billing", startMs, status });
+    const steps = buildJourney([span({ ...kafka("send"), spanId: "send1" }), read(11, "error"), read(500, "unset")], [T1]);
+    expect(steps.map((s) => [s.kind, s.state])).toEqual([
+      ["sent", "ok"],
+      ["wait", "ok"],
+      ["picked-up", "error"],
+      ["picked-up", "ok"],
+    ]);
+  });
+
+  it("a batch reader shows only this request's messages", () => {
+    // kafkajs eachBatch: one poll, a span per message linked to its sender, the work under the poll.
+    const worker = (p: Part) => span({ traceId: T2, service: "billing", ...p });
+    const steps = buildJourney(
+      [
+        span({ ...kafka("send"), spanId: "send1" }),
+        worker({ ...kafka("poll"), spanId: "poll", startMs: 11, durationMs: 20 }),
+        worker({ ...kafka("process"), spanId: "theirs", parentSpanId: "poll", startMs: 11.1, links: [{ traceId: "d".repeat(32), spanId: "other" }] }),
+        worker({ ...pg("INSERT INTO other_request"), parentSpanId: "theirs", startMs: 11.2 }),
+        worker({ ...kafka("process"), spanId: "ours", parentSpanId: "poll", startMs: 11.3, durationMs: 19, links: [{ traceId: T1, spanId: "send1" }] }),
+        worker({ ...pg("INSERT INTO invoices"), parentSpanId: "poll", startMs: 12 }),
+      ],
+      [T1],
+    );
+    expect(steps.map((s) => [s.depth, s.text])).toEqual([
+      [0, 'sent a message to "orders" (Kafka)'],
+      [1, 'waited 10 ms in "orders"'],
+      [1, 'picked up a message from "orders" (Kafka)'],
+      [2, "saved in postgres (INSERT invoices)"],
+    ]);
+  });
+
+  it("receiving and processing one message is one stop", () => {
+    const steps = buildJourney(
+      [
+        span({ ...sqsSend, spanId: "send1" }),
+        span({ ...sqsReceive, spanId: "receive1", startMs: 11, durationMs: 2, links: [{ traceId: T1, spanId: "send1" }] }),
+        span({ ...sqsReceive, name: "emails process", spanId: "process1", parentSpanId: "receive1", startMs: 14, durationMs: 30 }),
+      ],
+      [T1],
+    );
+    expect(steps.map((s) => s.kind)).toEqual(["sent", "wait", "picked-up"]);
+    expect(steps[2]).toMatchObject({ startMs: 14, endMs: 44 });
+    expect(steps[2].spans).toHaveLength(2);
+  });
+
+  it("reading a second queue while handling a message is a stop of its own", () => {
+    const steps = buildJourney(
+      [span({ ...kafka("process"), spanId: "outer", durationMs: 50 }), span({ ...kafka("process", "prices"), parentSpanId: "outer", startMs: 5 })],
+      [T1],
+    );
+    expect(steps.map((s) => [s.depth, s.target?.label])).toEqual([
+      [0, "orders"],
+      [1, "prices"],
+    ]);
+  });
+
+  it("ten messages sent by this request and read in one go are all read", () => {
+    const sends = Array.from({ length: 10 }, (_, i) => span({ ...sqsSend, spanId: `send${i}`, startMs: i }));
+    const steps = buildJourney([...sends, span({ ...sqsReceive, startMs: 50, links: sends.map((s) => ({ traceId: T1, spanId: s.spanId })) })], [T1]);
+    expect(steps.filter((s) => s.state === "running")).toEqual([]);
+    expect(steps.filter((s) => s.kind === "picked-up")).toHaveLength(1);
+  });
+
+  it("a reader that doesn't name its queue takes the name from the message it read", () => {
+    // As in fixtures/otel: the worker's span has a link and no messaging attributes.
+    const steps = buildJourney(
+      [
+        span({ ...kafka("send"), spanId: "send1" }),
+        span({ name: "orders process", kind: "consumer", service: "worker", traceId: T2, links: [{ traceId: T1, spanId: "send1" }] }),
+      ],
+      [T1],
+    );
+    expect(texts(steps)).toEqual(['api: sent a message to "orders" (Kafka)', 'worker: picked up a message from "orders" (Kafka)']);
+  });
+
+  it("work done with a message's context counts as reading it, even in the same service", () => {
+    const steps = buildJourney(
+      [span({ ...sqsSend, spanId: "send1" }), span({ name: "send the email", kind: "internal", parentSpanId: "send1", startMs: 101 })],
+      [T1],
+    );
+    expect(texts(steps)).toEqual(['api: sent a message to "emails" (SQS)', 'api: waited 100 ms in "emails"', "api: send the email"]);
+  });
+
+  it("leaves out how a call was made and the framework's own layers", () => {
+    const inside = (p: Part) => child({ durationMs: 0.1, ...p });
+    const steps = buildJourney(
+      [
+        server,
+        inside({ name: "middleware - jsonParser", kind: "internal", attributes: { "express.name": "jsonParser", "express.type": "middleware" }, startMs: 1 }),
+        inside({
+          name: "request handler - /users",
+          kind: "internal",
+          attributes: { "http.route": "/users", "express.type": "request_handler" },
+          spanId: "route",
+          startMs: 2,
+        }),
+        inside({ name: "pg-pool.connect", attributes: { "db.system.name": "postgresql" }, spanId: "pool", parentSpanId: "route", startMs: 3 }),
+        inside({ name: "pg.connect", attributes: { "db.system.name": "postgresql" }, parentSpanId: "pool", startMs: 3 }),
+        inside({ ...pg("INSERT INTO users"), parentSpanId: "route", startMs: 4 }),
+        inside({ name: "tcp.connect", kind: "internal", attributes: { "network.transport": "tcp" }, parentSpanId: "route", startMs: 5 }),
+        send,
+        inside({ ...httpClient("http://localhost:4566/"), spanId: "http", parentSpanId: "send", startMs: 21 }),
+        inside({ name: "dns.lookup", parentSpanId: "http", startMs: 21 }),
+        receive,
+      ],
+      [T1],
+    );
+    expect(steps.map((s) => s.kind)).toEqual(["received", "database", "sent", "wait", "picked-up"]);
+    // Nothing is lost: opening a step still shows every span behind it.
+    expect(steps.map((s) => s.spans.length)).toEqual([4, 3, 3, 0, 1]);
+  });
+
+  it("a job library's own Redis commands are how the message was sent, not a reader of it", () => {
+    const steps = buildJourney(
+      [
+        span({
+          name: "add emails",
+          kind: "producer",
+          spanId: "add",
+          durationMs: 5,
+          attributes: { "bullmq.queue.name": "emails", "bullmq.job.name": "welcome" },
+        }),
+        span({ ...ioredis("evalsha 1f2e3d 7"), parentSpanId: "add", startMs: 1 }),
+      ],
+      [T1],
+    );
+    expect(steps.map((s) => s.text)).toEqual(['sent a message to "emails" (BullMQ)', "nobody has picked it up yet"]);
+    expect(steps[0].spans).toHaveLength(2);
+  });
+
+  it("a call made through two instrumented libraries is still one stop", () => {
+    const call = httpClient("http://localhost:4001/charge");
+    const steps = buildJourney(
+      [
+        span({ ...httpServer("/orders"), spanId: "root", durationMs: 50 }),
+        span({ ...call, spanId: "requests", parentSpanId: "root", startMs: 1, durationMs: 9 }),
+        span({ ...call, spanId: "urllib3", parentSpanId: "requests", startMs: 2, durationMs: 7 }),
+        span({ ...httpServer("/charge"), parentSpanId: "urllib3", service: "billing", startMs: 3 }),
+        span({ ...httpServer("/charge"), parentSpanId: "urllib3", service: "billing-copy", startMs: 4 }),
+      ],
+      [T1],
+    );
+    expect(steps.map((s) => [s.depth, s.service, s.spans.length])).toEqual([
+      [0, "api", 1],
+      [1, "billing", 3],
+      [1, "billing-copy", 1],
+    ]);
+  });
+
+  it("an ORM and its driver are one step", () => {
+    const orm = { "db.system.name": "mongodb", "db.operation.name": "save", "db.collection.name": "users" };
+    const steps = buildJourney(
+      [
+        span({ name: "mongoose.User.save", spanId: "orm", durationMs: 5, attributes: orm }),
+        span({ name: "insert users", parentSpanId: "orm", startMs: 1, attributes: { ...orm, "db.operation.name": "insert" } }),
+      ],
+      [T1],
+    );
+    expect(steps).toMatchObject([{ text: "saved in mongodb (save users)", endMs: 5 }]);
+  });
+
+  it("a hidden layer that failed shows, unless the step above already failed", () => {
+    const retried = (parent: Span["status"]) =>
+      buildJourney(
+        [
+          span({ ...sqsReceive, traceId: T1, spanId: "poll", durationMs: 9, status: parent }),
+          span({ ...httpClient("http://localhost:4566/", "503"), service: "email-worker", parentSpanId: "poll", startMs: 1, status: "error" }),
+        ],
+        [T1],
+      ).map((s) => [s.kind, s.error]);
+    expect(retried("unset")).toEqual([
+      ["picked-up", undefined],
+      ["called", "HTTP 503"],
+    ]);
+    expect(retried("error")).toEqual([["picked-up", "HTTP 503"]]);
+  });
+
+  it("puts the request's own trace first", () => {
+    const steps = buildJourney([span({ name: "cron", kind: "internal", traceId: T2, startMs: -50 }), server], [T1.toUpperCase()]);
+    expect(texts(steps)).toEqual(["user-service: received POST /users", "api: cron"]);
+  });
+
+  it("without a trace of its own, every span belongs", () => {
+    expect(buildJourney([receive], [])).toHaveLength(1);
+    expect(buildJourney([], [T1])).toEqual([]);
+  });
+});
+
+describe("odd spans", () => {
+  it("loops end, and every span still shows once", () => {
+    const loop = [
+      span({ name: "itself", kind: "internal", spanId: "x", parentSpanId: "x" }),
+      span({ name: "a", kind: "internal", spanId: "a", parentSpanId: "b" }),
+      span({ name: "b", kind: "internal", spanId: "b", parentSpanId: "a" }),
+      span({ name: "c", kind: "consumer", traceId: T2, spanId: "c", links: [{ traceId: T3, spanId: "d" }] }),
+      span({ name: "d", kind: "consumer", traceId: T3, spanId: "d", links: [{ traceId: T2, spanId: "c" }] }),
+    ];
+    expect(
+      buildJourney(loop, [T1])
+        .flatMap((s) => s.spans.map((x) => x.name))
+        .sort(),
+    ).toEqual(["a", "b", "c", "d", "itself"]);
+  });
+
+  it("the same span sent twice shows once, as last sent", () => {
+    const s = span({ name: "work", kind: "internal" });
+    expect(buildJourney([s, { ...s, durationMs: 9 }], [T1])).toMatchObject([{ endMs: 9 }]);
+  });
+
+  it("takes nonsense values and very deep traces without throwing", () => {
+    const strange = [
+      span({ startMs: NaN, durationMs: NaN }),
+      span({ kind: "server", attributes: { "http.method": "GET", "http.url": "http://[" } }),
+      span({ attributes: { "http.method": "GET", "http.url": "not a url", "server.port": "x" } }),
+      span({ attributes: { "db.system": ".", "db.statement": "((((" } }),
+      span({ attributes: { "db.system": "redis", "db.statement": "   " } }),
+      span({ kind: "producer", attributes: { "messaging.destination.name": "https://" } }),
+    ];
+    expect(buildJourney(strange, [T1]).filter((s) => s.kind !== "wait")).toHaveLength(strange.length);
+
+    const deep = Array.from({ length: 20_000 }, (_, i) =>
+      span({ name: "level", kind: "internal", spanId: `d${i}`, parentSpanId: i ? `d${i - 1}` : null, startMs: i }),
+    );
+    expect(buildJourney(deep, [T1])[19_999].depth).toBe(19_999);
+  });
+});
