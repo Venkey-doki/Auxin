@@ -310,6 +310,13 @@ describe("observed.json", () => {
 });
 
 describe("topology.json", () => {
+  it("a node without a label goes by its key", () => {
+    const file = parseTopology('{"nodes":[{"key":"stripe","kind":"external"},{"key":"sentry","kind":"external","label":5}]}');
+    const node = { key: "redis@localhost:6379", kind: "cache" as const, label: "redis", tech: "redis" };
+    const seen: Observation = { from: "api", to: node.key, source: "otel", detail: "", lastSeen: "2026-10-26T11:00:00Z", node };
+    expect(merge(file, [seen]).nodes.map((n) => n.label)).toEqual(expect.arrayContaining(["stripe", "sentry", "redis"]));
+  });
+
   it("round-trips, sorting removals so diffs stay small", () => {
     const t = removeEdge(removeEdge({ ...emptyTopology(), positions: { api: { x: 1, y: 2 } } }, "b", "a"), "a", "b");
     const text = serializeTopology(t);

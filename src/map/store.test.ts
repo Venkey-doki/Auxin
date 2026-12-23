@@ -89,6 +89,21 @@ describe("what runs showed, on disk", () => {
 });
 
 describe("knownNodes", () => {
+  it("copes with a node in topology.json that has no label", async () => {
+    onDisk({ "topology.json": '{"nodes":[{"key":"stripe","kind":"external"}]}' });
+    useStore.setState({ detected: [{ id: "/w/api", name: "api", path: "/w/api", kind: "node", suggestions: [], defaultCommand: "x" }] as never });
+    useStore.setState({
+      config: { version: 1, activeWorkspaceId: "w", workspaces: [{ id: "w", root: ROOT, name: "w", overrides: {}, manual: [], hidden: [], groups: [] }] },
+    });
+    await loadTopology(ROOT);
+    recordObserved(ROOT, [used("api")]);
+    expect(knownNodes().map((n) => [n.key, n.label])).toEqual([
+      ["api", "api"],
+      ["sqs@emails", "emails"],
+      ["stripe", "stripe"],
+    ]);
+  });
+
   it("is what files, runs and you put on the map, with what you removed", async () => {
     useMap.setState({ discovery: null });
     await loadTopology(ROOT);

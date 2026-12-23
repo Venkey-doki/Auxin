@@ -98,7 +98,9 @@ export function parseTopology(text: string): TopologyFile {
   const list = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
   return {
     version: 1,
-    nodes: list<TopologyFile["nodes"][number]>(raw.nodes).filter((n) => n && typeof n.key === "string"),
+    nodes: list<TopologyFile["nodes"][number]>(raw.nodes)
+      .filter((n) => n && typeof n.key === "string")
+      .map((n) => (typeof n.label === "string" ? n : { ...n, label: n.key })),
     edges: list<TopologyFile["edges"][number]>(raw.edges).filter((e) => e && typeof e.from === "string" && typeof e.to === "string"),
     removed: list<string>(raw.removed).filter((k) => typeof k === "string"),
     positions: raw.positions && typeof raw.positions === "object" ? raw.positions : {},
