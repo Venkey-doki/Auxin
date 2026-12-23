@@ -1,10 +1,11 @@
-import { Play, Rows3, Search, Square, Workflow } from "lucide-react";
+import { Play, Rows3, Search, Square, SquareTerminal, Workflow } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { activeWorkspace, canStop, navigate, selectServices, setPalette, startService, stopService, useStore } from "../state/store";
 import { allSteps } from "../flows/model";
 import { runFlow } from "../flows/runner";
 import { useFlows } from "../flows/store";
+import { api } from "../lib/api";
 import { shownStatus, STATUS_TEXT, StatusMark, useNow } from "./status";
 import { cx } from "./ui";
 
@@ -81,6 +82,14 @@ export function CommandPalette() {
     for (const g of ws?.groups ?? []) {
       out.push({ id: "g" + g.id, label: g.name, hint: "Open group", icon: <Rows3 />, run: () => navigate({ type: "group", id: g.id }) });
     }
+    // Windows and Linux have no app menu for it.
+    out.push({
+      id: "install-cli",
+      label: "Install command line tool",
+      hint: "Use auxin in a terminal",
+      icon: <SquareTerminal />,
+      run: () => void api.installCli(),
+    });
     return out;
   }, [services, runtime, ws, flows, now]);
 

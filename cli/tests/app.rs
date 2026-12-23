@@ -127,6 +127,16 @@ fn ending_the_command_cancels_what_it_asked_for() {
 }
 
 #[test]
+fn a_flow_that_fails_is_shown_and_ends_with_exit_code_1() {
+    let app = App::start();
+    let run = app.auxin(&["flow", "run", "checkout", "--wait"]);
+    let call = app.request("flow.run", json!({ "flow": "checkout", "wait": true }));
+    app.reply(call, json!({ "event": "step", "data": { "name": "Pay", "state": "failed", "status": 500, "ms": 7 } }), false);
+    app.reply(call, json!({ "ok": true, "result": { "passed": false, "record": { "flow": "Checkout" } } }), true);
+    assert_eq!(ended(run), (Some(1), "✗ Pay  500  7 ms\n\nCheckout failed.\n".into(), String::new()));
+}
+
+#[test]
 fn a_run_is_registered_until_its_command_ends() {
     let app = App::start();
     let run = app.run(&["--version"]);

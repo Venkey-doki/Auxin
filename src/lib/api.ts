@@ -121,6 +121,8 @@ export const api = {
   loadConfig: () => invoke<string | null>("load_config"),
   saveConfig: (json: string) => invoke<void>("save_config", { json }),
   openInEditor: (path: string) => invoke<void>("open_in_editor", { path }),
+  /** Puts `auxin` into ~/.local/bin. Rust shows how that went. */
+  installCli: () => invoke<void>("install_cli"),
   /** HTTP is the first step kind behind `step_exec`. */
   httpSend: (req: HttpRequest) => invoke<HttpResponse>("step_exec", { req: { kind: "http", ...req } }),
   httpCancel: (id: string) => invoke<boolean>("step_cancel", { id }),

@@ -3,6 +3,7 @@
 
 mod client;
 mod error;
+mod flow;
 mod open;
 mod output;
 mod run;
@@ -13,7 +14,7 @@ use error::Error;
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-/// Start your services, read their logs and check on them from the terminal.
+/// Start your services, read their logs, and run flows from the terminal.
 ///
 /// Auxin has to be open: this asks the running app to do the work. Only `run` works without it.
 #[derive(Parser)]
@@ -72,6 +73,30 @@ enum Cmd {
         #[arg(required = true, trailing_var_arg = true)]
         command: Vec<OsString>,
     },
+    /// Work with flows
+    #[command(subcommand)]
+    Flow(FlowCmd),
+}
+
+#[derive(Subcommand)]
+enum FlowCmd {
+    /// Run a flow, and show each request and what it led to
+    ///
+    /// It's the same run as in the app, which shows it too. Ctrl-C stops it. The exit code is 0 if every
+    /// request passed its checks, 1 if one didn't, and 2 if the flow couldn't be run.
+    Run {
+        /// The flow's name
+        name: String,
+        /// Use this environment instead of the one picked in Auxin
+        #[arg(long, value_name = "NAME")]
+        env: Option<String>,
+        /// Wait until the work the requests started has ended, for example in a queue's worker
+        #[arg(long)]
+        wait: bool,
+        /// Print the saved record of the run as JSON, with secrets hidden
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn run(command: Cmd) -> Result<ExitCode, Error> {
@@ -82,6 +107,10 @@ fn run(command: Cmd) -> Result<ExitCode, Error> {
         Cmd::Logs { name, follow, tail } => services::logs(name.as_deref(), follow, tail)?,
         // On Windows, exit codes don't fit an ExitCode.
         Cmd::Run { name, command } => std::process::exit(run::run(name.as_deref(), &command)?),
+        Cmd::Flow(FlowCmd::Run { name, env, wait, json }) => {
+            let passed = flow::run(&name, env.as_deref(), wait, json)?;
+            return Ok(if passed { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

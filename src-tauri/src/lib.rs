@@ -5,6 +5,7 @@ mod control;
 mod control_tests;
 mod deps;
 mod http;
+mod install_cli;
 mod langfuse_proxy;
 mod netpolicy;
 mod otel;
@@ -23,6 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter as _, Manager as _, RunEvent, Runtime, State};
+use tauri_plugin_dialog::{DialogExt as _, MessageDialogKind};
 
 #[tauri::command]
 async fn step_exec(app: AppHandle, state: State<'_, Arc<http::HttpState>>, req: steps::StepRequest) -> Result<steps::StepResult, String> {
@@ -198,6 +200,49 @@ async fn control_reply(
     Ok(control.reply(call, replies, last).await)
 }
 
+/// Puts the `auxin` command into ~/.local/bin and says how that went. On macOS it's in the app's menu, and everywhere
+/// in the command palette.
+#[tauri::command]
+fn install_cli(app: AppHandle) {
+    // Asking the shell for its PATH can take seconds, and this is the main thread.
+    std::thread::spawn(move || {
+        let done = app.path().home_dir().map_err(|e| e.to_string()).and_then(|home| install_cli_in(&app, &home));
+        let (title, text, kind) = match done {
+            Ok(text) => ("Command line tool installed", text, MessageDialogKind::Info),
+            Err(why) => ("Couldn't install the command line tool", why, MessageDialogKind::Error),
+        };
+        app.dialog().message(text).title(title).kind(kind).show(|_| {});
+    });
+}
+
+fn install_cli_in<R: Runtime>(app: &AppHandle<R>, home: &Path) -> Result<String, String> {
+    let own = std::env::current_exe().map_err(|e| e.to_string())?;
+    let data = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    // Read again: the user may have just added the folder, as this told them to.
+    let env = process::read_shell_env();
+    let path = env.iter().find(|(name, _)| name.eq_ignore_ascii_case("PATH")).map_or("", |(_, value)| value);
+    install_cli::install(&own, &data, home, path.as_ref())
+}
+
+/// The menu every Mac app has, with the command line tool in the app's own menu, below About.
+#[cfg(target_os = "macos")]
+fn add_menu(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    const INSTALL: &str = "install-cli";
+    let menu = Menu::default(app)?;
+    if let Some(own) = menu.items()?.first().and_then(|item| item.as_submenu()) {
+        let install = MenuItem::with_id(app, INSTALL, "Install command line tool", true, None::<&str>)?;
+        own.insert_items(&[&install, &PredefinedMenuItem::separator(app)?], 2)?;
+    }
+    app.set_menu(menu)?;
+    app.on_menu_event(|app, event| {
+        if event.id() == INSTALL {
+            install_cli(app.clone());
+        }
+    });
+    Ok(())
+}
+
 /// The app identifier before `io.github.venkey-doki.auxin`. The config folder is named
 /// after the identifier, so settings saved under the old one are copied over once.
 const OLD_IDENTIFIER: &str = "com.auxin.app";
@@ -271,6 +316,8 @@ pub fn run() {
             if let Ok(folder) = app.path().app_config_dir() {
                 listen_for_commands(app.handle(), control_address(std::env::var_os("AUXIN_SOCKET"), &folder, &app.config().identifier));
             }
+            #[cfg(target_os = "macos")]
+            add_menu(app.handle())?;
             Ok(())
         })
         .on_page_load(|webview, page| {
@@ -307,7 +354,8 @@ pub fn run() {
             otel_spans,
             control_ready,
             control_take,
-            control_reply
+            control_reply,
+            install_cli
         ])
         .build(tauri::generate_context!())
         .expect("error while building Auxin");
@@ -362,6 +410,16 @@ mod tests {
         assert_eq!(at(None), Path::new(if cfg!(windows) { r"\\.\pipe\id" } else { "/config/id/auxin.sock" }));
         assert_eq!(at(Some("")), at(None));
         assert_eq!(at(Some("/tmp/s")), Path::new("/tmp/s"));
+    }
+
+    #[test]
+    fn a_build_without_the_command_line_tool_says_so() {
+        let app = tauri::test::mock_builder().build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        // There is none next to this test's own program.
+        let error = install_cli_in(app.handle(), home.path()).unwrap_err();
+        assert!(error.starts_with("This build of Auxin comes without it."), "{error}");
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
     }
 
     #[cfg(unix)]

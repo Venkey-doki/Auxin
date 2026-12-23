@@ -329,6 +329,18 @@ Additions beyond the prototype:
 - ⌘↵ sends the open request; ⌘⇧↵ runs the flow;
 - a run history drawer shows past runs with diffs of status and time.
 
+### 7.1 From the terminal
+
+`auxin flow run <name>` runs a flow in the open app. It is the same run as the button's: the app shows it, it is saved in run history, and only one run of a flow goes at a time. Stopping the command (Ctrl-C) stops the run, and Stop in the app ends the command.
+
+- The flow files are read again first, so a flow that a script has just written runs as it is on disk. Edits in the app that aren't saved yet count too.
+- Each request is printed as it ends, with the checks that failed. Of the values read, only status and time are shown, as in the run's record. After the run comes each request's journey, as far as its spans have arrived once the log lines are matched.
+- `--wait` prints each journey when it has ended (§5.0), so after 6 s of quiet, or 2 minutes when something is still going on.
+- `--env <name>` uses another environment without changing the one picked in the app.
+- `--json` prints the run's record (§2.3) and nothing else.
+- Secrets of the environment, and values extracted into token-like variables, are hidden in the journeys too.
+- The exit code is 0 when the flow passed, 1 when it failed or was stopped, and 2 when it couldn't run: no such flow or environment, a variable without a value, a run under way, or Auxin closed. A journey has no say in it: an attempt that was retried shows as failed in one that ended well.
+
 ## 8. Code layout
 
 - **Rust** (`src-tauri/src/`):

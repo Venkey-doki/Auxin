@@ -17,6 +17,21 @@ A desktop app for running a stack of local microservices from one window, instea
 
 Shortcuts: `⌘K` jump to anything · `⌘1`–`⌘9` open service by its number · `⌘0` Running now · `⌘B` sidebar · in a flow, `⌘↵` sends the open request and `⌘⇧↵` runs the flow.
 
+## Command line
+
+The `auxin` command controls the running app from a terminal. Install it once: in the menu under **Auxin → Install command line tool** on macOS, or on any system by picking that in `⌘K` / `Ctrl+K`. It goes into `~/.local/bin`, and Auxin tells you if your `PATH` doesn't have that folder. To remove it, delete `~/.local/bin/auxin` (`auxin.cmd` on Windows).
+
+```bash
+auxin up checkout          # start a group in its order, or a single service
+auxin status               # what's running, and on which port
+auxin logs -f checkout     # follow the logs
+auxin down                 # stop everything Auxin started
+auxin run -- npm run dev   # run a service in this terminal; Auxin still gets its traces
+auxin flow run checkout    # run a flow, and show each request and what it led to
+```
+
+`auxin flow run` exits with 0 if the flow passed, 1 if it failed and 2 if it couldn't be run, so scripts and coding agents can use it. `--env staging` picks an environment, `--wait` waits until the work the requests started has ended (in a queue's worker, say), and `--json` prints the run's record with secrets hidden. `auxin help` and `auxin up --help` explain the rest.
+
 ## Develop
 
 Requirements: Rust (stable), Node 20+, Xcode Command Line Tools.
@@ -25,7 +40,7 @@ Requirements: Rust (stable), Node 20+, Xcode Command Line Tools.
 npm install
 npm run tauri dev     # desktop app with hot reload
 npm run dev           # UI only, in a browser, with a fake backend (src/dev/mockBackend.ts)
-npm run tauri build   # .app / .dmg in src-tauri/target/release/bundle
+npm run build:app     # .app / .dmg in src-tauri/target/release/bundle, with the command line tool in it
 ```
 
 Checks, git hooks and the commit message format: see [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -43,7 +58,8 @@ AUXIN_SCAN_ROOT=~/code cargo test scan_prints -- --nocapture --ignored   # print
 - `src-tauri/src/workspace_files.rs`: the workspace's `.auxin/` folder (atomic writes, watcher, `.gitignore` upkeep)
 - `src-tauri/src/control.rs`: the local socket (a named pipe on Windows) that the `auxin` command talks to, and its protocol; `src/state/control.ts` carries the commands out
 - `src-tauri/src/deps.rs`, `conns.rs`: call-direction detection (static scan; `lsof` connection sampling)
-- `cli/`: the `auxin` command line tool, a thin client of the running app
+- `src-tauri/src/install_cli.rs`: puts the `auxin` command into `~/.local/bin`
+- `cli/`: the `auxin` command line tool, a thin client of the running app. `npm run build:app` builds it first (`scripts/build-cli.mjs`) and packages it as `auxin-cli`; everything else (`tauri dev`, the tests) works without it
 - `src/state/store.ts`: app state, workspaces, groups
 - `src/flows/`: flows: model and file format, variables, checks/paths, runner, tracing, screens
 - `src/state/logs.ts`: per-service ring buffers (10k lines each), kept outside React state

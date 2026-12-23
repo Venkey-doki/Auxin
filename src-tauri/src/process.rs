@@ -310,47 +310,46 @@ fn flush_logs<R: Runtime>(app: AppHandle<R>, rx: Receiver<LogLine>) {
 /// environment once (as editors do) so `npm`, `nvm`, `pyenv` etc. resolve.
 pub fn shell_env() -> &'static Vec<(String, String)> {
     static ENV: OnceLock<Vec<(String, String)>> = OnceLock::new();
-    ENV.get_or_init(|| {
-        let base: Vec<(String, String)> = std::env::vars().collect();
-        #[cfg(unix)]
-        {
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-            const MARK: &str = "__AUXIN_ENV__";
-            let child = Command::new(&shell)
-                .args(["-ilc", &format!("printf '{MARK}'; env -0")])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn();
-            if let Ok(mut child) = child {
-                let (tx, rx) = mpsc::channel();
-                let mut out = child.stdout.take().unwrap();
-                thread::spawn(move || {
-                    let mut s = Vec::new();
-                    let _ = out.read_to_end(&mut s);
-                    let _ = tx.send(s);
-                });
-                if let Ok(bytes) = rx.recv_timeout(Duration::from_secs(6)) {
-                    let _ = child.wait();
-                    let text = String::from_utf8_lossy(&bytes);
-                    if let Some((_, env)) = text.split_once(MARK) {
-                        let vars: Vec<(String, String)> = env
-                            .split('\0')
-                            .filter_map(|kv| kv.split_once('='))
-                            .filter(|(k, _)| !k.is_empty() && !k.contains('\n'))
-                            .map(|(k, v)| (k.to_string(), v.to_string()))
-                            .collect();
-                        if vars.iter().any(|(k, _)| k == "PATH") {
-                            return vars;
-                        }
+    ENV.get_or_init(read_shell_env)
+}
+
+/// Asks the shell again, which takes as long as opening a terminal does.
+pub fn read_shell_env() -> Vec<(String, String)> {
+    let base: Vec<(String, String)> = std::env::vars().collect();
+    #[cfg(unix)]
+    {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        const MARK: &str = "__AUXIN_ENV__";
+        let child =
+            Command::new(&shell).args(["-ilc", &format!("printf '{MARK}'; env -0")]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+        if let Ok(mut child) = child {
+            let (tx, rx) = mpsc::channel();
+            let mut out = child.stdout.take().unwrap();
+            thread::spawn(move || {
+                let mut s = Vec::new();
+                let _ = out.read_to_end(&mut s);
+                let _ = tx.send(s);
+            });
+            if let Ok(bytes) = rx.recv_timeout(Duration::from_secs(6)) {
+                let _ = child.wait();
+                let text = String::from_utf8_lossy(&bytes);
+                if let Some((_, env)) = text.split_once(MARK) {
+                    let vars: Vec<(String, String)> = env
+                        .split('\0')
+                        .filter_map(|kv| kv.split_once('='))
+                        .filter(|(k, _)| !k.is_empty() && !k.contains('\n'))
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect();
+                    if vars.iter().any(|(k, _)| k == "PATH") {
+                        return vars;
                     }
-                } else {
-                    let _ = child.kill();
                 }
+            } else {
+                let _ = child.kill();
             }
         }
-        base
-    })
+    }
+    base
 }
 
 #[cfg(all(test, unix))]

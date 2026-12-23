@@ -1,3 +1,6 @@
+import { allSteps, type FlowStep } from "../flows/model";
+import { flowIssues, harmlessGot, isRunning, runFlow, type StepOutcome } from "../flows/runner";
+import { activeEnvName, rereadFiles, useFlows } from "../flows/store";
 import { api, type ControlRequest } from "../lib/api";
 import type { Group, Service } from "../lib/types";
 import { uid } from "../lib/util";
@@ -44,7 +47,7 @@ class Refusal extends Error {
 }
 
 const COMMANDS = new Map<string, (args: Args, caller: Caller) => unknown>(
-  Object.entries({ status, up, down, logs, "run.env": runEnv, "run.register": runRegister, "run.exit": runExit }),
+  Object.entries({ status, up, down, logs, "run.env": runEnv, "run.register": runRegister, "run.exit": runExit, "flow.run": flowRun }),
 );
 
 /** Requests being carried out, by call. */
@@ -253,6 +256,52 @@ function ranIn({ cwd, name }: Args): Service | undefined {
   return told ?? around.sort((a, b) => b.path.length - a.path.length)[0];
 }
 
+/* ---------- `auxin flow run` ---------- */
+
+/** The same run as the button's, so the app shows it too. It stops when the client leaves. */
+async function flowRun({ flow: name, env: envName, wait }: Args, { signal, send }: Caller) {
+  if (typeof name !== "string" || typeof wait !== "boolean" || (envName !== undefined && typeof envName !== "string")) {
+    throw new Refusal("bad_args", '"flow" has to be the name of a flow, "env" that of an environment, and "wait" true or false.');
+  }
+  // A script may have only just written the flow, and right after Auxin opens nothing has been read yet.
+  await rereadFiles();
+  if (signal.aborted) return;
+  const { workspace } = here();
+  if (!workspace) throw new Refusal("no_workspace", "No folder is open in Auxin.");
+  const { flows, envs, broken } = useFlows.getState();
+  const named = <T extends { name: string }>(what: string, folder: string, wanted: string, all: T[]): T => {
+    const [first, second] = called(wanted, all);
+    if (second) throw ambiguous(wanted);
+    if (first) return first;
+    // It may be in one of the files that can't be read.
+    const unread = Object.entries(broken).filter(([path]) => path.startsWith(folder));
+    throw unknown(what, wanted, workspace.name, all, unread.map(([path, why]) => `\n.auxin/${path} can't be read: ${why}`).join(""));
+  };
+  const flow = named("flow", "flows/", name, Object.values(flows));
+  const env = envName === undefined ? activeEnvName() : named("environment", "env/", envName, Object.values(envs)).name;
+
+  if (!allSteps(flow.steps).length) throw new Refusal("bad_args", `${flow.name} has no requests yet.`);
+  if (isRunning(flow.path)) throw new Refusal("bad_args", `${flow.name} is already running in Auxin.`);
+  const problems = flowIssues(flow, env).filter((issue) => issue.level === "error");
+  if (problems.length) throw new Refusal("bad_args", problems.map((issue) => issue.message).join("\n"));
+
+  const run = await runFlow(flow.path, { env, signal, onStep: (step, o) => void send([{ event: "step", data: stepEvent(step, o) }]) });
+  if (!run) throw new Refusal("bad_args", `A request of ${flow.name} is still being sent in Auxin. Wait for it, then run the flow.`);
+  const { record, journeys } = run;
+  if (record.status === "cancelled") throw new Refusal("cancelled", `The run of ${flow.name} was stopped in Auxin.`);
+  for (const { step, lines, ended } of journeys) {
+    if (wait) await ended;
+    const seen = lines();
+    if (seen.length) await send([{ event: "journey", data: { step, lines: seen } }]);
+  }
+  return { passed: record.status === "passed", record };
+}
+
+function stepEvent({ name }: FlowStep, { state, res, error, checks }: StepOutcome) {
+  const failed = checks.filter((c) => !c.ok).map((c) => c.label + (harmlessGot(c) && `, got ${c.got}`));
+  return { name, state, status: res?.status, ms: res?.totalMs, error: error ?? (failed.join("\n") || undefined) };
+}
+
 /* ---------- what a command is about ---------- */
 
 function here() {
@@ -296,12 +345,12 @@ function called<T extends { name: string }>(name: string, all: T[]): T[] {
   return exact.length ? exact : all.filter((x) => x.name.toLowerCase() === name.toLowerCase());
 }
 
-function unknown(what: string, name: string, workspace: string, all: { name: string }[]): Refusal {
+function unknown(what: string, name: string, workspace: string, all: { name: string }[], more = ""): Refusal {
   const suggestions = similar(
     name,
     all.map((x) => x.name),
   );
-  return new Refusal("unknown_target", `There is no ${what} called "${name}" in ${workspace}.`, suggestions.length ? { suggestions } : {});
+  return new Refusal("unknown_target", `There is no ${what} called "${name}" in ${workspace}.${more}`, suggestions.length ? { suggestions } : {});
 }
 
 function ambiguous(name: string): Refusal {

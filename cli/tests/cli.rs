@@ -40,7 +40,7 @@ fn stderr(output: &Output) -> String {
 #[test]
 fn every_command_says_the_app_is_closed_and_exits_2() {
     let dir = Dir::new();
-    for args in [&["up", "checkout"][..], &["down"], &["status"], &["status", "--json"], &["logs", "-f"]] {
+    for args in [&["up", "checkout"][..], &["down"], &["status"], &["status", "--json"], &["logs", "-f"], &["flow", "run", "checkout"]] {
         let output = auxin(&dir.0.join("none"), args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert_eq!(stderr(&output), "error: Auxin isn't running. Open the app and try again.\n", "{args:?}");
@@ -51,14 +51,16 @@ fn every_command_says_the_app_is_closed_and_exits_2() {
 #[test]
 fn bad_arguments_exit_2_and_help_exits_0() {
     let dir = Dir::new();
-    for (args, reason) in [(&[][..], "Usage: auxin <COMMAND>"), (&["restart"], "'restart'"), (&["logs", "--tail", "many"], "'many'")] {
+    for (args, reason) in
+        [(&[][..], "Usage: auxin <COMMAND>"), (&["restart"], "'restart'"), (&["logs", "--tail", "many"], "'many'"), (&["flow", "run"], "<NAME>")]
+    {
         let output = auxin(&dir.0.join("none"), args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(stderr(&output).contains(reason), "{args:?}: {}", stderr(&output));
     }
     let help = auxin(&dir.0.join("none"), &["--help"]).output().unwrap();
     assert_eq!(help.status.code(), Some(0));
-    for command in ["up", "down", "status", "logs", "run"] {
+    for command in ["up", "down", "status", "logs", "run", "flow"] {
         assert!(stdout(&help).contains(&format!("\n  {command} ")), "{command} is in the help");
     }
 }
@@ -413,6 +415,120 @@ mod with_the_app {
             conn.ok(json!({}));
         });
         assert_eq!(stdout(&app.run(&["logs"])), "web | ready in 3 ms\nweb | $ npm run dev\n");
+    }
+
+    // ---- flow run
+
+    /// Two requests, of which the second `ends` as told, and what the first one led to.
+    fn checkout(ends: Value) -> impl Fn(&Value, &mut Conn) {
+        move |_, conn| {
+            conn.event("step", json!({ "name": "Create order", "state": "passed", "status": 201, "ms": 84.4 }));
+            conn.event("step", ends.clone());
+            conn.event("step", json!({ "name": "Refund", "state": "skipped" }));
+            conn.event(
+                "journey",
+                json!({ "step": "Create order", "lines": [
+                    { "service": "api-gateway", "kind": "received", "text": "received POST /orders", "ms": 12, "ok": true },
+                    { "service": "orders", "kind": "database", "text": "saved in postgres (INSERT orders)", "ms": 8, "ok": false },
+                    { "service": "emails", "kind": "wait", "text": "waited 340 ms in \"emails\"", "ms": 340, "ok": true },
+                    { "service": "emails", "kind": "work", "text": "render", "ms": null, "ok": true },
+                    { "service": "emails", "kind": "wait", "text": "nobody has picked it up yet", "ms": null, "ok": true },
+                ] }),
+            );
+            let passed = ends["state"] == "passed";
+            conn.ok(json!({ "passed": passed, "record": { "flow": "Checkout", "steps": [], "status": if passed { "passed" } else { "failed" } } }));
+        }
+    }
+
+    #[test]
+    fn flow_run_prints_each_request_and_its_journey_and_exits_0_when_it_passed() {
+        let app = App::start(checkout(json!({ "name": "Get order", "state": "passed", "status": 200, "ms": 9 })));
+        let output = app.run(&["flow", "run", "checkout"]);
+        assert_eq!(
+            stdout(&output),
+            "✓ Create order  201  84 ms\n\
+             ✓ Get order  200  9 ms\n\
+             - Refund  skipped\n\
+             \n\
+             Create order\n  \
+               ✓ api-gateway  received POST /orders  12 ms\n  \
+               ✗ orders       saved in postgres (INSERT orders)  8 ms  failed\n  \
+               ⋯ emails       waited 340 ms in \"emails\"\n  \
+               ● emails       render  still running\n  \
+               ⋯ emails       nobody has picked it up yet\n\
+             \n\
+             Checkout passed.\n"
+        );
+        assert_eq!((output.status.code(), stderr(&output).as_str()), (Some(0), ""));
+        assert_eq!(app.requests(), [json!({ "v": 1, "id": "1", "cmd": "flow.run", "args": { "flow": "checkout", "wait": false } })]);
+    }
+
+    #[test]
+    fn flow_run_exits_1_when_a_request_failed_and_says_why() {
+        let app =
+            App::start(checkout(json!({ "name": "Get order", "state": "failed", "status": 500, "ms": 9, "error": "status == 200, got 500\nbody.id exists" })));
+        let output = app.run(&["flow", "run", "checkout"]);
+        let shown = stdout(&output);
+        assert!(shown.contains("\n✗ Get order  500  9 ms\n    status == 200, got 500\n    body.id exists\n- Refund"), "{shown}");
+        assert!(shown.ends_with("\nCheckout failed.\n"), "{shown}");
+        assert_eq!((output.status.code(), stderr(&output).as_str()), (Some(1), ""));
+
+        let unanswered = App::start(checkout(json!({ "name": "Get order", "state": "error", "error": "connection refused" })));
+        let shown = stdout(&unanswered.run(&["flow", "run", "checkout"]));
+        assert!(shown.contains("\n✗ Get order\n    connection refused\n"), "{shown}");
+    }
+
+    #[test]
+    fn flow_run_exits_2_when_the_flow_cannot_run_and_1_when_it_was_stopped() {
+        for (code, exit) in [("unknown_target", 2), ("bad_args", 2), ("no_workspace", 2), ("not_ready", 2), ("cancelled", 1)] {
+            let app = App::start(move |_, conn| conn.fail(json!({ "code": code, "message": "No.\nReally." })));
+            for json in [&[][..], &["--json"]] {
+                let output = app.run(&[&["flow", "run", "checkout"], json].concat());
+                assert_eq!((output.status.code(), stdout(&output).as_str(), stderr(&output).as_str()), (Some(exit), "", "error: No.\nReally.\n"), "{code}");
+            }
+        }
+    }
+
+    #[test]
+    fn flow_run_json_prints_only_the_record() {
+        for (state, exit) in [("passed", 0), ("failed", 1)] {
+            let app = App::start(checkout(json!({ "name": "Get order", "state": state })));
+            let output = app.run(&["flow", "run", "checkout", "--json"]);
+            assert_eq!(serde_json::from_str::<Value>(&stdout(&output)).unwrap(), json!({ "flow": "Checkout", "steps": [], "status": state }));
+            assert_eq!((output.status.code(), stderr(&output).as_str()), (Some(exit), ""));
+        }
+    }
+
+    #[test]
+    fn flow_run_passes_on_the_environment_and_whether_to_wait() {
+        let app = App::start(|_, conn| conn.ok(json!({ "passed": true, "record": { "flow": "Checkout" } })));
+        app.run(&["flow", "run", "Check out", "--env", "staging", "--wait"]);
+        assert_eq!(app.requests()[0]["args"], json!({ "flow": "Check out", "env": "staging", "wait": true }));
+    }
+
+    #[test]
+    fn a_flow_goes_on_when_nobody_reads_its_output_and_still_reports_a_failure() {
+        // Closing the connection would stop the flow halfway, so `auxin flow run x | head -1` must not.
+        for args in [&["flow", "run", "checkout"][..], &["flow", "run", "checkout", "--json"]] {
+            let app = App::start(|request, conn| {
+                for _ in 0..200 {
+                    conn.event("step", json!({ "name": "Create order", "state": "passed" }));
+                }
+                checkout(json!({ "name": "Get order", "state": "failed" }))(request, conn);
+            });
+            let mut child = auxin(&app.socket(), args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            drop(child.stdout.take());
+            let output = child.wait_with_output().unwrap();
+            assert_eq!((output.status.code(), stderr(&output).as_str()), (Some(1), ""), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn an_answer_without_a_verdict_is_not_a_pass() {
+        let app = App::start(|_, conn| conn.ok(json!({})));
+        let output = app.run(&["flow", "run", "checkout"]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(stderr(&output).contains("Update both"), "{}", stderr(&output));
     }
 
     // ---- run
@@ -835,6 +951,16 @@ mod with_the_app {
         let (_, shown) = in_a_terminal(auxin(&app.socket(), &["status"]), "");
         for (status, color) in [("running", "32"), ("starting", "33"), ("crashed", "31"), ("stopped", "2")] {
             assert!(shown.contains(&format!("\u{1b}[{color}m{status}")), "{status} in {shown:?}");
+        }
+    }
+
+    #[test]
+    fn flow_run_colours_the_marks_that_say_the_same() {
+        let app = App::start(checkout(json!({ "name": "Get order", "state": "failed" })));
+        let (code, shown) = in_a_terminal(auxin(&app.socket(), &["flow", "run", "checkout"]), "");
+        assert_eq!(code, Some(1));
+        for colored in ["32m✓\u{1b}[0m Create order", "31m✗\u{1b}[0m Get order", "2m-\u{1b}[0m Refund", "31m✗\u{1b}[0m orders", "31mCheckout failed."] {
+            assert!(shown.contains(&format!("\u{1b}[{colored}")), "{colored:?} in {shown:?}");
         }
     }
 

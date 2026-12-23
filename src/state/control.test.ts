@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ControlRequest, LogEvent, StartSpec, StatusEvent } from "../lib/api";
+import type { ControlRequest, HttpRequest, HttpResponse, LogEvent, Span, StartSpec, StatusEvent } from "../lib/api";
 import type { DetectedService } from "../lib/types";
 
 interface Reply {
@@ -11,7 +11,7 @@ interface Reply {
   error?: { code: string; message: string; suggestions?: string[]; data?: unknown };
 }
 
-/** Stands in for the Rust side: services, their logs, and the connections of the `auxin` command. */
+/** Stands in for the Rust side: services, their logs, files, requests and spans, and the connections of the `auxin` command. */
 const rust = vi.hoisted(() => ({
   config: "",
   detected: [] as unknown[],
@@ -24,6 +24,10 @@ const rust = vi.hoisted(() => ({
   /** Holds replies up, as a client that doesn't read does. */
   room: Promise.resolve(),
   problem: null as string | null,
+  /** The workspace's `.auxin` folder. */
+  files: new Map<string, string>(),
+  answer: (_r: HttpRequest): Promise<HttpResponse> => Promise.reject(new Error("unset")),
+  spans: [] as Span[],
   logs: (_lines: LogEvent[]) => undefined as void,
   status: (_ev: StatusEvent) => undefined as void,
   control: (_r: ControlRequest) => undefined as void,
@@ -59,9 +63,27 @@ vi.mock("../lib/api", () => ({
     }),
     onControl: vi.fn(async (cb: typeof rust.control) => void (rust.control = cb)),
     onControlClosed: vi.fn(async (cb: typeof rust.closed) => void (rust.closed = cb)),
+    httpSend: vi.fn((r: HttpRequest) => rust.answer(r)),
+    httpCancel: vi.fn(async () => true),
+    httpDropJar: vi.fn(async () => undefined),
+    otelSpans: vi.fn(async ([traceId]: string[]) => rust.spans.filter((s) => s.traceId === traceId)),
+    auxinList: vi.fn(async () => [...rust.files].filter(([path]) => !path.startsWith("runs/")).map(([path, text]) => ({ path, text }))),
+    auxinListDir: vi.fn(async (_root: string, dir: string) =>
+      [...rust.files.keys()].filter((p) => p.startsWith(`${dir}/`)).map((p) => p.slice(dir.length + 1)),
+    ),
+    auxinRead: vi.fn(async (_root: string, path: string) => rust.files.get(path) ?? Promise.reject(new Error("no such file"))),
+    auxinWrite: vi.fn(async (_root: string, path: string, text: string) => void rust.files.set(path, text)),
+    auxinDelete: vi.fn(async (_root: string, path: string) => void rust.files.delete(path)),
+    auxinWatch: vi.fn(async () => undefined),
+    onFilesChanged: vi.fn(async () => () => undefined),
+    discoverTopology: vi.fn(async () => ({ nodes: [], edges: [] })),
+    sampleConnections: vi.fn(async () => []),
   },
 }));
 
+import { blankStep, newFlow, serializeFlow, type FlowStep } from "../flows/model";
+import { cancelRun, sendStep } from "../flows/runner";
+import { activeEnvName, syncWorkspace, useFlows } from "../flows/store";
 import { api } from "../lib/api";
 import { initControl } from "./control";
 import { clearLogs, getLogs } from "./logs";
@@ -611,6 +633,344 @@ describe("run.register", () => {
     await pass(0);
     expect(cancelled.replies()[1].error?.code).toBe("cancelled");
     expect(rust.started).toEqual([]);
+  });
+});
+
+describe("flow.run", () => {
+  const PATH = "flows/checkout.flow.json";
+  const res = (status: number, body: unknown = {}): HttpResponse => ({
+    status,
+    statusText: "",
+    headers: [],
+    contentType: "application/json",
+    bodyText: JSON.stringify(body),
+    bodyBase64: null,
+    size: 2,
+    truncated: false,
+    fullBodyPath: null,
+    firstByteMs: 5,
+    totalMs: 12.4,
+  });
+  const step = (name: string, p: Partial<FlowStep> = {}): FlowStep => ({
+    ...blankStep(1),
+    id: name,
+    name,
+    method: "GET",
+    url: `http://localhost:4000/${name}`,
+    ...p,
+  });
+  const is = (left: string, right: string) => ({ left, op: "==" as const, right });
+  const save = (name: string, steps: FlowStep[], path = PATH) => rust.files.set(path, serializeFlow({ ...newFlow(path, name), steps }).text);
+  const traceOf = (r: HttpRequest) => r.headers.find(([k]) => k === "traceparent")![1].split("-")[1];
+  const span = (traceId: string, spanId: string, p: Partial<Span> = {}): Span => ({
+    traceId,
+    spanId,
+    parentSpanId: null,
+    name: spanId,
+    kind: "server",
+    service: "orders",
+    startMs: 1000,
+    durationMs: 20,
+    status: "unset",
+    statusMessage: null,
+    attributes: [],
+    links: [],
+    ...p,
+  });
+  const received = (traceId: string) =>
+    span(traceId, "in", {
+      attributes: [
+        ["http.request.method", "POST"],
+        ["http.route", "/orders"],
+      ],
+    });
+  const redisSet = (traceId: string, key: string) =>
+    span(traceId, "set", {
+      parentSpanId: "in",
+      kind: "client",
+      startMs: 1005,
+      durationMs: 1.2,
+      attributes: [
+        ["db.system.name", "redis"],
+        ["db.query.text", `SET ${key} ?`],
+      ],
+    });
+  const sent = () => vi.mocked(api.httpSend).mock.calls.map(([r]) => r.url);
+  const run = (args: Record<string, unknown> = {}) => ask("flow.run", { flow: "checkout", wait: false, ...args });
+  const last = (asked: { replies(): Reply[] }) => asked.replies()[asked.replies().length - 1];
+
+  beforeEach(async () => {
+    rust.files.clear();
+    rust.spans = [];
+    rust.answer = async () => res(200);
+    save("Checkout", [step("Create order"), step("Get order")]);
+    await open([service("orders", { otel: true, portHint: 4000 })]);
+    await syncWorkspace("/w");
+  });
+  afterEach(async () => {
+    cancelRun(PATH);
+    await syncWorkspace(null);
+    await pass(130_000);
+  });
+
+  it("reports each request as it ends, then what it led to, and answers with the saved record", async () => {
+    let order = 0;
+    rust.answer = async (r) => {
+      const trace = traceOf(r);
+      if (!order++) rust.spans.push(received(trace), redisSet(trace, "order:1"));
+      return res(200);
+    };
+    const asked = run();
+    await pass(100);
+    expect(asked.replies()).toEqual([
+      { event: "step", data: { name: "Create order", state: "passed", status: 200, ms: 12.4 } },
+      { event: "step", data: { name: "Get order", state: "passed", status: 200, ms: 12.4 } },
+    ]);
+    await pass(3000);
+    expect(asked.replies().slice(2, -1)).toEqual([
+      {
+        event: "journey",
+        data: {
+          step: "Create order",
+          lines: [
+            { service: "orders", kind: "received", text: "received POST /orders", ms: 20, ok: true },
+            { service: "orders", kind: "cache", text: "stored order:1 in redis", ms: 1, ok: true },
+          ],
+        },
+      },
+    ]);
+    const saved = [...rust.files].filter(([path]) => path.startsWith("runs/checkout/")).map(([, text]) => JSON.parse(text) as unknown);
+    expect(saved).toHaveLength(1);
+    expect(last(asked)).toMatchObject({ ok: true, result: { passed: true, record: { flow: "Checkout", status: "passed", env: "local" } } });
+    expect(JSON.parse(JSON.stringify(last(asked).result))).toEqual({ passed: true, record: saved[0] });
+    // The same run as the button's, so the app shows it too.
+    expect(useFlows.getState().runs[PATH].status).toBe("passed");
+  });
+
+  it("says why a request failed, without giving away what was in the response", async () => {
+    save("Checkout", [step("Create order", { checks: [is("status", "201"), is("body.token", "abc"), is("body.ok", "true")] }), step("Get order")]);
+    rust.answer = async () => res(500, { token: "tok-55555", ok: true });
+    const asked = run();
+    await pass(3000);
+    expect(asked.replies().slice(0, 2)).toEqual([
+      { event: "step", data: { name: "Create order", state: "failed", status: 500, ms: 12.4, error: 'status == 201, got 500\nbody.token == "abc"' } },
+      { event: "step", data: { name: "Get order", state: "skipped" } },
+    ]);
+    expect(last(asked)).toMatchObject({ ok: true, result: { passed: false, record: { status: "failed" } } });
+    expect(JSON.stringify(asked.replies())).not.toContain("tok-55555");
+  });
+
+  it("says why a request got no answer", async () => {
+    rust.answer = () => Promise.reject(new Error("connection reset"));
+    const asked = run();
+    await pass(3000);
+    expect(asked.replies()[0].data).toMatchObject({ state: "error", error: expect.stringContaining("connection reset") as string });
+    expect(last(asked).result).toMatchObject({ passed: false });
+  });
+
+  it("waits for the work to end only when asked to", async () => {
+    save("Checkout", [step("Create order")]);
+    let trace = "";
+    rust.answer = async (r) => {
+      trace = traceOf(r);
+      rust.spans.push(
+        received(trace),
+        span(trace, "send", {
+          parentSpanId: "in",
+          kind: "producer",
+          name: "emails send",
+          attributes: [
+            ["messaging.system", "aws_sqs"],
+            ["messaging.destination.name", "emails"],
+          ],
+        }),
+      );
+      return res(202);
+    };
+    const quick = run();
+    await pass(3000);
+    const texts = (asked: { replies(): Reply[] }) =>
+      asked.replies().flatMap((r) => (r.data as { lines?: { text: string }[] } | undefined)?.lines?.map((l) => l.text) ?? []);
+    expect(last(quick).ok).toBe(true);
+    expect(texts(quick)).toEqual(["received POST /orders", 'sent a message to "emails" (SQS)', "nobody has picked it up yet"]);
+
+    const patient = run({ wait: true });
+    await pass(30_000);
+    expect(patient.replies()).toHaveLength(1);
+    rust.spans.push(
+      span(trace, "work", {
+        service: "mailer",
+        kind: "consumer",
+        parentSpanId: "send",
+        startMs: 1400,
+        durationMs: 90,
+        attributes: [
+          ["messaging.system", "aws_sqs"],
+          ["messaging.destination.name", "emails"],
+        ],
+      }),
+    );
+    await pass(1000);
+    expect(patient.replies()).toHaveLength(1);
+    await pass(6000);
+    expect(texts(patient)).toContain('picked up a message from "emails" (SQS)');
+    expect(texts(patient)).not.toContain("nobody has picked it up yet");
+    // What came late is in the record as well.
+    expect(last(patient).result).toMatchObject({ passed: true, record: { steps: [{ hops: [{ alias: "orders" }] }] } });
+  });
+
+  it("gives up waiting for a message that nobody picks up", async () => {
+    save("Checkout", [step("Create order")]);
+    rust.answer = async (r) => {
+      rust.spans.push(
+        span(traceOf(r), "send", {
+          kind: "producer",
+          attributes: [
+            ["messaging.system", "aws_sqs"],
+            ["messaging.destination.name", "emails"],
+          ],
+        }),
+      );
+      return res(202);
+    };
+    const asked = run({ wait: true });
+    await pass(119_000);
+    expect(asked.replies()).toHaveLength(1);
+    await pass(3000);
+    expect(asked.replies()[1].data).toMatchObject({ lines: [{}, { kind: "wait", text: "nobody has picked it up yet", ms: null, ok: true }] });
+    expect(last(asked).result).toMatchObject({ passed: true });
+  });
+
+  it("hides secrets that turn up in what a request led to, and counts repeated commands", async () => {
+    rust.files.set("env/local.secret.json", JSON.stringify({ vars: { key: "s3cret-key" } }));
+    save("Checkout", [step("Log in", { extract: [{ key: "sessionId", value: "body.id" }] })]);
+    rust.answer = async (r) => {
+      const trace = traceOf(r);
+      const more = Array.from({ length: 12 }, (_, i) => ({ ...redisSet(trace, "x"), spanId: `set${i}`, parentSpanId: "work", startMs: 1100 + i }));
+      rust.spans.push(
+        received(trace),
+        redisSet(trace, "s3cret-key:sess-777"),
+        span(trace, "work", { kind: "internal", parentSpanId: "in", startMs: 1099 }),
+        ...more,
+      );
+      return res(200, { id: "sess-777" });
+    };
+    const asked = run();
+    await pass(3000);
+    const { lines } = asked.replies()[1].data as { lines: { text: string }[] };
+    expect(lines.map((l) => l.text)).toEqual(["received POST /orders", "stored ••••••:•••••• in redis", "work", "stored x in redis × 12"]);
+  });
+
+  it("uses the environment it's given, and leaves the one picked in the app alone", async () => {
+    rust.files.set("env/local.json", JSON.stringify({ vars: { host: "http://local.test" } }));
+    rust.files.set("env/staging.json", JSON.stringify({ vars: { host: "http://staging.test" } }));
+    save("Checkout", [step("Create order", { url: "{{host}}/orders" })]);
+    const picked = run({ env: "STAGING" });
+    await pass(3000);
+    expect(last(picked).result).toMatchObject({ record: { env: "staging" } });
+    run();
+    await pass(3000);
+    expect(sent()).toEqual(["http://staging.test/orders", "http://local.test/orders"]);
+    expect(activeEnvName()).toBe("local");
+    expect(await refused("flow.run", { flow: "checkout", wait: false, env: "stagin" })).toEqual({
+      code: "unknown_target",
+      message: 'There is no environment called "stagin" in shop.',
+      suggestions: ["staging"],
+    });
+  });
+
+  it("runs the file as it is on disk now, not as Auxin last read it", async () => {
+    save("Checkout", [step("Changed")]);
+    save("Refund", [step("Refund it")], "flows/refund.flow.json");
+    run();
+    await pass(3000);
+    run({ flow: "refund" });
+    await pass(3000);
+    expect(sent()).toEqual(["http://localhost:4000/Changed", "http://localhost:4000/Refund it"]);
+  });
+
+  it("stops the run when the client leaves", async () => {
+    let answer = (_r: HttpResponse) => {};
+    rust.answer = () => new Promise((resolve) => (answer = resolve));
+    const asked = run();
+    await pass(100);
+    asked.leave();
+    await pass(0);
+    expect(api.httpCancel).toHaveBeenCalledTimes(1);
+    answer(res(200));
+    await pass(3000);
+    expect(sent()).toHaveLength(1);
+    expect(asked.replies()).toEqual([]);
+    expect(useFlows.getState().runs[PATH].status).toBe("cancelled");
+  });
+
+  it("doesn't start for a client that leaves while the files are being read", async () => {
+    let read = () => {};
+    vi.mocked(api.auxinList).mockImplementationOnce(() => new Promise((resolve) => (read = () => resolve([{ path: PATH, text: rust.files.get(PATH)! }]))));
+    const asked = run();
+    await pass(0);
+    asked.leave();
+    read();
+    await pass(3000);
+    expect(api.httpSend).not.toHaveBeenCalled();
+  });
+
+  it("says when the run was stopped in the app", async () => {
+    let stop = (_e: Error) => {};
+    rust.answer = () => new Promise((_, reject) => (stop = reject));
+    const asked = run();
+    await pass(100);
+    cancelRun(PATH);
+    stop(new Error("cancelled"));
+    await pass(3000);
+    expect(asked.replies().map((r) => (r.data as { state?: string } | undefined)?.state)).toEqual(["cancelled", "cancelled", undefined]);
+    expect(last(asked).error).toEqual({ code: "cancelled", message: "The run of Checkout was stopped in Auxin." });
+  });
+
+  it("refuses a flow that can't run now, and sends nothing", async () => {
+    const why = async (args: Record<string, unknown> = {}) => {
+      const { code, message } = await refused("flow.run", { flow: "checkout", wait: false, ...args });
+      return `${code}: ${message}`;
+    };
+    save("Checkout", []);
+    expect(await why()).toBe("bad_args: Checkout has no requests yet.");
+    save("Checkout", [step("a", { url: "{{nowhere}}/a" }), step("b", { url: "" })]);
+    expect(await why()).toBe("bad_args: {{nowhere}} has no value in “local”. Add it under Environment.\nRequest 2 has no URL.");
+
+    save("Checkout", [step("Create order")]);
+    let answer = (_r: HttpResponse) => {};
+    rust.answer = () => new Promise((resolve) => (answer = resolve));
+    run();
+    await pass(100);
+    expect(await why()).toBe("bad_args: Checkout is already running in Auxin.");
+    answer(res(200));
+    await pass(3000);
+
+    void sendStep(PATH, useFlows.getState().flows[PATH].steps[0] as FlowStep);
+    await pass(100);
+    expect(await why()).toBe("bad_args: A request of Checkout is still being sent in Auxin. Wait for it, then run the flow.");
+    answer(res(200));
+    expect(sent()).toHaveLength(2);
+
+    for (const args of [{ flow: 5 }, { env: 5 }, { wait: "yes" }]) expect(await why(args)).toContain("bad_args");
+    await syncWorkspace(null);
+    forgetWorkspace("w");
+    expect(await why()).toContain("no_workspace");
+  });
+
+  it("asks which flow is meant, and points to a file it couldn't read when there is none of that name", async () => {
+    save("Refund", [step("a")], "flows/refund.flow.json");
+    expect(await refused("flow.run", { flow: "refnd", wait: false })).toMatchObject({ code: "unknown_target", suggestions: ["Refund"] });
+    save("Refund", [step("a")], "flows/refund-2.flow.json");
+    expect(await refused("flow.run", { flow: "refund", wait: false })).toMatchObject({
+      code: "bad_args",
+      message: expect.stringContaining("Rename one") as string,
+    });
+    rust.files.set("flows/returns.flow.json", "{ nope");
+    expect(await refused("flow.run", { flow: "returns", wait: false })).toMatchObject({
+      code: "unknown_target",
+      message: expect.stringMatching(/^There is no flow called "returns" in shop\.\n\.auxin\/flows\/returns\.flow\.json can't be read: /) as string,
+    });
   });
 });
 
