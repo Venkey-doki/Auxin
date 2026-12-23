@@ -68,10 +68,14 @@ fn open(address: &Path) -> io::Result<Stream> {
 
 #[cfg(windows)]
 fn open(address: &Path) -> io::Result<Stream> {
+    use std::os::windows::fs::OpenOptionsExt;
     const ERROR_PIPE_BUSY: i32 = 231;
+    // Another program may have taken the pipe's name while the app is closed. This lets it see
+    // who we are, but not act as us, which Windows would otherwise allow.
+    const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
     let mut tries = 0;
     loop {
-        match std::fs::OpenOptions::new().read(true).write(true).open(address) {
+        match std::fs::OpenOptions::new().read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION).open(address) {
             // Every instance of the pipe is taken until the app adds another, a moment later.
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && tries < 50 => tries += 1,
             other => return other,
