@@ -56,9 +56,14 @@ pub fn names(list: &Value) -> Vec<String> {
     list.as_array().into_iter().flatten().filter_map(Value::as_str).map(plain).collect()
 }
 
-/// Text without colours or control characters.
+/// One line of text without colours or control characters.
 pub fn plain(text: &str) -> String {
     clean(text, false)
+}
+
+/// The same for text that may have several lines, such as an explanation.
+pub fn plain_lines(text: &str) -> String {
+    text.lines().map(plain).collect::<Vec<_>>().join("\n")
 }
 
 /// One line of a service's output without anything that moves the cursor, clears the screen or

@@ -203,6 +203,21 @@ mod with_the_app {
     }
 
     #[test]
+    fn an_explanation_of_several_lines_is_shown_whole() {
+        let why = "crashed:\n\u{1b}[31mError: port in use\u{1b}[0m\n  at foo\r\n10%\r100%\n";
+        for (error, expected) in [
+            (
+                json!({ "code": "start_failed", "data": { "service": "orders", "why": why } }),
+                "orders didn't start: crashed:\nError: port in use\n  at foo\n100%",
+            ),
+            (json!({ "code": "internal", "message": "Couldn't read the workspace.\nCheck the file." }), "Couldn't read the workspace.\nCheck the file."),
+        ] {
+            let app = App::start(move |_, conn| conn.fail(error.clone()));
+            assert_eq!(stderr(&app.run(&["up"])), format!("error: {expected}\n"));
+        }
+    }
+
+    #[test]
     fn a_start_cancelled_in_the_app_exits_1() {
         let app = App::start(|_, conn| conn.fail(json!({ "code": "cancelled", "message": "The start was cancelled" })));
         let output = app.run(&["up"]);

@@ -1,6 +1,6 @@
 //! What can go wrong, and what scripts see of it.
 
-use crate::output::{Out, RED, names, plain};
+use crate::output::{Out, RED, names, plain, plain_lines};
 use serde_json::Value;
 use std::io;
 
@@ -65,8 +65,8 @@ impl Error {
             Error::Output(e) => vec![format!("Can't write the output: {e}")],
             Error::Refused(r) => {
                 let mut lines = vec![match (r.data["service"].as_str(), r.data["why"].as_str()) {
-                    (Some(service), Some(why)) => format!("{} didn't start: {}", plain(service), plain(why)),
-                    _ => plain(&r.message),
+                    (Some(service), Some(why)) => format!("{} didn't start: {}", plain(service), plain_lines(why)),
+                    _ => plain_lines(&r.message),
                 }];
                 let similar = names(&r.suggestions);
                 if !similar.is_empty() {
