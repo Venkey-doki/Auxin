@@ -955,9 +955,15 @@ async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal): Pr
     }
 
     if (rule.kind !== "delay" && Date.now() - began >= READY_LIMIT_MS) {
-      if (look && r.status === "running" && mayBeUp(look)) return null;
       let what = rule.kind === "log" ? `Waiting for its log to say "${rule.text}".` : "Waiting for it to finish.";
       if (look) what = lacked != null ? `${await look.inUse(lacked)}.` : whyNotUp(look);
+      if (look && r.status === "running" && mayBeUp(look)) {
+        const doubt = `${what} It's still running, so the start went on after ${READY_LIMIT_MS / 1000} s.`;
+        toast("info", `${name} may not be ready`, doubt);
+        // The toast is gone within seconds.
+        systemLog(id, `It may not be ready. ${doubt}`);
+        return null;
+      }
       return `${name} didn't become ready in ${READY_LIMIT_MS / 1000} s. ${what}`;
     }
     await nextLook(id, signal);

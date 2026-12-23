@@ -65,7 +65,7 @@ vi.mock("../lib/api", () => ({
 }));
 
 import { api } from "../lib/api";
-import { clearLogs } from "./logs";
+import { clearLogs, getLogs } from "./logs";
 import {
   boot,
   cancelGroupStart,
@@ -1867,6 +1867,34 @@ describe("when a service doesn't become ready", () => {
       expect(rust.started, what).toEqual(["orders"]);
       await pass(4_500);
       expect(rust.started, what).toEqual(["orders", "api"]);
+      expect(run.result, what).toEqual({ status: "ready" });
+      ["orders", "api"].forEach((id) => emit(id, "stopped"));
+    }
+  });
+
+  it("says so when it goes on with one that doesn't listen where its log or its last time make us expect it", async () => {
+    // nodemon stays up when the server it runs can't start
+    const cases: [string, Parameters<typeof setup>[1], () => void, string][] = [
+      ["by its log", {}, () => print("orders", "Starting server on http://localhost:3000"), "Waiting for port 3000."],
+      ["by its last time", { lastPort: { orders: 3000 } }, () => undefined, "Waiting for port 3000."],
+      ["it is elsewhere", { lastPort: { orders: 3000 } }, () => opens("orders", 3001, 3002), "Waiting for port 3000. It listens on port 3001, 3002."],
+    ];
+    for (const [what, opts, act, doubt] of cases) {
+      useStore.setState({ runtime: {}, toasts: [] });
+      rust.started = [];
+      rust.ports.clear();
+      await setup([service("orders"), service("api")], { stages: [["orders"], ["api"]], ...opts });
+      const run = start();
+      await pass(100);
+      act();
+      await pass(59_000);
+      expect(toasts(), what).toEqual([]);
+      await pass(1_300);
+      expect(rust.started, what).toEqual(["orders", "api"]);
+      const detail = `${doubt} It's still running, so the start went on after 60 s.`;
+      expect(toasts(), what).toEqual([["orders may not be ready", detail]]);
+      expect(getLogs("orders").pop(), what).toMatchObject({ stream: "system", plain: `It may not be ready. ${detail}` });
+      await pass(2_300);
       expect(run.result, what).toEqual({ status: "ready" });
       ["orders", "api"].forEach((id) => emit(id, "stopped"));
     }
