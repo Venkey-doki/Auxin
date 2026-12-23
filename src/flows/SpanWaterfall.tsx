@@ -37,6 +37,7 @@ export function SpanWaterfall({ spans, traceId }: { spans: Span[]; traceId?: str
         const bad = s.status === "error";
         const summary = spanSummary(s);
         const isOpen = open === s.spanId;
+        const ms = s.inProgress ? t1 - s.startMs : s.durationMs;
         return (
           <div key={`${s.traceId}${s.spanId}`}>
             {firstLinked && (
@@ -63,12 +64,14 @@ export function SpanWaterfall({ spans, traceId }: { spans: Span[]; traceId?: str
                   className="absolute inset-y-0 rounded-full"
                   style={{
                     left: `${((s.startMs - t0) / total) * 100}%`,
-                    width: `${Math.max(1, (s.durationMs / total) * 100)}%`,
+                    width: `${Math.max(1, (ms / total) * 100)}%`,
                     background: bad ? "var(--color-bad)" : colorOf(s.service),
                   }}
                 />
               </span>
-              <span className={cx("text-right font-mono text-xs", bad ? "text-bad-soft" : "text-fg-3")}>{formatMs(Math.round(s.durationMs))}</span>
+              <span className={cx("text-right font-mono text-xs", bad ? "text-bad-soft" : "text-fg-3")}>
+                {s.inProgress ? "running" : formatMs(Math.round(ms))}
+              </span>
             </button>
             {isOpen && (
               <div className="mx-4 mb-1.5 grid gap-1 rounded-md bg-rail px-3 py-2 font-mono text-xs" style={{ marginLeft: 16 + depth * 14 }}>

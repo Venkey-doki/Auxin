@@ -71,13 +71,13 @@ export function spanRows(spans: Span[], ownTraceIds: string[]): SpanRow[] {
 /**
  * Hops for the map: each service in the order it first appears, with the time
  * of its longest span (its server or consumer span, usually) and whether any of
- * its spans failed. Timing is measured, not approximate.
+ * its spans failed. Timing is measured, not approximate, so open spans don't count.
  */
 export function spanHops(spans: Span[], serviceOf: (name: string) => { id: string; alias: string } | undefined): Hop[] {
   const hops: Hop[] = [];
   for (const s of [...spans].sort((a, b) => a.startMs - b.startMs)) {
     const svc = serviceOf(s.service);
-    if (!svc) continue;
+    if (!svc || s.inProgress) continue;
     const h = hops.find((x) => x.service === svc.id);
     if (h) {
       h.ms = Math.max(h.ms, Math.round(s.durationMs));

@@ -4,6 +4,7 @@
  * passed in, so this is testable without a receiver.
  */
 import type { Span } from "../lib/api";
+import { buildJourney } from "./journey";
 
 export type JourneyState = "live" | "done" | "waiting" | "stopped";
 
@@ -30,6 +31,8 @@ export async function watchTrace(o: WatchOptions): Promise<Exclude<JourneyState,
   let spans: Span[] = [];
   let changedAt = o.now();
   let respondedAt: number | undefined;
+  /** Of `spans` as they are now, once asked for. */
+  let pending: boolean | undefined;
   for (;;) {
     if (o.cancelled()) return "stopped";
     const read = await o.fetch().catch(() => null);
@@ -39,13 +42,14 @@ export async function watchTrace(o: WatchOptions): Promise<Exclude<JourneyState,
     const merged = mergeSpans(spans, read ?? []);
     if (merged !== spans) {
       spans = merged;
+      pending = undefined;
       changedAt = now;
       o.onSpans(spans);
     }
     if (o.responded()) {
       respondedAt ??= now;
       // A failed read can't say that nothing is new.
-      if (read && now - Math.max(changedAt, respondedAt) >= WATCH.quietMs && !o.pending(spans)) return "done";
+      if (read && now - Math.max(changedAt, respondedAt) >= WATCH.quietMs && !(pending ??= o.pending(spans))) return "done";
       if (now - respondedAt >= WATCH.maxMs) return "waiting";
     }
     await o.sleep(WATCH.everyMs);
@@ -95,14 +99,11 @@ export function ownSpans(spans: Span[], traceId: string): Span[] {
   return spans.filter((s) => own.has(s.traceId));
 }
 
-/** Whether a message was sent that nobody has picked up: no consumer span is its child or links to it. */
-export function hasUnreadMessages(spans: Span[]): boolean {
-  const read = new Set<string>();
-  for (const s of spans) {
-    if (s.kind !== "consumer") continue;
-    if (s.parentSpanId) read.add(spanKey(s.traceId, s.parentSpanId));
-    for (const l of s.links) read.add(spanKey(l.traceId, l.spanId));
-  }
-  // A message that failed to send has no reader to wait for.
-  return spans.some((s) => s.kind === "producer" && s.status !== "error" && !read.has(spanKey(s.traceId, s.spanId)));
+/**
+ * Whether more is sure to come: a message was sent that nobody has picked up, or a span is still open.
+ * Goes by the journey, so the two always agree. With `ownTraceIds` it leaves out, as the journey does,
+ * what a worker did for other requests whose messages it read in the same go.
+ */
+export function hasUnreadMessages(spans: Span[], ownTraceIds: string[] = []): boolean {
+  return buildJourney(spans, ownTraceIds).some((step) => step.endMs === null || step.spans.some((s) => s.inProgress));
 }

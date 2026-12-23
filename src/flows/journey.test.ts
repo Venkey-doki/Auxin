@@ -1204,6 +1204,62 @@ describe("journey shape", () => {
   });
 });
 
+describe("steps that are still running", () => {
+  const open = (p: Part) => span({ inProgress: true, durationMs: 0, ...p });
+  const shown = (spans: Span[]) => buildJourney(spans, [T1]).map((s) => [s.depth, s.service, s.kind, s.state, s.endMs]);
+  const failed = { status: "error" as const, statusMessage: "The service stopped before this finished" };
+
+  it("a step runs until its end arrives, and what it did so far is under it", () => {
+    const send = span({ ...sqsSend, spanId: "send", parentSpanId: "server", startMs: 20, durationMs: 6 });
+    const work = (p: Part) => span({ traceId: T2, service: "email-worker", ...p });
+    const spans = [
+      open({ ...httpServer(), spanId: "server" }),
+      // Long after the server span began, though that has a length of 0 for now.
+      span({ ...pg("INSERT INTO users(name) VALUES($1)"), parentSpanId: "server", startMs: 12, durationMs: 5 }),
+      send,
+      work({ ...kafka("process", "emails"), spanId: "job", startMs: 366, durationMs: 0, inProgress: true, links: [{ traceId: T1, spanId: "send" }] }),
+      work({ ...httpClient("https://mail.example/send"), parentSpanId: "job", startMs: 900, durationMs: 0, inProgress: true }),
+    ];
+    expect(shown(spans)).toEqual([
+      [0, "api", "received", "running", null],
+      [1, "api", "database", "ok", 17],
+      [1, "api", "sent", "ok", 26],
+      [2, "api", "wait", "ok", 366],
+      [2, "email-worker", "picked-up", "running", null],
+      [3, "email-worker", "called", "running", null],
+    ]);
+    const ended = spans.map((s) => (s.spanId === "job" ? { ...s, ...failed, inProgress: false, durationMs: 700 } : s));
+    expect(buildJourney(ended, [T1])[4]).toMatchObject({ state: "error", endMs: 1066, error: "The service stopped before this finished" });
+  });
+
+  it("a call that is still going on takes in how it is made, and isn't a message to wait for yet", () => {
+    const inside = (p: Part) => span({ parentSpanId: "outer", startMs: 300, ...p });
+    expect(shown([open({ ...sqsSend, spanId: "outer" }), inside(httpClient("http://localhost:4566/"))])).toEqual([[0, "api", "sent", "running", null]]);
+    const orm = { "db.system.name": "mongodb", "db.operation.name": "save", "db.collection.name": "users" };
+    expect(shown([open({ spanId: "outer", attributes: orm }), inside({ attributes: orm })])).toEqual([[0, "api", "database", "running", null]]);
+    // Read before the sender was told that it was sent.
+    expect(shown([open({ ...kafka("send"), spanId: "outer" }), inside({ ...kafka("process"), service: "billing" })])).toEqual([
+      [0, "api", "sent", "running", null],
+      [1, "billing", "picked-up", "ok", 301],
+    ]);
+  });
+
+  it("the service that was called is what runs, whether or not the caller still waits", () => {
+    const call = { ...httpClient("http://localhost:4001/charge"), spanId: "call" };
+    const answer = { ...httpServer("/charge"), service: "billing", parentSpanId: "call", startMs: 3 };
+    expect(shown([span({ ...call, durationMs: 9, ...failed }), open(answer)])).toEqual([[0, "billing", "received", "running", null]]);
+    expect(shown([open(call), span({ ...answer, durationMs: 4 })])).toEqual([[0, "billing", "received", "ok", 7]]);
+  });
+
+  it("running commands aren't folded into a run of finished ones", () => {
+    const commands = Array.from({ length: 6 }, (_, i) => span({ ...ioredis("get a"), startMs: i }));
+    expect(buildJourney([...commands, open({ ...ioredis("brpop jobs 0"), startMs: 9 })], [T1]).map((s) => [s.count, s.state])).toEqual([
+      [6, "ok"],
+      [1, "running"],
+    ]);
+  });
+});
+
 describe("AI steps", () => {
   const chat = (attributes: Attrs = {}): Part => ({
     name: "chat claude-sonnet",

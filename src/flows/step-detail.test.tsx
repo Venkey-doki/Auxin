@@ -118,11 +118,24 @@ describe("a response whose trace is still being collected", () => {
     expect(text()).toContain("Stopped listening after 2 minutes. Nobody has picked up a message this request sent.");
     show({ res, tracing: false, trace, journeyState: "waiting", spans: [span({ spanId: "tick" })] });
     expect(text()).toContain("Stopped listening after 2 minutes. Spans were still arriving.");
+    show({ res, tracing: false, trace, journeyState: "waiting", spans: [sent, span({ spanId: "job", inProgress: true, durationMs: 0 })] });
+    expect(text()).toContain("Stopped listening after 2 minutes. Something was still running.");
     // Another request's message, which this one's trace only links back to.
     show({ res, tracing: false, trace, journeyState: "waiting", spans: [span({ spanId: "tick" }), { ...sent, traceId: "b".repeat(32) }] });
     expect(text()).toContain("Stopped listening after 2 minutes. Spans were still arriving.");
     show({ res, tracing: false, trace, journeyState: "stopped", spans: [sent] });
     expect(text()).toContain("Stopped listening early, so later spans may be missing.");
+  });
+
+  it("says which spans are still running instead of how long they took", () => {
+    const open = span({ spanId: "send emails", startMs: 5, durationMs: 0, inProgress: true });
+    mount({ res, tracing: false, trace, journeyState: "live", spans: [span({ spanId: "POST /users" }), open] });
+    const row = (name: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(name))!;
+    expect(row("send emails").textContent).toMatch(/running$/);
+    expect(row("POST /users").textContent).toMatch(/10ms$/);
+    // Its bar goes on to the right edge.
+    const bar = row("send emails").querySelector<HTMLElement>("[style*=width]")!;
+    expect(parseFloat(bar.style.left) + parseFloat(bar.style.width)).toBeCloseTo(100);
   });
 
   it("doesn't claim to be collecting when the log lines were skipped", () => {

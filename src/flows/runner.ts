@@ -272,7 +272,7 @@ function followTrace(root: string, doc: FlowDoc, key: string, o: StepOutcome): F
   f.ended = watchTrace({
     fetch: () => api.otelSpans([traceId]),
     onSpans: (spans) => addSpans(f, root, doc, key, o, spans),
-    pending: (spans) => hasUnreadMessages(ownSpans(spans, traceId)),
+    pending: (spans) => hasUnreadMessages(ownSpans(spans, traceId), [traceId]),
     responded: () => f.responded,
     // Spans are matched to the services of the open workspace, so leaving it ends this for good.
     cancelled: () => {

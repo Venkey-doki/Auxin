@@ -2,6 +2,7 @@
 //! streams their output to the UI in batches, and makes sure nothing outlives
 //! the app.
 
+use crate::otel::OtelState;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -126,8 +127,13 @@ impl<R: Runtime> Manager<R> {
 
         let app = self.app.clone();
         let id = spec.id.clone();
+        // What its spans call it. The last value given is the one the process got.
+        let span_name = spec.env.iter().rev().find(|(k, _)| k.trim() == "OTEL_SERVICE_NAME").map(|(_, name)| name.clone());
         thread::spawn(move || {
             let status = child.wait();
+            if let (Some(name), Some(otel)) = (span_name, app.try_state::<Arc<OtelState>>()) {
+                otel.service_stopped(&name);
+            }
             let manager = app.state::<Arc<Manager<R>>>();
             manager.procs.lock().unwrap().remove(&id);
             let code = status.as_ref().ok().and_then(|s| s.code());
@@ -356,6 +362,7 @@ pub fn shell_env() -> &'static Vec<(String, String)> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::otel::decode_starts;
     use std::sync::Mutex as StdMutex;
     use tauri::Listener;
 
@@ -401,6 +408,38 @@ mod tests {
         }
         assert!(manager.running().is_empty(), "manager forgot the process");
         assert!(!group_alive(pid), "background child survived stop");
+    }
+
+    #[test]
+    fn a_service_that_ends_leaves_no_step_running() {
+        let app = tauri::test::mock_app();
+        let manager = Arc::new(Manager::new(app.handle().clone()));
+        let otel = Arc::new(OtelState::default());
+        app.manage(manager.clone());
+        app.manage(otel.clone());
+        const TRACE: &str = "5b8efff798038103d269b633813fc60c";
+        let status = |name: &str| otel.spans_for(&[TRACE.into()]).into_iter().find(|s| s.service == name).unwrap().status;
+
+        // One is stopped, one crashes, and one has no name for its spans. The last value is the one a process gets.
+        let named = |name: &str| vec![("OTEL_SERVICE_NAME".to_string(), "old".to_string()), (" OTEL_SERVICE_NAME".to_string(), name.to_string())];
+        for (i, (name, command, env)) in
+            [("api", "sleep 30", named("api")), ("job", "sleep 0.3; exit 3", named("job")), ("other", "true", vec![])].into_iter().enumerate()
+        {
+            let start = format!(r#"{{"traceId":"{TRACE}","spanId":"{:016x}","name":"work","service":"{name}","startMs":{}}}"#, i + 1, now_ms());
+            otel.insert_new(decode_starts(start.as_bytes(), false).unwrap());
+            manager.start(StartSpec { id: name.into(), command: command.into(), cwd: "/".into(), env, venv: None }).unwrap();
+        }
+        assert_eq!((status("api"), status("job")), ("unset", "unset"));
+        let wait_for = |name: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && status(name) != "error" {
+                thread::sleep(Duration::from_millis(20));
+            }
+            status(name)
+        };
+        assert_eq!((wait_for("job"), status("api")), ("error", "unset"));
+        manager.stop("api").unwrap();
+        assert_eq!((wait_for("api"), status("other")), ("error", "unset"));
     }
 
     #[test]

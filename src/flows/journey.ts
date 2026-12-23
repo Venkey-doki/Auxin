@@ -66,7 +66,8 @@ interface Node extends About {
   foreign: boolean;
 }
 
-const endOf = (s: Span) => s.startMs + s.durationMs;
+/** Not known yet for a span that's still open, so whatever began since then may be part of it. */
+const endOf = (s: Span) => (s.inProgress ? Infinity : s.startMs + s.durationMs);
 const keyOf = (traceId: string, spanId: string) => `${traceId}:${spanId}`;
 
 /* ---------- Wording ---------- */
@@ -507,7 +508,9 @@ export function buildJourney(spans: Span[], ownTraceIds: string[]): JourneyStep[
 }
 
 function toStep(n: Node, parent: JourneyStep | null, spans: Span[]): JourneyStep {
-  const failed = [n.span, ...spans].filter((s) => s.status === "error");
+  // By its own span: a call that was answered may still be open on the caller's side.
+  const running = n.span.inProgress === true;
+  const failed = running ? [] : [n.span, ...spans].filter((s) => s.status === "error");
   const endMs = endOf(n.span);
   let startMs = n.span.startMs;
   // A worker polls long before there's a message; that time isn't this request's.
@@ -523,8 +526,8 @@ function toStep(n: Node, parent: JourneyStep | null, spans: Span[]): JourneyStep
     target: n.target,
     ai: n.ai,
     startMs,
-    endMs,
-    state: failed.length ? "error" : "ok",
+    endMs: running ? null : endMs,
+    state: running ? "running" : failed.length ? "error" : "ok",
     error: failed.map(errorOf).find(Boolean),
     count: 1,
     spans,

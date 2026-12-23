@@ -698,8 +698,13 @@ function SpansSoFar({ out }: { out: StepOutcome }) {
 function endedEarly(out: StepOutcome): string | undefined {
   if (out.journeyState === "stopped") return "Stopped listening early, so later spans may be missing.";
   if (out.journeyState !== "waiting") return undefined;
-  const unread = hasUnreadMessages(ownSpans(out.spans ?? [], out.traceId ?? ""));
-  return `Stopped listening after 2 minutes. ${unread ? "Nobody has picked up a message this request sent." : "Spans were still arriving."}`;
+  const spans = ownSpans(out.spans ?? [], out.traceId ?? "");
+  const why = spans.some((s) => s.inProgress)
+    ? "Something was still running."
+    : hasUnreadMessages(spans, [out.traceId ?? ""])
+      ? "Nobody has picked up a message this request sent."
+      : "Spans were still arriving.";
+  return `Stopped listening after 2 minutes. ${why}`;
 }
 
 function TraceView({ out, injected }: { out: StepOutcome; injected: boolean }) {

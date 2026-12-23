@@ -59,6 +59,8 @@ export interface Span {
   links: { traceId: string; spanId: string }[];
   /** What happened during the span; some AI SDKs put prompts and errors here. */
   events?: { name: string; timeMs: number; attributes: [string, string][] }[];
+  /** Begun but not ended yet, as a start helper reports it; `durationMs` is 0. */
+  inProgress?: boolean;
 }
 
 /** The built-in OTLP/HTTP receiver: its port, or why it isn't running. */

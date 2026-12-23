@@ -1,7 +1,8 @@
 //! OTLP/HTTP trace receiver. Services that already use an OpenTelemetry SDK export
 //! spans here (Auxin launches them with `OTEL_EXPORTER_OTLP_ENDPOINT`), and flow runs
 //! read them back by trace id. The Langfuse SDKs send the same thing to a path of their own.
-//! gRPC (4317) is not served.
+//! gRPC (4317) is not served. Auxin's start helpers also say here when a span begins, because an SDK
+//! sends it only once it has ended.
 
 use crate::topology::{MASK, redact};
 use flate2::read::GzDecoder;
@@ -10,22 +11,27 @@ use hyper::body::{Body as _, Bytes, Incoming};
 use hyper::{Method, Request, Response, StatusCode, header, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
-use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue, any_value::Value};
+use opentelemetry_proto::tonic::common::v1::{AnyValue, ArrayValue, KeyValue, KeyValueList, any_value::Value};
 use opentelemetry_proto::tonic::trace::v1::span::Event;
 use prost::Message as _;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
 use std::convert::Infallible;
 use std::io::Read as _;
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 use tokio::net::{TcpListener, TcpSocket};
 
 /// Standard OTLP/HTTP port, then a fallback for when the user's own collector holds it.
 pub const PORTS: [u16; 2] = [4318, 4319];
 /// What the Langfuse SDKs add to their base URL.
 const LANGFUSE_TRACES: &str = "/api/public/otel/v1/traces";
+/// Where the start helpers send spans that have begun.
+const STARTS: &str = "/v1/auxin/start";
+/// The error of a span whose service was gone before it ended.
+const STOPPED: &str = "The service stopped before this finished";
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const MAX_SPANS: usize = 50_000;
 /// All stored spans together: AI spans carry whole prompts.
@@ -66,6 +72,28 @@ pub struct Span {
     pub links: Vec<Link>,
     /// What happened during the span; some AI SDKs put prompts and errors here.
     pub events: Vec<SpanEvent>,
+    /// Begun but not ended yet, so `duration_ms` is 0. Left out of the JSON when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_progress: bool,
+}
+
+/// What a start helper knows of a span: `Span` as it is when it begins.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Start {
+    trace_id: String,
+    span_id: String,
+    parent_span_id: Option<String>,
+    name: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    service: String,
+    start_ms: f64,
+    #[serde(default)]
+    attributes: Vec<(String, serde_json::Value)>,
+    #[serde(default)]
+    links: Vec<Link>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -76,7 +104,7 @@ pub struct SpanEvent {
     pub attributes: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Link {
     pub trace_id: String,
@@ -106,6 +134,8 @@ struct Store {
     linked_from: HashMap<String, HashSet<String>>,
     /// What `traces` takes in memory: the sum of `Span::bytes`.
     bytes: usize,
+    /// When each service last stopped, for starts it sent just before that.
+    stopped: HashMap<String, f64>,
 }
 
 impl Span {
@@ -119,6 +149,48 @@ impl Span {
         // Links count twice, for their entries in `linked_from`.
         size_of_val(self) + texts + attrs(&self.attributes) + 2 * links + events
     }
+
+    /// Ends a span whose service stopped at `at`.
+    fn stop(&mut self, at: f64) {
+        self.in_progress = false;
+        self.duration_ms = (at - self.start_ms).max(0.0);
+        self.status = "error";
+        self.status_message = Some(STOPPED.into());
+    }
+}
+
+impl Store {
+    /// Puts a finished span in the place of the version that is stored. Gives back a span that isn't stored at all.
+    fn finish(&mut self, span: Span) -> Option<Span> {
+        let trace = self.traces.get_mut(&span.trace_id);
+        let Some(known) = trace.and_then(|t| t.iter_mut().find(|s| s.span_id == span.span_id)) else { return Some(span) };
+        // Starts and ends are sent apart, so a start can also come last. It has nothing to add then.
+        if span.in_progress {
+            return None;
+        }
+        self.bytes = self.bytes + span.bytes() - known.bytes();
+        let id = span.trace_id.clone();
+        for link in &span.links {
+            self.linked_from.entry(link.trace_id.clone()).or_default().insert(id.clone());
+        }
+        let before = std::mem::replace(known, span);
+        for link in before.links {
+            if !self.traces[&id].iter().flat_map(|s| &s.links).any(|l| l.trace_id == link.trace_id) {
+                unlink(&mut self.linked_from, link.trace_id, &id);
+            }
+        }
+        None
+    }
+}
+
+/// Forgets that trace `from` links to trace `to`.
+fn unlink(linked_from: &mut HashMap<String, HashSet<String>>, to: String, from: &str) {
+    if let Entry::Occupied(mut traces) = linked_from.entry(to) {
+        traces.get_mut().remove(from);
+        if traces.get().is_empty() {
+            traces.remove();
+        }
+    }
 }
 
 impl OtelState {
@@ -126,15 +198,40 @@ impl OtelState {
         self.0.lock().unwrap().status.clone()
     }
 
-    /// Adds only the spans that aren't stored yet. A service can send one twice: to both of Auxin's
-    /// addresses, possibly at the same moment, or again after an error.
-    pub(crate) fn insert_new(&self, mut spans: Vec<Span>) {
+    /// Adds only the spans that aren't stored yet, and the ends of those that had only begun. A service
+    /// can send one twice: to both of Auxin's addresses, possibly at the same moment, or again after an error.
+    pub(crate) fn insert_new(&self, spans: Vec<Span>) {
         let _one_at_a_time = self.1.lock().unwrap();
+        let mut new = Vec::new();
         {
-            let g = self.0.lock().unwrap();
-            spans.retain(|s| !g.traces.get(&s.trace_id).is_some_and(|t| t.iter().any(|known| known.span_id == s.span_id)));
+            let mut g = self.0.lock().unwrap();
+            for span in spans {
+                let Some(mut span) = g.finish(span) else { continue };
+                // The last thing a service sent can be read after it is known to be gone.
+                if span.in_progress
+                    && let Some(&at) = g.stopped.get(&span.service).filter(|&&at| span.start_ms <= at)
+                {
+                    span.stop(at);
+                }
+                new.push(span);
+            }
         }
-        self.insert(spans);
+        self.insert(new);
+    }
+
+    /// Ends what a service had begun when it stopped, or it would seem to run forever. An end that it
+    /// did send but that is still on its way takes the place of this one.
+    pub fn service_stopped(&self, service: &str) {
+        let _one_at_a_time = self.1.lock().unwrap();
+        let mut g = self.0.lock().unwrap();
+        let Store { traces, bytes, stopped, .. } = &mut *g;
+        let at = UNIX_EPOCH.elapsed().map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+        for span in traces.values_mut().flatten().filter(|s| s.in_progress && s.service == service) {
+            *bytes -= span.bytes();
+            span.stop(at);
+            *bytes += span.bytes();
+        }
+        stopped.insert(service.into(), at);
     }
 
     /// Keeps anyone from reading or adding spans until the result is dropped.
@@ -145,7 +242,7 @@ impl OtelState {
 
     fn insert(&self, spans: Vec<Span>) {
         let mut g = self.0.lock().unwrap();
-        let Store { status, traces, order, linked_from, bytes } = &mut *g;
+        let Store { status, traces, order, linked_from, bytes, .. } = &mut *g;
         for span in spans {
             *bytes += span.bytes();
             for link in &span.links {
@@ -168,12 +265,7 @@ impl OtelState {
                 status.spans -= 1;
                 *bytes -= span.bytes();
                 for link in span.links {
-                    if let Entry::Occupied(mut from) = linked_from.entry(link.trace_id) {
-                        from.get_mut().remove(&oldest);
-                        if from.get().is_empty() {
-                            from.remove();
-                        }
-                    }
+                    unlink(linked_from, link.trace_id, &oldest);
                 }
             }
         }
@@ -263,13 +355,9 @@ async fn handle(state: Arc<OtelState>, req: Request<Incoming>) -> Result<Respons
     let code = match (req.method(), req.uri().path()) {
         (&Method::POST, _) if from_browser => StatusCode::FORBIDDEN,
         (&Method::POST, "/v1/traces" | LANGFUSE_TRACES | "/v1/metrics" | "/v1/logs") if !otlp => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        (&Method::POST, "/v1/traces" | LANGFUSE_TRACES) => match receive(req, json).await {
-            Ok(spans) => {
-                state.insert_new(spans);
-                StatusCode::OK
-            }
-            Err(code) => code,
-        },
+        (&Method::POST, STARTS) if !json => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        (&Method::POST, "/v1/traces" | LANGFUSE_TRACES) => store(&state, req, |body, gzip| decode(body, json, gzip)).await,
+        (&Method::POST, STARTS) => store(&state, req, decode_starts).await,
         // Accepted and dropped so exporters configured for all signals don't log errors.
         (&Method::POST, "/v1/metrics" | "/v1/logs") => StatusCode::OK,
         _ => StatusCode::NOT_FOUND,
@@ -280,34 +368,55 @@ async fn handle(state: Arc<OtelState>, req: Request<Incoming>) -> Result<Respons
     Ok(Response::builder().status(code).header(header::CONTENT_TYPE, ctype).body(Full::new(body)).unwrap())
 }
 
-async fn receive(req: Request<Incoming>, json: bool) -> Result<Vec<Span>, StatusCode> {
+/// Adds the spans that `decode` finds in a request's body, which it is also told whether to unzip.
+async fn store(state: &OtelState, req: Request<Incoming>, decode: impl Fn(&[u8], bool) -> Result<Vec<Span>, StatusCode>) -> StatusCode {
+    match receive(req).await.and_then(|(body, gzip)| decode(&body, gzip)) {
+        Ok(spans) => {
+            state.insert_new(spans);
+            StatusCode::OK
+        }
+        Err(code) => code,
+    }
+}
+
+/// A request's body as it was sent, and whether it is zipped.
+async fn receive(req: Request<Incoming>) -> Result<(Bytes, bool), StatusCode> {
     if req.body().size_hint().lower() > MAX_BODY as u64 {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
     let gzip = req.headers().get(header::CONTENT_ENCODING).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
-    let body = match Limited::new(req.into_body(), MAX_BODY).collect().await {
-        Ok(b) => b.to_bytes(),
-        Err(e) if e.is::<LengthLimitError>() => return Err(StatusCode::PAYLOAD_TOO_LARGE),
-        Err(_) => return Err(StatusCode::BAD_REQUEST),
-    };
-    decode(&body, json, gzip)
+    match Limited::new(req.into_body(), MAX_BODY).collect().await {
+        Ok(b) => Ok((b.to_bytes(), gzip)),
+        Err(e) if e.is::<LengthLimitError>() => Err(StatusCode::PAYLOAD_TOO_LARGE),
+        Err(_) => Err(StatusCode::BAD_REQUEST),
+    }
 }
 
 /// The spans in the body of an export request.
 pub(crate) fn decode(body: &[u8], json: bool, gzip: bool) -> Result<Vec<Span>, StatusCode> {
-    if body.len() > MAX_BODY {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
-    }
-    let unzipped = if gzip { Some(gunzip(body)?) } else { None };
-    let body = unzipped.as_deref().unwrap_or(body);
-    let req = if json { serde_json::from_slice(body).ok() } else { ExportTraceServiceRequest::decode(body).ok() };
+    let body = unpack(body, gzip)?;
+    let req = if json { serde_json::from_slice(&body).ok() } else { ExportTraceServiceRequest::decode(&*body).ok() };
     req.map(flatten).ok_or(StatusCode::BAD_REQUEST)
 }
 
-fn gunzip(body: &[u8]) -> Result<Vec<u8>, StatusCode> {
+/// The spans in what a start helper sends: one start, or a list of them.
+pub(crate) fn decode_starts(body: &[u8], gzip: bool) -> Result<Vec<Span>, StatusCode> {
+    let body = unpack(body, gzip)?;
+    let starts: Vec<Start> =
+        serde_json::from_slice(&body).or_else(|_| serde_json::from_slice(&body).map(|one| vec![one])).map_err(|_| StatusCode::BAD_REQUEST)?;
+    starts.into_iter().map(begun).collect::<Option<_>>().ok_or(StatusCode::BAD_REQUEST)
+}
+
+fn unpack(body: &[u8], gzip: bool) -> Result<Cow<'_, [u8]>, StatusCode> {
+    if body.len() > MAX_BODY {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    if !gzip {
+        return Ok(body.into());
+    }
     let mut out = Vec::new();
     GzDecoder::new(body).take(MAX_BODY as u64 + 1).read_to_end(&mut out).map_err(|_| StatusCode::BAD_REQUEST)?;
-    if out.len() > MAX_BODY { Err(StatusCode::PAYLOAD_TOO_LARGE) } else { Ok(out) }
+    if out.len() > MAX_BODY { Err(StatusCode::PAYLOAD_TOO_LARGE) } else { Ok(out.into()) }
 }
 
 fn flatten(req: ExportTraceServiceRequest) -> Vec<Span> {
@@ -331,10 +440,59 @@ fn flatten(req: ExportTraceServiceRequest) -> Vec<Span> {
                 attributes: attributes(&s.attributes),
                 links: s.links.iter().map(|l| Link { trace_id: hex(&l.trace_id), span_id: hex(&l.span_id) }).collect(),
                 events: events(&s.events),
+                in_progress: false,
             });
         }
     }
     out
+}
+
+/// A start as a span that is still open. None if one of its ids isn't one.
+fn begun(s: Start) -> Option<Span> {
+    let link = |l: Link| Some(Link { trace_id: id(&l.trace_id, 32)?, span_id: id(&l.span_id, 16)? });
+    // As the SDK's own export would give them, so they read the same before and after the span ends.
+    let known: Vec<KeyValue> = s.attributes.into_iter().map(|(key, v)| KeyValue { key, value: Some(any_value(v)), ..Default::default() }).collect();
+    Some(Span {
+        trace_id: id(&s.trace_id, 32)?,
+        span_id: id(&s.span_id, 16)?,
+        parent_span_id: match s.parent_span_id.as_deref() {
+            None | Some("") => None,
+            Some(parent) => Some(id(parent, 16)?),
+        },
+        name: s.name,
+        kind: KINDS.iter().find(|k| k.eq_ignore_ascii_case(&s.kind)).unwrap_or(&KINDS[0]),
+        service: Some(s.service).filter(|n| !n.is_empty()).unwrap_or_else(|| "unknown".into()),
+        start_ms: s.start_ms,
+        duration_ms: 0.0,
+        status: STATUSES[0],
+        status_message: None,
+        attributes: attributes(&known),
+        links: s.links.into_iter().map(link).collect::<Option<_>>()?,
+        events: vec![],
+        in_progress: true,
+    })
+}
+
+/// A trace or span id as spans carry it: lower-case hex of this length. All zeros means "no id".
+fn id(text: &str, len: usize) -> Option<String> {
+    let valid = text.len() == len && text.bytes().all(|b| b.is_ascii_hexdigit()) && text.bytes().any(|b| b != b'0');
+    valid.then(|| text.to_ascii_lowercase())
+}
+
+fn any_value(v: serde_json::Value) -> AnyValue {
+    use serde_json::Value as Json;
+    let value = match v {
+        Json::Null => None,
+        Json::Bool(b) => Some(Value::BoolValue(b)),
+        Json::Number(n) => n.as_i64().map(Value::IntValue).or(n.as_f64().map(Value::DoubleValue)),
+        Json::String(s) => Some(Value::StringValue(s)),
+        Json::Array(a) => Some(Value::ArrayValue(ArrayValue { values: a.into_iter().map(any_value).collect() })),
+        Json::Object(o) => {
+            let values = o.into_iter().map(|(key, v)| KeyValue { key, value: Some(any_value(v)), ..Default::default() }).collect();
+            Some(Value::KvlistValue(KeyValueList { values }))
+        }
+    };
+    AnyValue { value }
 }
 
 /// With the sub-millisecond part, which nanoseconds as one `f64` would lose.
@@ -663,6 +821,7 @@ mod tests {
             attributes: vec![],
             links: links.iter().map(|&l| Link { trace_id: tid(l), span_id: "0000000000000001".into() }).collect(),
             events: vec![],
+            in_progress: false,
         }
     }
 
@@ -941,6 +1100,15 @@ mod tests {
         assert_eq!(kept, expected);
     }
 
+    /// Checks the running totals against a count from scratch, and returns the memory in use.
+    fn recount(state: &OtelState) -> usize {
+        let g = state.0.lock().unwrap();
+        assert_eq!(g.bytes, g.traces.values().flatten().map(Span::bytes).sum::<usize>());
+        assert_eq!(g.status.spans, g.traces.values().map(Vec::len).sum::<usize>());
+        assert_eq!(g.order.len(), g.traces.len());
+        g.bytes
+    }
+
     #[test]
     fn memory_is_capped_and_counted_right() {
         let text = |kb: usize| "x".repeat(kb * 1024);
@@ -952,14 +1120,6 @@ mod tests {
             spans[2].status_message = Some(text(4));
             spans
         };
-        // The running totals against a count from scratch.
-        let check = |state: &OtelState| {
-            let g = state.0.lock().unwrap();
-            assert_eq!(g.bytes, g.traces.values().flatten().map(Span::bytes).sum::<usize>());
-            assert_eq!(g.status.spans, g.traces.values().map(Vec::len).sum::<usize>());
-            assert_eq!(g.order.len(), g.traces.len());
-            g.bytes
-        };
         let one: usize = big(0).iter().map(Span::bytes).sum();
         assert!((191 * 1024..200 * 1024).contains(&one), "about what its texts take: {one}");
 
@@ -970,9 +1130,9 @@ mod tests {
             let last = spans.split_off(2);
             state.insert(spans);
             state.insert(last);
-            assert!(check(&state) <= MAX_BYTES);
+            assert!(recount(&state) <= MAX_BYTES);
         }
-        let bytes = check(&state);
+        let bytes = recount(&state);
         assert!(bytes > MAX_BYTES - 250 * 1024, "nothing is dropped that would have fitted: {bytes}");
         assert!(state.spans_for(&[tid(0)]).is_empty() && state.status().spans < 1500);
         assert_eq!(traces_for(&state, 499).iter().filter(|&&t| t == 499).count(), 3);
@@ -980,7 +1140,7 @@ mod tests {
         // Many small spans push the big ones out through the other limit.
         state.insert((0..MAX_SPANS).map(|i| linked(1000 + i / 10, &[])).collect());
         assert_eq!(state.status().spans, MAX_SPANS);
-        check(&state);
+        recount(&state);
         assert!(state.0.lock().unwrap().linked_from.is_empty());
     }
 
@@ -1025,6 +1185,171 @@ mod tests {
             }
         });
         assert_eq!(state.status().spans, 300 * 100);
+    }
+
+    const JSON: (&str, &str) = ("content-type", "application/json");
+
+    /// A start as a helper sends it, for a span of trace `trace`.
+    fn begin(trace: &str, id: &str, service: &str, more: serde_json::Value) -> serde_json::Value {
+        let mut start = serde_json::json!({ "traceId": trace, "spanId": id, "parentSpanId": null, "name": id, "kind": "internal", "service": service, "startMs": 1000.5, "attributes": [], "links": [] });
+        start.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        start
+    }
+
+    fn post_starts(port: u16, starts: serde_json::Value) -> u16 {
+        post(port, "/v1/auxin/start", &[JSON], starts.to_string().into_bytes()).0
+    }
+
+    const ID: &str = "2222222222222222";
+
+    #[test]
+    fn a_span_that_has_begun_shows_until_its_end_replaces_it() {
+        let (state, port) = start(&[0]);
+        let port = port.unwrap();
+        let more = serde_json::json!({
+            "parentSpanId": "1111111111111111", "name": "SELECT orders", "kind": "client", "startMs": 1_700_000_000_001.5,
+            "attributes": [["db.user", "app"], ["server.port", 5432], ["ratio", 0.5], ["cached", false], ["db.password", "devpass"],
+                ["url", "postgres://app:devpass@db/app"], ["hosts", ["a", "b"]], ["none", null], ["map", {"k": 1}]],
+            "links": [{ "traceId": T3.to_uppercase(), "spanId": "6666666666666666" }],
+        });
+        assert_eq!(post_starts(port, begin(&T1.to_uppercase(), ID, "web", more)), 200);
+        assert_eq!(
+            serde_json::to_value(state.spans_for(&[T1.into()])).unwrap(),
+            serde_json::json!([{
+                "traceId": T1, "spanId": ID, "parentSpanId": "1111111111111111", "name": "SELECT orders", "kind": "client", "service": "web",
+                "startMs": 1_700_000_000_001.5, "durationMs": 0.0, "status": "unset", "statusMessage": null,
+                "attributes": [["db.user", "app"], ["server.port", "5432"], ["ratio", "0.5"], ["cached", "false"], ["db.password", MASK],
+                    ["url", "postgres://••••@db/app"], ["hosts", "[a, b]"], ["none", ""], ["map", "{k: 1}"]],
+                "links": [{ "traceId": T3, "spanId": "6666666666666666" }], "events": [], "inProgress": true,
+            }])
+        );
+
+        // The same span, finished, among others of its trace.
+        let send_all = || post(port, "/v1/traces", &[("content-type", "application/x-protobuf")], sample().encode_to_vec()).0;
+        assert_eq!(send_all(), 200);
+        let spans = state.spans_for(&[T1.into()]);
+        assert_eq!(names(&spans), ["POST /orders", "SELECT orders", "orders publish", "orders process", "reserve"]);
+        assert_eq!((spans[1].duration_ms, spans[1].in_progress, spans[1].attributes.len()), (5.25, false, 3));
+        assert!(serde_json::to_value(&spans[1]).unwrap().get("inProgress").is_none());
+        assert_eq!(state.status().spans, 6);
+
+        // The two are sent apart, so a start can also be the last to arrive.
+        assert_eq!(post_starts(port, begin(T1, ID, "web", serde_json::json!({}))), 200);
+        assert_eq!(serde_json::to_value(state.spans_for(&[T1.into()])).unwrap(), serde_json::to_value(&spans).unwrap());
+        assert_eq!(state.status().spans, 6);
+    }
+
+    #[test]
+    fn starts_are_taken_under_the_same_rules_as_traces() {
+        let (state, port) = start(&[0]);
+        let port = port.unwrap();
+        let ok = begin(T1, ID, "web", serde_json::json!({}));
+        let zip = |bytes: &[u8]| {
+            let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+            gz.write_all(bytes).unwrap();
+            gz.finish().unwrap()
+        };
+        let send = |headers: &[(&str, &str)], body: Vec<u8>| post(port, "/v1/auxin/start", headers, body).0;
+        assert_eq!(send(&[JSON, ("origin", "https://evil.example")], ok.to_string().into()), 403);
+        assert_eq!(send(&[("content-type", "text/plain")], ok.to_string().into()), 415);
+        assert_eq!(send(&[("content-type", "application/x-protobuf")], ok.to_string().into()), 415);
+        assert_eq!(send(&[JSON, ("content-encoding", "gzip")], zip(&vec![b' '; MAX_BODY + 1])), 413);
+        assert_eq!(send(&[JSON], b"{\"traceId\":5}".to_vec()), 400);
+
+        let bad = [
+            serde_json::json!({ "traceId": "5b8e" }),
+            serde_json::json!({ "traceId": "0".repeat(32) }),
+            serde_json::json!({ "spanId": "zzzzzzzzzzzzzzzz" }),
+            serde_json::json!({ "spanId": "" }),
+            serde_json::json!({ "parentSpanId": "123" }),
+            serde_json::json!({ "links": [{ "traceId": T2, "spanId": T2 }] }),
+            serde_json::json!({ "startMs": null }),
+        ];
+        for more in bad {
+            // One bad start spoils the batch, as one bad span does.
+            assert_eq!(post_starts(port, serde_json::json!([ok, begin(T1, "3333333333333333", "web", more.clone())])), 400, "{more}");
+        }
+        assert_eq!(state.status().spans, 0);
+
+        // An id that isn't there, a kind nobody knows and no service are fine, as in an export.
+        let bare = serde_json::json!({ "traceId": T1, "spanId": "4444444444444444", "parentSpanId": "", "name": "bare", "kind": "odd", "startMs": 5 });
+        assert_eq!(send(&[JSON, ("content-encoding", "gzip")], zip(serde_json::json!([ok, bare]).to_string().as_bytes())), 200);
+        let spans = state.spans_for(&[T1.into()]);
+        assert_eq!((spans.len(), spans[0].parent_span_id.as_deref(), spans[0].kind, spans[0].service.as_str()), (2, None, "unspecified", "unknown"));
+    }
+
+    #[test]
+    fn starts_count_toward_the_limits_and_replacing_one_keeps_the_totals_right() {
+        let span = |i: usize, trace: usize, links: &[usize], in_progress: bool| {
+            let attributes = vec![("k".to_string(), "x".repeat(if in_progress { 10 } else { 500 }))];
+            Span { span_id: format!("{i:016x}"), in_progress, attributes, ..linked(trace, links) }
+        };
+        let links = |state: &OtelState| {
+            let g = state.0.lock().unwrap();
+            let mut all: Vec<_> = g.linked_from.iter().flat_map(|(to, from)| from.iter().map(|f| (f.clone(), to.clone()))).collect();
+            all.sort();
+            all
+        };
+        let state = OtelState::default();
+        state.insert_new(vec![span(1, 1, &[7, 8], true), span(2, 1, &[8], true), span(3, 2, &[1], true)]);
+        let begun = recount(&state);
+        assert_eq!(state.status().spans, 3);
+        // The end names a link the start didn't, and leaves out two, one of which another span still has.
+        state.insert_new(vec![span(1, 1, &[9], false)]);
+        assert!(recount(&state) > begun);
+        assert_eq!(state.status().spans, 3);
+        assert_eq!(links(&state), [(tid(1), tid(8)), (tid(1), tid(9)), (tid(2), tid(1))]);
+        assert_eq!(traces_for(&state, 1), [1, 1, 2]);
+        state.service_stopped("s");
+        recount(&state);
+
+        // Starts alone fill the store too, and the oldest trace goes first.
+        state.insert_new((0..MAX_SPANS).map(|i| span(i, 1000 + i / 10, &[1], true)).collect());
+        assert_eq!(state.status().spans, MAX_SPANS);
+        assert!(state.spans_for(&[tid(9)]).is_empty());
+        recount(&state);
+
+        // Ends that are bigger than their starts make room for themselves.
+        let state = OtelState::default();
+        let big = |i: usize, in_progress: bool| Span {
+            attributes: vec![("k".into(), "x".repeat(if in_progress { 1 } else { 1024 * 1024 }))],
+            ..span(i, i, &[], in_progress)
+        };
+        state.insert_new((0..100).map(|i| big(i, true)).collect());
+        state.insert_new((0..100).map(|i| big(i, false)).collect());
+        assert!((MAX_BYTES - 2 * 1024 * 1024..=MAX_BYTES).contains(&recount(&state)));
+    }
+
+    #[test]
+    fn a_service_that_stops_ends_what_it_had_begun() {
+        let now = || UNIX_EPOCH.elapsed().unwrap().as_secs_f64() * 1000.0;
+        let (state, port) = start(&[0]);
+        let port = port.unwrap();
+        let find = |id: &str| state.spans_for(&[T1.into()]).into_iter().find(|s| s.span_id == id).unwrap();
+        let begun = now() - 250.0;
+        let at = |ms: f64| serde_json::json!({ "startMs": ms });
+        assert_eq!(post_starts(port, serde_json::json!([begin(T1, ID, "worker", at(begun)), begin(T1, "3333333333333333", "web", at(begun))])), 200);
+        state.service_stopped("worker");
+        let s = find(ID);
+        assert_eq!((s.in_progress, s.status, s.status_message.as_deref()), (false, "error", Some("The service stopped before this finished")));
+        assert!((250.0..5000.0).contains(&s.duration_ms), "until it stopped: {}", s.duration_ms);
+        assert!(find("3333333333333333").in_progress, "another service goes on");
+
+        // Sent just before it stopped, and read just after.
+        assert_eq!(post_starts(port, serde_json::json!([begin(T1, "4444444444444444", "worker", at(begun)), begin(T1, ID, "worker", at(begun))])), 200);
+        assert_eq!((find("4444444444444444").status, find(ID).status), ("error", "error"));
+        // Started again: this one is running.
+        assert_eq!(post_starts(port, begin(T1, "5555555555555555", "worker", at(now() + 1.0))), 200);
+        assert!(find("5555555555555555").in_progress);
+
+        // It did finish the first one, and said so on its way out.
+        let done = pspan(T1, ID, "", "job", span::SpanKind::Internal, 0, 40_000, vec![]);
+        state.insert_new(flatten(ExportTraceServiceRequest { resource_spans: vec![resource(Some("worker"), vec![done])] }));
+        assert_eq!((find(ID).duration_ms, find(ID).status, find(ID).status_message), (40.0, "unset", None));
+        recount(&state);
+        // What had ended by then isn't touched.
+        state.service_stopped("worker");
+        assert_eq!((find(ID).duration_ms, find(ID).status), (40.0, "unset"));
     }
 
     /// Two services instrumented by the real OpenTelemetry Node SDK (fixtures/otel, `npm ci` there first)

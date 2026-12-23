@@ -67,6 +67,12 @@ describe("spans", () => {
     expect(spanHops(spans, (n) => (n === "api" ? known.api : undefined)).map((h) => h.alias)).toEqual(["gw"]);
   });
 
+  it("a span that is still open has no time yet, so it makes no hop", () => {
+    const open = { inProgress: true, durationMs: 0 };
+    const now = [{ ...spans[0], ...open }, spans[1], { ...spans[4], ...open }];
+    expect(spanHops(now, (n) => known[n]).map((h) => [h.alias, h.ms])).toEqual([["gw", 5]]);
+  });
+
   it("links come from cross-service parents and from span links (messages)", () => {
     expect(spanLinks(spans).sort()).toEqual([
       ["api", "billing"],

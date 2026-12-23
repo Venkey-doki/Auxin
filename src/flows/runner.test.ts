@@ -926,6 +926,25 @@ describe("following a request's trace", () => {
     expect(out("a").journeyState).toBe("done");
   });
 
+  it("doesn't wait for what a worker does for another request it took on in the same go", async () => {
+    const doc = setup([step({ id: "a", method: "POST", url: "{{gw}}/orders" })]);
+    await sendStep(doc.path, first(doc));
+    const own = out("a").traceId!;
+    const batch = "b".repeat(32);
+    const taken = (spanId: string, traceId: string, p: Partial<Span> = {}) =>
+      span(batch, spanId, { kind: "consumer", service: "model", links: [{ traceId, spanId: "order" }], ...p });
+    received[own] = [
+      span(own, "order", { kind: "producer" }),
+      taken("ours", own, { inProgress: true, durationMs: 0 }),
+      taken("theirs", "e".repeat(32), { inProgress: true, durationMs: 0 }),
+    ];
+    await pass(20_000);
+    expect(out("a").journeyState).toBe("live");
+    received[own][1] = taken("ours", own);
+    await pass(6500);
+    expect(out("a").journeyState).toBe("done");
+  });
+
   it("follows at most 20 requests at once, and the oldest one still gets the spans of its grace period", async () => {
     const steps = Array.from({ length: 22 }, (_, i) => step({ id: `s${i}`, url: "{{gw}}/x" }));
     const doc = setup(steps, { services: SERVICES, graceMs: 1000 });

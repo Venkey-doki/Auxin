@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Span } from "../lib/api";
+import { buildJourney } from "./journey";
 import { hasUnreadMessages, ownSpans, WATCH, watchTrace, type WatchOptions } from "./watch";
 
 const T1 = "a".repeat(32);
@@ -65,6 +66,20 @@ describe("watchTrace", () => {
     const r = await watch((t) => (t < 60_000 ? [server, sent] : [server, sent, read]));
     expect(r.state).toBe("done");
     expect(r.endedAt).toBe(60_000 + WATCH.quietMs);
+  });
+
+  it("an open span keeps the journey live until it ends", async () => {
+    const job = span({ spanId: "job", inProgress: true, durationMs: 0 });
+    const r = await watch((t) => [server, t < 60_000 ? job : { ...job, inProgress: undefined, durationMs: 60_000 }]);
+    expect([r.state, r.endedAt]).toEqual(["done", 60_000 + WATCH.quietMs]);
+    expect(await watch(() => [server, job])).toMatchObject({ state: "waiting", endedAt: WATCH.maxMs });
+  });
+
+  it("works out what is still pending once per change, however long it waits", async () => {
+    const pending = vi.fn(hasUnreadMessages);
+    const r = await watch((t) => (t < 60_000 ? [server, sent] : [server, sent, read]), { pending });
+    expect(r.state).toBe("done");
+    expect(pending).toHaveBeenCalledTimes(2);
   });
 
   it("doesn't follow work that never stops for longer than the limit", async () => {
@@ -168,6 +183,54 @@ describe("hasUnreadMessages", () => {
 
   it("doesn't wait for a message whose sending failed", () => {
     expect(hasUnreadMessages([server, { ...sent, status: "error" }])).toBe(false);
+  });
+
+  it("waits for whatever is still open, also when it is only part of a step", () => {
+    const open = { inProgress: true, durationMs: 0 };
+    expect(hasUnreadMessages([{ ...server, ...open }])).toBe(true);
+    // The answer has arrived, the end of the call hasn't.
+    const call = span({ spanId: "call", kind: "client", attributes: [["rpc.method", "Get"]], ...open });
+    expect(hasUnreadMessages([call, span({ spanId: "answer", parentSpanId: "call", service: "billing" })])).toBe(true);
+  });
+
+  it("counts the messages that the journey shows as unread, and no others", () => {
+    const python: Partial<Span> = {
+      kind: "client",
+      attributes: [
+        ["rpc.system", "aws-api"],
+        ["rpc.service", "SQS"],
+        ["rpc.method", "SendMessage"],
+      ],
+    };
+    const part = (p: Partial<Span>) => span({ spanId: "part", parentSpanId: "sent", kind: "internal", startMs: 4, ...p });
+    const celery = { ...sent, attributes: [["celery.action", "apply_async"]] as [string, string][] };
+    const rabbit = { ...sent, attributes: [["messaging.system", "rabbitmq"]] as [string, string][] };
+    const cases: [string, Span[], boolean][] = [
+      ["Python sends SQS messages in client spans", [{ ...sent, ...python }], true],
+      ["and one of those is read like any other", [{ ...sent, ...python }, read], false],
+      ["a browser reads nothing from a queue", [{ ...sent, attributes: [["messaging.system", "socket.io"]] }], false],
+      ["one message sent through two libraries", [celery, part(python), { ...read, links: [{ traceId: T1, spanId: "part" }] }], false],
+      ["a worker without a consumer span", [sent, part({ service: "worker", startMs: 90 })], false],
+      ["a worker in the same service", [sent, part({ startMs: 90 })], false],
+      ["what the sender does when the message is confirmed", [rabbit, part({ startMs: 90 })], true],
+      ["a service that answered a call the sender made then", [rabbit, part({ kind: "server", service: "audit", startMs: 90 })], true],
+    ];
+    for (const [name, spans, unread] of cases) {
+      expect(hasUnreadMessages(spans), name).toBe(unread);
+      expect(
+        buildJourney(spans, [T1]).some((s) => s.text === "nobody has picked it up yet"),
+        name,
+      ).toBe(unread);
+    }
+  });
+
+  it("doesn't wait for another request whose message was read in the same go", () => {
+    const worker = (p: Partial<Span> & { spanId: string }) => span({ traceId: T2, service: "worker", ...p });
+    const theirs = worker({ spanId: "theirs", kind: "consumer", links: [{ traceId: "d".repeat(32), spanId: "gone" }] });
+    const batch = [sent, read, theirs, worker({ spanId: "next", parentSpanId: "theirs", kind: "producer" })];
+    expect(hasUnreadMessages(batch, [T1])).toBe(false);
+    expect(hasUnreadMessages([...batch.slice(0, 2), { ...theirs, inProgress: true }], [T1])).toBe(false);
+    expect(hasUnreadMessages([...batch, worker({ spanId: "ours", parentSpanId: "read", kind: "producer" })], [T1])).toBe(true);
   });
 });
 
