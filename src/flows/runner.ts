@@ -405,9 +405,6 @@ function observeSpans(root: string, spans: Span[], { requestId = "a request", tr
     const svc = serviceForSpan(services, name);
     return svc ? serviceKey(svc, root) : undefined;
   };
-  const calls = spanLinks(spans).flatMap(([a, b]) =>
-    key(a) && key(b) ? [{ from: key(a)!, to: key(b)!, source: "otel" as const, detail: `${a} called ${b} in the spans of ${requestId}` }] : [],
-  );
   const nodes = knownNodes();
   const used = journeyOf({ spans, traceId }).flatMap(({ kind, service, target }) => {
     const from = key(service);
@@ -420,7 +417,14 @@ function observeSpans(root: string, spans: Span[], { requestId = "a request", tr
       { from, to: node.key, source: "otel" as const, detail: `${service} ${kind === "model" ? "asked" : "used"} ${what} in the spans of ${requestId}`, node },
     ];
   });
-  recordObserved(root, [...calls, ...used]);
+  // Two services that use one queue have it between them, so there is no link past it for a message.
+  const queuesOf = (from: string) => used.filter((u) => u.from === from && u.node.kind === "queue").map((u) => u.to);
+  const direct = spanLinks(spans).flatMap(({ from: a, to: b, isCall }) => {
+    const [from, to] = [key(a), key(b)];
+    if (!from || !to || (!isCall && queuesOf(from).some((q) => queuesOf(to).includes(q)))) return [];
+    return [{ from, to, source: "otel" as const, detail: `${isCall ? `${a} called ${b}` : `${b} did work for ${a}`} in the spans of ${requestId}` }];
+  });
+  recordObserved(root, [...direct, ...used]);
 }
 
 /** Hands links a run showed (by alias) to the project map (by service folder). */

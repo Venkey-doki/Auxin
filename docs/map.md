@@ -28,7 +28,7 @@ Passwords never reach the map: URL credentials become `••••`, and values
 
 ## What traces add
 
-The databases, caches and queues in a service's OpenTelemetry spans go on the map as they arrive, linked to that service. Both the sender and the reader of a message link to its queue. Of the calls to outside APIs, only those to a provider of AI models add a node (`ext:anthropic`).
+The databases, caches and queues in a service's OpenTelemetry spans go on the map as they arrive, linked to that service. Both the sender and the reader of a message link to its queue. They aren't linked to each other for it. Of the calls to outside APIs, only those to a provider of AI models add a node (`ext:anthropic`).
 
 A broker (RabbitMQ, Kafka) is one node, whatever its queues are called. Cloud queues (SQS, SNS, Pub/Sub) share one address, so each is a node of its own, unless a local emulator, such as LocalStack, is on the map: then they are its node. A call that names no queue adds nothing.
 

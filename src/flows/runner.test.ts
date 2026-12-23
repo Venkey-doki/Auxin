@@ -909,6 +909,46 @@ describe("following a request's trace", () => {
       expect(await linksAfter([office], [other])).toEqual(["gw→postgres@10.0.0.6:5432", "model→postgres@10.0.0.5:5432"]);
     });
 
+    const queues = import.meta.glob<Span[]>("./fixtures/queues/*.json", { eager: true, import: "default" });
+    /** Recorded with real queues, as if "gw" and "model" had sent them. */
+    const recorded = (name: string) => {
+      const spans = queues[`./fixtures/queues/${name}.json`];
+      const { traceId } = spans.find((s) => s.kind === "server")!;
+      const own = (id: string) => (id === traceId ? out("a").traceId! : id);
+      return spans.map((s) => ({
+        ...s,
+        traceId: own(s.traceId),
+        links: s.links.map((l) => ({ ...l, traceId: own(l.traceId) })),
+        service: s.service === "api" ? "gw" : "model",
+      }));
+    };
+    const observedAfter = async (spansOf: () => Span[]) => {
+      const doc = setup([step({ id: "a", url: "{{gw}}/users" })], { services: SERVICES, graceMs: 100 });
+      useMap.setState({ observed: [] });
+      await sendStep(doc.path, first(doc));
+      received[out("a").traceId!] = spansOf();
+      await pass(300);
+      return useMap.getState().observed.map((o) => ({ link: `${o.from}→${o.to}`, detail: o.detail.replace(/ in the spans of .*/, "") }));
+    };
+
+    it.each(["rabbitmq", "kafka", "kafka-batch", "sqs", "celery-redis", "bullmq-otel"])("a queue stands between those who use it: %s", async (name) => {
+      const links = (await observedAfter(() => recorded(name))).map((o) => o.link);
+      const queue = links.find((l) => l.startsWith("gw→"))!.slice(3);
+      expect(links).toContain(`model→${queue}`);
+      expect(links).not.toContain("gw→model");
+    });
+
+    it("work that a service did for another one isn't told as a call, unless it was called", async () => {
+      const between = async (spans: () => Span[]) => (await observedAfter(spans)).filter((o) => o.link === "gw→model").map((o) => o.detail);
+      // A Redis list, whose readers get the trace from the application, is no queue on the map.
+      expect(await between(() => recorded("redis-list-continued"))).toEqual(["model did work for gw"]);
+      const own = (id: string, p: Partial<Span>) => span(out("a").traceId!, id, p);
+      const call = () => [own("call", { kind: "client" }), own("answer", { service: "model", parentSpanId: "call" })];
+      expect(await between(call)).toEqual(["gw called model"]);
+      const both = () => [...call(), own("later", { service: "model", parentSpanId: "call", kind: "internal", startMs: 5 })];
+      expect(await between(both)).toEqual(["gw called model"]);
+    });
+
     it("a call to SQS or SNS that names no queue adds none", async () => {
       const sqs = { "messaging.system": "aws_sqs", "rpc.system": "aws-api", "rpc.service": "SQS" };
       const calls = [
