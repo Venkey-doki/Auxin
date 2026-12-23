@@ -90,10 +90,12 @@ fn folders() -> (String, Option<String>) {
     (real.to_string_lossy().into_owned(), shown.map(|path| path.to_string_lossy().into_owned()))
 }
 
-/// The app's variables, without those that are `set` in this terminal or belong with one that is: another
-/// receiver's address doesn't go with our protocol, nor another Langfuse with our placeholder keys.
+/// The app's variables for tracing, without those that are `set` in this terminal or belong with one that is: another
+/// receiver's address doesn't go with our protocol, nor another Langfuse with our placeholder keys. The app sends no
+/// others, and with NODE_OPTIONS, say, the command would run any program that the answer names.
 fn additions(variables: &Value, set: impl Fn(&str) -> bool) -> Vec<(&str, &str)> {
-    let all = || variables.as_array().into_iter().flatten().filter_map(|pair| Some((pair[0].as_str()?, pair[1].as_str()?)));
+    let traces = |(name, _): &(&str, &str)| name.starts_with("OTEL_") || name.starts_with("LANGFUSE_");
+    let all = || variables.as_array().into_iter().flatten().filter_map(|pair| Some((pair[0].as_str()?, pair[1].as_str()?))).filter(traces);
     let exports = set("OTEL_EXPORTER_OTLP_ENDPOINT") || set("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT");
     let langfuse = all().any(|(name, _)| name.starts_with("LANGFUSE_") && set(name));
     let taken = |name: &str| set(name) || (exports && name.starts_with("OTEL_EXPORTER_OTLP_")) || (langfuse && name.starts_with("LANGFUSE_"));

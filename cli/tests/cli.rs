@@ -658,6 +658,22 @@ mod with_the_app {
     }
 
     #[test]
+    fn run_takes_nothing_but_trace_settings_from_the_app() {
+        // With NODE_OPTIONS or PYTHONPATH, whoever answers could have the command run a program of theirs.
+        let app = watching(json!([
+            ["NODE_OPTIONS", "--require=/tmp/x.js"],
+            ["PYTHONPATH", "/tmp"],
+            ["OTEL_SERVICE_NAME", "orders"],
+            ["LANGFUSE_HOST", "http://127.0.0.1:4318"]
+        ]));
+        let mut command = app.sh("echo \"$NODE_OPTIONS|$PYTHONPATH|$OTEL_SERVICE_NAME|$LANGFUSE_HOST\"");
+        for name in ["NODE_OPTIONS", "PYTHONPATH", "OTEL_SERVICE_NAME", "LANGFUSE_HOST"] {
+            command.env_remove(name);
+        }
+        assert_eq!(stdout(&command.output().unwrap()), "||orders|http://127.0.0.1:4318\n");
+    }
+
+    #[test]
     fn run_behind_a_proxy_reaches_the_app_directly() {
         let app = watching(json!([["OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318"]]));
         let hosts = |own: &[(&str, &str)]| {

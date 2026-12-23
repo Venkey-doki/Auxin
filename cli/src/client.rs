@@ -79,17 +79,73 @@ fn open(address: &Path) -> io::Result<Stream> {
 fn open(address: &Path) -> io::Result<Stream> {
     use std::os::windows::fs::OpenOptionsExt;
     const ERROR_PIPE_BUSY: i32 = 231;
-    // Another program may have taken the pipe's name while the app is closed. This lets it see
-    // who we are, but not act as us, which Windows would otherwise allow.
+    // Any program on this computer can take the pipe's name while the app is closed. This lets it see who we are, but
+    // not act as us, which Windows would otherwise allow.
     const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
     let mut tries = 0;
     loop {
         match std::fs::OpenOptions::new().read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION).open(address) {
             // Every instance of the pipe is taken until the app adds another, a moment later.
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && tries < 50 => tries += 1,
+            // What it answers goes into the user's command, so it has to be the user's own.
+            Ok(pipe) if !is_ours(&pipe)? => return Err(io::Error::other("a program of another user has its address")),
             other => return other,
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Whether the other end of a pipe belongs to this user. Only administrators can give what they make to somebody else.
+#[cfg(windows)]
+fn is_ours(pipe: &Stream) -> io::Result<bool> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::ptr::null_mut;
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn GetSecurityInfo(
+            object: *mut c_void,
+            kind: i32,
+            parts: u32,
+            owner: *mut *mut c_void,
+            group: *mut *mut c_void,
+            dacl: *mut *mut c_void,
+            sacl: *mut *mut c_void,
+            all: *mut *mut c_void,
+        ) -> u32;
+        fn OpenProcessToken(process: *mut c_void, access: u32, token: *mut *mut c_void) -> i32;
+        fn GetTokenInformation(token: *mut c_void, class: i32, info: *mut c_void, size: u32, needed: *mut u32) -> i32;
+        fn EqualSid(one: *mut c_void, other: *mut c_void) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    }
+    const SE_KERNEL_OBJECT: i32 = 6;
+    const OWNER_SECURITY_INFORMATION: u32 = 1;
+    const TOKEN_QUERY: u32 = 8;
+    /// The user, and who owns what they make: for a program run as administrator, that is all administrators.
+    const TOKEN_USER_AND_OWNER: [i32; 2] = [1, 4];
+
+    let (mut owner, mut all, mut token) = (null_mut(), null_mut(), null_mut());
+    // SAFETY: every pointer is null, where that is allowed, or to a variable that outlives the call. `owner` points into
+    // `all`, which is freed last. Both kinds of `info` begin with a pointer to the rest, and this is more than they need.
+    unsafe {
+        let error =
+            GetSecurityInfo(pipe.as_raw_handle(), SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, null_mut(), null_mut(), null_mut(), &mut all);
+        if error != 0 {
+            return Err(io::Error::from_raw_os_error(error.cast_signed()));
+        }
+        let ours = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) != 0
+            && TOKEN_USER_AND_OWNER.iter().any(|&class| {
+                let mut info = [null_mut::<c_void>(); 32];
+                GetTokenInformation(token, class, info.as_mut_ptr().cast(), size_of_val(&info) as u32, &mut 0) != 0 && EqualSid(owner, info[0]) != 0
+            });
+        CloseHandle(token);
+        LocalFree(all);
+        Ok(ours)
     }
 }
 
