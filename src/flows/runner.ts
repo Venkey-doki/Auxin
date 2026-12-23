@@ -269,8 +269,15 @@ function followTrace(root: string, doc: FlowDoc, key: string, o: StepOutcome): F
     if (expected || f.spans.length) patchOutcome(root, key, o.reqId, { journeyState });
   };
   setState("live");
+  let revision: number | undefined;
   f.ended = watchTrace({
-    fetch: () => api.otelSpans([traceId]),
+    fetch: async () => {
+      const latest = await api.otelRevision([traceId]);
+      if (latest === revision) return [];
+      const spans = await api.otelSpans([traceId]);
+      revision = latest;
+      return spans;
+    },
     onSpans: (spans) => addSpans(f, root, doc, key, o, spans),
     pending: (spans) => hasUnreadMessages(ownSpans(spans, traceId), [traceId]),
     responded: () => f.responded,

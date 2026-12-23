@@ -9,6 +9,7 @@ import { buildJourney } from "./journey";
 export type JourneyState = "live" | "done" | "waiting" | "stopped";
 
 export interface WatchOptions {
+  /** The spans there are now, or none when nothing is new. */
   fetch: () => Promise<Span[]>;
   /** Called with every span so far, by start time, only when something changed. */
   onSpans: (spans: Span[]) => void;

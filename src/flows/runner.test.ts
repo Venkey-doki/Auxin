@@ -555,6 +555,7 @@ describe("OpenTelemetry spans", () => {
     useStore.setState({ otel: { port: 4318, fallback: false, error: null, spans: 2 } });
     useMap.setState({ root: ROOT, observed: [] });
     let asked: string[] = [];
+    vi.mocked(api).otelRevision = vi.fn(async () => 1);
     vi.mocked(api).otelSpans = vi.fn(async (ids: string[]) => {
       asked = ids;
       const base = { parentSpanId: null, kind: "server" as const, status: "unset" as const, statusMessage: null, attributes: [], links: [] };
@@ -626,6 +627,13 @@ describe("following a request's trace", () => {
     asked.mockClear();
     http.handler = async () => res(200, {});
     useStore.setState({ otel: { port: 4318, fallback: false, error: null, spans: 0 } });
+    const versions: string[] = [];
+    vi.mocked(api).otelRevision = vi.fn(async (ids: string[]) => {
+      asked(ids[0]);
+      const now = JSON.stringify([ids, received[ids[0]] ?? []]);
+      if (!versions.includes(now)) versions.push(now);
+      return versions.indexOf(now);
+    });
     vi.mocked(api).otelSpans = vi.fn(async (ids: string[]) => {
       asked(ids[0]);
       return structuredClone(received[ids[0]] ?? []);
@@ -703,6 +711,26 @@ describe("following a request's trace", () => {
     expect(useMap.getState().observed).toEqual([expect.objectContaining({ from: "gw", to: "model", source: "otel" })]);
   });
 
+  it("reads the spans again only when there is something new, and tries again when that fails", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/ask" })]);
+    await sendStep(doc.path, first(doc));
+    const reads = vi.mocked(api.otelSpans);
+    add(span(out("a").traceId!, "agent", { inProgress: true, durationMs: 0 }));
+    await pass(10_000);
+    expect(spanIds("a")).toEqual(["agent"]);
+    // Once when the request was sent, before there was anything.
+    expect(reads).toHaveBeenCalledTimes(2);
+
+    received[out("a").traceId!] = [span(out("a").traceId!, "agent")];
+    reads.mockRejectedValueOnce(new Error("busy"));
+    await pass(1000);
+    expect(reads).toHaveBeenCalledTimes(4);
+    expect(out("a").spans).toMatchObject([{ durationMs: 10 }]);
+    await pass(6000);
+    expect(out("a").journeyState).toBe("done");
+    expect(reads).toHaveBeenCalledTimes(4);
+  });
+
   it("ends waiting when a message is never picked up", async () => {
     const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })]);
     await sendStep(doc.path, first(doc));
@@ -723,8 +751,10 @@ describe("following a request's trace", () => {
     await pass(500);
     // The old watch is in the middle of a read when the request is sent again.
     let answer: (spans: Span[]) => void = () => undefined;
+    add(span(old, "late"));
     vi.mocked(api.otelSpans).mockImplementationOnce(() => new Promise((r) => (answer = r)));
     await pass(250);
+    expect(api.otelSpans).toHaveBeenCalledTimes(2);
     await sendStep(doc.path, first(doc));
     const second = out("a");
     expect(second.traceId).not.toBe(old);

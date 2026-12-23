@@ -136,6 +136,21 @@ struct Store {
     bytes: usize,
     /// When each service last stopped, for starts it sent just before that.
     stopped: HashMap<String, f64>,
+    changes: Changes,
+}
+
+/// Counts the changes to the store, and keeps which one was the last to each stored trace.
+#[derive(Default)]
+struct Changes {
+    count: u64,
+    last: HashMap<String, u64>,
+}
+
+impl Changes {
+    fn note(&mut self, trace_id: &str) {
+        self.count += 1;
+        self.last.insert(trace_id.into(), self.count);
+    }
 }
 
 impl Span {
@@ -169,6 +184,7 @@ impl Store {
             return None;
         }
         self.bytes = self.bytes + span.bytes() - known.bytes();
+        self.changes.note(&span.trace_id);
         let id = span.trace_id.clone();
         for link in &span.links {
             self.linked_from.entry(link.trace_id.clone()).or_default().insert(id.clone());
@@ -180,6 +196,28 @@ impl Store {
             }
         }
         None
+    }
+
+    /// `wanted`, the traces their messages led to, and the ones they link to themselves.
+    fn related<'a>(&'a self, wanted: &'a HashSet<String>) -> HashSet<&'a str> {
+        let mut ids: HashSet<&str> = wanted.iter().map(String::as_str).collect();
+        let mut level: Vec<&str> = ids.iter().copied().collect();
+        let started = |id: &str| self.traces.get(id).and_then(|t| t.first()).map_or(0.0, |s| s.start_ms);
+        for _ in 0..MAX_LEVELS {
+            let from = level.iter().filter_map(|&id| self.linked_from.get(id)).flatten().map(String::as_str);
+            let mut next: Vec<(f64, &str)> = from.filter(|id| !ids.contains(id)).map(|id| (started(id), id)).collect();
+            // Earliest first, so that a request with too many traces shows the same ones on every read.
+            next.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+            next.dedup();
+            next.truncate(MAX_TRACES.saturating_sub(ids.len()));
+            level = next.into_iter().map(|(_, id)| id).collect();
+            ids.extend(&level);
+        }
+        // Back from the wanted traces only: a batch reader's other senders are other requests.
+        for span in wanted.iter().filter_map(|id| self.traces.get(id)).flatten() {
+            ids.extend(span.links.iter().map(|l| l.trace_id.as_str()));
+        }
+        ids
     }
 }
 
@@ -224,12 +262,13 @@ impl OtelState {
     pub fn service_stopped(&self, service: &str) {
         let _one_at_a_time = self.1.lock().unwrap();
         let mut g = self.0.lock().unwrap();
-        let Store { traces, bytes, stopped, .. } = &mut *g;
+        let Store { traces, bytes, stopped, changes, .. } = &mut *g;
         let at = UNIX_EPOCH.elapsed().map_or(0.0, |d| d.as_secs_f64() * 1000.0);
         for span in traces.values_mut().flatten().filter(|s| s.in_progress && s.service == service) {
             *bytes -= span.bytes();
             span.stop(at);
             *bytes += span.bytes();
+            changes.note(&span.trace_id);
         }
         stopped.insert(service.into(), at);
     }
@@ -242,8 +281,9 @@ impl OtelState {
 
     fn insert(&self, spans: Vec<Span>) {
         let mut g = self.0.lock().unwrap();
-        let Store { status, traces, order, linked_from, bytes, .. } = &mut *g;
+        let Store { status, traces, order, linked_from, bytes, changes, .. } = &mut *g;
         for span in spans {
+            changes.note(&span.trace_id);
             *bytes += span.bytes();
             for link in &span.links {
                 linked_from.entry(link.trace_id.clone()).or_default().insert(span.trace_id.clone());
@@ -261,6 +301,7 @@ impl OtelState {
             && let Some(oldest) = order.pop_front()
         {
             linked_from.remove(&oldest);
+            changes.last.remove(&oldest);
             for span in traces.remove(&oldest).unwrap_or_default() {
                 status.spans -= 1;
                 *bytes -= span.bytes();
@@ -277,26 +318,17 @@ impl OtelState {
     pub fn spans_for(&self, trace_ids: &[String]) -> Vec<Span> {
         let g = self.0.lock().unwrap();
         let wanted: HashSet<String> = trace_ids.iter().map(|t| t.to_lowercase()).collect();
-        let mut ids: HashSet<&str> = wanted.iter().map(String::as_str).collect();
-        let mut level: Vec<&str> = ids.iter().copied().collect();
-        let started = |id: &str| g.traces.get(id).and_then(|t| t.first()).map_or(0.0, |s| s.start_ms);
-        for _ in 0..MAX_LEVELS {
-            let from = level.iter().filter_map(|&id| g.linked_from.get(id)).flatten().map(String::as_str);
-            let mut next: Vec<(f64, &str)> = from.filter(|id| !ids.contains(id)).map(|id| (started(id), id)).collect();
-            // Earliest first, so that a request with too many traces shows the same ones on every read.
-            next.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-            next.dedup();
-            next.truncate(MAX_TRACES.saturating_sub(ids.len()));
-            level = next.into_iter().map(|(_, id)| id).collect();
-            ids.extend(&level);
-        }
-        // Back from the wanted traces only: a batch reader's other senders are other requests.
-        for span in wanted.iter().filter_map(|id| g.traces.get(id)).flatten() {
-            ids.extend(span.links.iter().map(|l| l.trace_id.as_str()));
-        }
-        let mut out: Vec<Span> = ids.iter().filter_map(|&id| g.traces.get(id)).flatten().cloned().collect();
+        let mut out: Vec<Span> = g.related(&wanted).iter().filter_map(|&id| g.traces.get(id)).flatten().cloned().collect();
         out.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms).then_with(|| a.trace_id.cmp(&b.trace_id)));
         out
+    }
+
+    /// Stays the same for as long as `spans_for` has nothing new to say about these traces.
+    pub fn revision(&self, trace_ids: &[String]) -> u64 {
+        let g = self.0.lock().unwrap();
+        let wanted: HashSet<String> = trace_ids.iter().map(|t| t.to_lowercase()).collect();
+        // A trace joins the others through a link, and whichever span brought that was a change to one of them.
+        g.related(&wanted).iter().filter_map(|&id| g.changes.last.get(id)).max().copied().unwrap_or(0)
     }
 }
 
@@ -1105,7 +1137,7 @@ mod tests {
         let g = state.0.lock().unwrap();
         assert_eq!(g.bytes, g.traces.values().flatten().map(Span::bytes).sum::<usize>());
         assert_eq!(g.status.spans, g.traces.values().map(Vec::len).sum::<usize>());
-        assert_eq!(g.order.len(), g.traces.len());
+        assert_eq!((g.order.len(), g.changes.last.len()), (g.traces.len(), g.traces.len()));
         g.bytes
     }
 
@@ -1318,6 +1350,39 @@ mod tests {
         state.insert_new((0..100).map(|i| big(i, true)).collect());
         state.insert_new((0..100).map(|i| big(i, false)).collect());
         assert!((MAX_BYTES - 2 * 1024 * 1024..=MAX_BYTES).contains(&recount(&state)));
+    }
+
+    #[test]
+    fn the_revision_says_when_there_is_something_new_to_read() {
+        let state = OtelState::default();
+        let at = |i: usize, trace: usize, links: &[usize]| Span { span_id: format!("{i:016x}"), ..linked(trace, links) };
+        let mut last = state.revision(&[tid(1)]);
+        let mut is_new = |state: &OtelState| {
+            let now = state.revision(&[tid(1).to_uppercase()]);
+            std::mem::replace(&mut last, now) != now
+        };
+        assert!(!is_new(&state), "nothing has come yet");
+        state.insert_new(vec![Span { in_progress: true, ..at(1, 1, &[5]) }]);
+        assert!(is_new(&state) && !is_new(&state));
+        // Its end, or the lack of one.
+        state.insert_new(vec![at(1, 1, &[5])]);
+        assert!(is_new(&state) && !is_new(&state));
+        state.insert_new(vec![Span { in_progress: true, ..at(2, 1, &[]) }]);
+        assert!(is_new(&state) && !is_new(&state));
+        state.service_stopped("s");
+        assert!(is_new(&state) && !is_new(&state));
+
+        // What other requests do makes no difference, until it turns out to belong to this one.
+        state.insert_new(vec![at(1, 3, &[2]), at(1, 4, &[])]);
+        assert!(!is_new(&state));
+        state.insert_new(vec![at(1, 2, &[1])]);
+        assert!(is_new(&state) && traces_for(&state, 1) == [1, 1, 2, 3]);
+        state.insert_new(vec![at(2, 4, &[]), Span { in_progress: true, ..at(1, 2, &[1]) }]);
+        assert!(!is_new(&state));
+        for more in [at(2, 3, &[]), at(1, 5, &[])] {
+            state.insert_new(vec![more]);
+            assert!(is_new(&state) && !is_new(&state), "in a trace further on, and in the one it came from");
+        }
     }
 
     #[test]

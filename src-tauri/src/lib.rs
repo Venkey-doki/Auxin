@@ -139,6 +139,13 @@ fn otel_spans(otel: State<'_, Arc<otel::OtelState>>, trace_ids: Vec<String>) -> 
     otel.spans_for(&trace_ids)
 }
 
+/// A number that changes when `otel_spans` has something new for these traces. They are read several times
+/// a second and can hold megabytes of prompts, so this is asked first.
+#[tauri::command]
+fn otel_revision(otel: State<'_, Arc<otel::OtelState>>, trace_ids: Vec<String>) -> u64 {
+    otel.revision(&trace_ids)
+}
+
 /// Off the main thread: Windows takes the whole timeout to report a closed port, and a group start asks often.
 #[tauri::command]
 async fn check_port(port: u16) -> bool {
@@ -249,7 +256,8 @@ pub fn run() {
             sample_connections,
             langfuse_proxy,
             otel_status,
-            otel_spans
+            otel_spans,
+            otel_revision
         ])
         .build(tauri::generate_context!())
         .expect("error while building Auxin");

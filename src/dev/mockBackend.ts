@@ -371,6 +371,8 @@ export function installMockBackend() {
           return { port: 4318, fallback: false, error: null, spans: [...spans.values()].flat().length };
         case "otel_spans":
           return a.traceIds.flatMap((id: string) => spans.get(id) ?? []);
+        case "otel_revision":
+          return performance.now();
         case "langfuse_proxy":
           return 50123;
         case "http_drop_jar":
