@@ -9,6 +9,7 @@ vi.mock("../lib/api", () => ({
   api: {
     saveConfig: vi.fn(async (text: string) => void (saved.config = text)),
     checkPort: vi.fn(async () => false),
+    listeningPorts: vi.fn(async () => ({})),
     start: vi.fn(async () => undefined),
     stop: vi.fn(async () => undefined),
   },
@@ -21,7 +22,7 @@ vi.mock("./LogView", () => ({ LogView: () => null }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 import type { DetectedService, ServiceOverride } from "../lib/types";
-import { activeWorkspace, resetOverride, startGroup, stopAll, useStore } from "../state/store";
+import { activeWorkspace, resetOverride, setOverride, startGroup, stopAll, useStore } from "../state/store";
 import { GroupView } from "./GroupView";
 import { ServiceView } from "./ServiceView";
 
@@ -269,6 +270,8 @@ describe("ready when", () => {
     expect(row("auth")).toContain("up for 2 s");
     act(() => useStore.setState({ runtime: { "/w/auth": { status: "running", port: 4100 } } }));
     expect(row("auth")).toContain("port 4100");
+    act(() => setOverride("/w/auth", { command: "docker compose up" }));
+    expect(row("auth")).toContain("containers running");
   });
 
   it("a port starts from the one Auxin expects, and must be a real one", () => {

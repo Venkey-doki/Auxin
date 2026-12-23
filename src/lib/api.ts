@@ -124,6 +124,23 @@ export interface AuxinFile {
   text: string;
 }
 
+/** Ports by the process id of the service that listens on them; null where that can't be told. */
+export type Listening = Record<number, number[] | null>;
+
+/** A port a container publishes: on this machine, and the one inside the container it leads to. */
+export type Published = [outside: number, inside: number];
+
+/**
+ * A service of a compose project. "up" has been running for 2 s, "done" has finished with code 0, and "down" is
+ * any other, such as one that has only just started, keeps crashing or has failed.
+ */
+export interface Container {
+  state: "up" | "done" | "down";
+  /** Null for one on this machine's own network. */
+  ports: Published[] | null;
+}
+export type Containers = Record<string, Container>;
+
 export const api = {
   scanWorkspace: (root: string) => invoke<DetectedService[]>("scan_workspace", { root }),
   inspectFolder: (path: string) => invoke<DetectedService | null>("inspect_folder", { path }),
@@ -132,6 +149,12 @@ export const api = {
   sendInput: (id: string, text: string) => invoke<void>("send_input", { id, text }),
   running: () => invoke<[string, number][]>("running_services"),
   checkPort: (port: number) => invoke<boolean>("check_port", { port }),
+  /** What the services with these process ids listen on themselves. */
+  listeningPorts: (pids: number[]) => invoke<Listening>("listening_ports", { pids }),
+  /** Every port that something on this machine listens on. */
+  openPorts: () => invoke<number[]>("open_ports"),
+  /** The containers of the compose project in this folder, or of this file; null if Docker can't say. */
+  composeContainers: (cwd: string, file: string | null, env: [string, string][]) => invoke<Containers | null>("compose_containers", { cwd, file, env }),
   loadConfig: () => invoke<string | null>("load_config"),
   saveConfig: (json: string) => invoke<void>("save_config", { json }),
   openInEditor: (path: string) => invoke<void>("open_in_editor", { path }),

@@ -44,9 +44,10 @@ AUXIN_SCAN_ROOT=~/code cargo test scan_prints -- --nocapture --ignored   # print
 - `src-tauri/helpers/`: the files loaded into Node and Python services that show their steps while they run (§5.0 of `docs/flows-spec.md`)
 - `src-tauri/src/http.rs`: HTTP client for flows (reqwest; cancel, cookie jars, large bodies)
 - `src-tauri/src/workspace_files.rs`: the workspace's `.auxin/` folder (atomic writes, watcher, `.gitignore` upkeep)
-- `src-tauri/src/deps.rs`, `conns.rs`: call-direction detection (static scan; `lsof` connection sampling)
+- `src-tauri/src/deps.rs`, `conns.rs`: call-direction detection (static scan; `lsof` connection sampling), and which ports a service listens on
 - `cli/`: the `auxin` command line tool, a thin client of the running app
 - `src/state/store.ts`: app state, workspaces, groups
+- `src/state/ports.ts`: which port a service is on, and when that makes it ready
 - `src/flows/`: flows: model and file format, variables, checks/paths, runner, tracing, screens
 - `src/state/logs.ts`: per-service ring buffers (10k lines each), kept outside React state
 - `src/components/`: UI (Tailwind v4; design tokens live in `src/styles.css`)
