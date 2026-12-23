@@ -52,6 +52,7 @@ import {
   deleteGroup,
   forgetWorkspace,
   openWorkspace,
+  setOverride,
   startGroup,
   startService,
   stopAll,
@@ -82,9 +83,9 @@ const service = (id: string, extra: Partial<DetectedService> = {}): DetectedServ
 /** A group "g" of these services; each stage is started in turn when `stages` is given. */
 async function setup(
   services: DetectedService[],
-  opts: { stages?: string[][]; ready?: Record<string, ReadyRule>; env?: Record<string, [string, string][]> } = {},
+  opts: { stages?: string[][]; ready?: Record<string, ReadyRule>; env?: Record<string, [string, string][]>; lastPort?: Record<string, number> } = {},
 ) {
-  const overrides = Object.fromEntries(services.map((s) => [s.id, { ready: opts.ready?.[s.id], env: opts.env?.[s.id] }]));
+  const overrides = Object.fromEntries(services.map((s) => [s.id, { ready: opts.ready?.[s.id], env: opts.env?.[s.id], lastPort: opts.lastPort?.[s.id] }]));
   const groups = [{ id: "g", name: "Shop", serviceIds: services.map((s) => s.id), layout: "columns", stages: opts.stages }];
   const workspace = { id: "w", root: "/w", name: "w", overrides, manual: [], hidden: [], groups };
   rust.config = JSON.stringify({ version: 1, activeWorkspaceId: "w", workspaces: [workspace, { ...workspace, id: "other", root: "/other", groups: [] }] });
@@ -113,7 +114,7 @@ beforeEach(() => {
 afterEach(async () => {
   stopAll();
   await pass(60_000);
-  clearLogs(["db", "orders", "api"]);
+  clearLogs(["db", "orders", "api", "web", "admin"]);
   vi.useRealTimers();
 });
 
@@ -194,6 +195,21 @@ describe("ready: automatic", () => {
     await pass(300);
     expect(run.result).toEqual({ status: "ready" });
   });
+
+  it("doesn't take the port of something the service uses for its own", async () => {
+    rust.open.add(5432).add(6379);
+    await setup([
+      service("orders", { portHint: 3000, defaultCommand: "DB_PORT=5432 node server.js" }),
+      service("api", { defaultCommand: "REDIS_PORT=6379 PORT=3001 node server.js" }),
+    ]);
+    const run = start();
+    await pass(3_000);
+    expect(rust.started).toEqual(["orders", "api"]);
+    expect(launch().waitingFor).toEqual(["orders", "api"]);
+    rust.open.add(3000).add(3001);
+    await pass(300);
+    expect(run.result).toEqual({ status: "ready" });
+  });
 });
 
 describe("ready: other rules", () => {
@@ -246,6 +262,34 @@ describe("ready: other rules", () => {
     print("api", "listening");
     await pass(300);
     expect(run.result).toEqual({ status: "ready" });
+  });
+
+  it("log: remembers a line that was printed before the log was cleared", async () => {
+    await setup([service("db"), service("api")], { stages: [["db"], ["api"]], ready: { db: { kind: "log", text: "Listening" } } });
+    await startService("db");
+    print("db", "listening");
+    clearLogs(["db"]);
+    start();
+    await pass(300);
+    expect(rust.started).toEqual(["db", "api"]);
+
+    // Only for that run: the next one has to print it again.
+    stopAll();
+    emit("db", "stopped");
+    emit("api", "stopped");
+    start();
+    await pass(5_000);
+    expect(rust.started).toEqual(["db", "api", "db"]);
+  });
+
+  it("log: a cleared log alone doesn't make a service ready", async () => {
+    await setup([service("db")], { ready: { db: { kind: "log", text: "listening" } } });
+    const run = start();
+    await pass(100);
+    print("db", "starting up");
+    clearLogs(["db"]);
+    await pass(5_000);
+    expect(run.result).toBeUndefined();
   });
 
   it("log: a service that finishes gets a moment for its last lines to arrive", async () => {
@@ -309,6 +353,64 @@ describe("when a service doesn't become ready", () => {
     expect(api.checkPort).not.toHaveBeenCalled();
   });
 
+  it("a service that was ready and then goes down ends the start too", async () => {
+    const ends: [string, () => unknown, string][] = [
+      ["crash", () => emit("db", "crashed", 1), "db crashed with exit code 1"],
+      ["stop", () => stopService("db"), "db was stopped"],
+    ];
+    const orders: [string[][], string[]][] = [
+      [[["db", "cache"], ["api"]], ["api"]],
+      [[["db"], ["cache"], ["api"]], ["api"]],
+      [[["db", "cache", "api"]], []],
+    ];
+    for (const [how, goDown, why] of ends) {
+      for (const [stages, notStarted] of orders) {
+        useStore.setState({ runtime: {} });
+        rust.started = [];
+        rust.open.clear();
+        await setup([service("db"), service("cache", { portHint: 6379 }), service("api", { portHint: 3000 })], { stages });
+        const run = start();
+        await pass(3_000); // "db" counts as ready after 2 s, "cache" is still getting there
+        expect(launch().waitingFor, how).not.toContain("db");
+        void goDown();
+        await pass(0);
+        expect(run.result, how).toEqual({ status: "failed", serviceId: "db", why, notStarted });
+        expect(launch()).toBeUndefined();
+        rust.open.add(6379);
+        await pass(3_000);
+        expect(rust.started).toEqual(stages.flat().filter((id) => !notStarted.includes(id)));
+      }
+    }
+  });
+
+  it("doesn't call a service not started while its process is still being created", async () => {
+    await setup([service("db"), service("cache"), service("orders", { portHint: 4000 }), service("api")], {
+      stages: [["db", "cache", "orders"], ["api"]],
+    });
+    let created = () => undefined as void;
+    rust.onStart = (id) => (id === "cache" ? new Promise<void>((r) => (created = r)) : Promise.resolve());
+    const run = start();
+    await pass(3_000);
+    emit("db", "crashed", 1);
+    await pass(0);
+    expect(run.result).toMatchObject({ serviceId: "db", notStarted: ["api"] });
+    created();
+    await pass(0);
+    expect(rust.started).toEqual(["db", "orders", "cache"]);
+  });
+
+  it("a service that was ready may still finish cleanly", async () => {
+    await setup([service("build"), service("api", { portHint: 3000 })]);
+    const run = start();
+    await pass(3_000);
+    emit("build", "exited", 0);
+    await pass(1_000);
+    expect(launch().waitingFor).toEqual(["api"]);
+    rust.open.add(3000);
+    await pass(300);
+    expect(run.result).toEqual({ status: "ready" });
+  });
+
   it("says so when a signal ended it, without repeating the crash notice", async () => {
     await setup([service("orders", { portHint: 4000 })]);
     const run = start();
@@ -365,6 +467,60 @@ describe("when a service doesn't become ready", () => {
     const run = start();
     await pass(5_000);
     expect(run.result).toMatchObject({ serviceId: "orders", why: "Port 4000 is already in use by api" });
+  });
+
+  it("starts a service whose port is only remembered from last time, as it may move to another", async () => {
+    await setup([service("web"), service("admin"), service("api")], { stages: [["web"], ["admin"], ["api"]], lastPort: { web: 5173, admin: 5173 } });
+    const run = start();
+    await pass(100);
+    rust.open.add(5173);
+    print("web", "Local: http://localhost:5173/");
+    await pass(3_000);
+    expect(rust.started).toEqual(["web", "admin"]);
+    expect(launch().waitingFor).toEqual(["admin"]);
+    rust.open.add(5174);
+    print("admin", "Local: http://localhost:5174/");
+    await pass(300);
+    expect(rust.started).toEqual(["web", "admin", "api"]);
+    await pass(2_300);
+    expect(run.result).toEqual({ status: "ready" });
+  });
+
+  it("never calls it ready for what another program has on the remembered port", async () => {
+    rust.open.add(5173);
+    const remembered = () => setup([service("web")], { lastPort: { web: 5173 } });
+    await remembered();
+    const moved = start();
+    await pass(10_000);
+    expect(rust.started).toEqual(["web"]);
+    expect(moved.result).toBeUndefined();
+    rust.open.add(5174);
+    print("web", "Local: http://localhost:5174/");
+    await pass(300);
+    expect(moved.result).toEqual({ status: "ready" });
+
+    // One that can't move crashes, and the port is most likely why.
+    emit("web", "stopped");
+    await remembered();
+    const stuck = start();
+    await pass(3_000);
+    emit("web", "crashed", 1);
+    await pass(0);
+    expect(stuck.result).toMatchObject({ why: "web crashed with exit code 1. Port 5173 is already in use by another program" });
+
+    await remembered();
+    const silent = start();
+    await pass(63_000);
+    expect(silent.result).toMatchObject({ why: "web didn't become ready in 60 s. Waiting for it to say which port it uses." });
+
+    // The other program went away in time after all.
+    emit("web", "stopped");
+    await remembered();
+    const same = start();
+    await pass(3_000);
+    print("web", "Local: http://localhost:5173/");
+    await pass(300);
+    expect(same.result).toEqual({ status: "ready" });
   });
 
   it("doesn't take a neighbour's open port for its own", async () => {
@@ -438,6 +594,78 @@ describe("services that are already up", () => {
     expect(rust.started).toEqual(["db", "orders", "api"]);
     await pass(2_300);
     expect(run.result).toEqual({ status: "ready" });
+  });
+
+  it("one that finished but left its port open is up, like the containers of docker compose up -d", async () => {
+    const rules: Record<string, ReadyRule>[] = [{}, { db: { kind: "port", port: 5432 } }];
+    for (const ready of rules) {
+      useStore.setState({ runtime: {}, toasts: [] });
+      rust.started = [];
+      rust.open.clear();
+      await setup([service("db", { portHint: 5432 }), service("api")], { stages: [["db"], ["api"]], ready });
+      const first = start();
+      await pass(100);
+      emit("db", "exited", 0);
+      rust.open.add(5432);
+      await pass(2_600);
+      expect(first.result).toEqual({ status: "ready" });
+
+      // "Start the rest" after a crash, then "Stop all" and "Start all".
+      emit("api", "crashed", 1);
+      const rest = start();
+      await pass(2_600);
+      expect(rest.result).toEqual({ status: "ready" });
+      stopAll();
+      emit("api", "stopped");
+      const again = start();
+      await pass(2_600);
+      expect(again.result).toEqual({ status: "ready" });
+      expect(rust.started).toEqual(["db", "api", "api", "api"]);
+
+      // Its containers are gone: now it does have to start.
+      rust.open.clear();
+      start();
+      await pass(100);
+      expect(rust.started).toEqual(["db", "api", "api", "api", "db"]);
+      stopAll();
+    }
+  });
+
+  it("one that finishes with its remembered port open is up, even if that was open before", async () => {
+    // Its containers were still there from before Auxin was opened.
+    rust.open.add(5432);
+    await setup([service("db")], { lastPort: { db: 5432 } });
+    const run = start();
+    await pass(3_000);
+    expect(rust.started).toEqual(["db"]);
+    expect(run.result).toBeUndefined();
+    emit("db", "exited", 0);
+    await pass(0);
+    expect(run.result).toEqual({ status: "ready" });
+  });
+
+  it("one started by hand while its port was being checked isn't blocked by that port", async () => {
+    await setup([service("db", { portHint: 5432 })]);
+    vi.mocked(api.checkPort).mockImplementationOnce(() => new Promise((r) => setTimeout(() => r(true), 300)));
+    const run = start();
+    await startService("db");
+    rust.open.add(5432);
+    await pass(300);
+    expect(run.result).toEqual({ status: "ready" });
+    expect(rust.started).toEqual(["db"]);
+  });
+
+  it("one that finished isn't up because a neighbour has its port", async () => {
+    await setup([service("db", { portHint: 5432 }), service("api")], { stages: [["db"]] });
+    updateGroup("g", { serviceIds: ["db"] });
+    await startService("db");
+    emit("db", "exited", 0);
+    await startService("api");
+    print("api", "listening on port 5432");
+    rust.open.add(5432);
+    const run = start();
+    await pass(2_600);
+    expect(run.result).toMatchObject({ status: "failed", why: "Port 5432 is already in use by api" });
   });
 
   it("one that is still booting is waited for", async () => {
@@ -534,6 +762,17 @@ describe("ending a start early", () => {
     expect(toasts()).toEqual([]);
   });
 
+  it("stop all is no failure of the services that were ready already", async () => {
+    await setup([service("db"), service("api", { portHint: 3000 })]);
+    const run = start();
+    await pass(3_000);
+    expect(launch().waitingFor).toEqual(["api"]);
+    stopAll();
+    await pass(0);
+    expect(run.result).toEqual({ status: "cancelled" });
+    expect(toasts()).toEqual([]);
+  });
+
   it("stop all cancels only starts that involve the services it stops", async () => {
     await twoStages();
     start();
@@ -582,6 +821,40 @@ describe("ending a start early", () => {
       await pass(0);
       expect(run.result, name).toEqual({ status: "cancelled" });
     }
+  });
+});
+
+describe("a rule changed while its group starts", () => {
+  it("applies from the next start", async () => {
+    await setup([service("db", { portHint: 5432 }), service("api"), service("web")], { stages: [["db"], ["api"], ["web"]] });
+    const run = start();
+    await pass(1_000);
+    setOverride("db", { ready: { kind: "log", text: "ready to accept" } });
+    setOverride("api", { ready: { kind: "exit" } });
+    await pass(3_000);
+    expect(rust.started).toEqual(["db"]);
+    rust.open.add(5432);
+    await pass(5_000);
+    expect(run.result).toEqual({ status: "ready" });
+
+    stopAll();
+    for (const id of ["db", "api", "web"]) emit(id, "stopped");
+    start();
+    await pass(5_000);
+    expect(rust.started).toEqual(["db", "api", "web", "db"]);
+    print("db", "ready to accept connections");
+    await pass(5_000);
+    expect(launch().waitingFor).toEqual(["api"]);
+  });
+
+  it("a start that runs out of time names what it was really waiting for", async () => {
+    await setup([service("db")], { ready: { db: { kind: "port", port: 4000 } } });
+    const run = start();
+    await pass(1_000);
+    setOverride("db", { ready: { kind: "log", text: "listening" } });
+    print("db", "listening");
+    await pass(60_000);
+    expect(run.result).toMatchObject({ why: "db didn't become ready in 60 s. Waiting for port 4000." });
   });
 });
 

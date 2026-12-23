@@ -223,9 +223,9 @@ describe("start order", () => {
     expect(button("In order")).toBeUndefined();
   });
 
-  it("says that a start under way keeps its order", async () => {
+  it("says that a start under way keeps its order and rules", async () => {
     openOrder([["db"], ["auth"], ["api"]]);
-    const note = "The start under way keeps the order it began with.";
+    const note = "The start under way keeps the order and rules it began with.";
     expect(host.textContent).not.toContain(note);
     await act(async () => void startGroup("g"));
     expect(host.textContent).toContain(note);

@@ -25,7 +25,11 @@ It must work for any project:
 | `delay` | that much time has passed |
 | `exit` | it finished with code 0 |
 
-A start ends early, saying why and what never started, when a service crashes or is stopped, isn't ready within 60 s (except with `delay`), or would need a port another program holds. Services already started keep running. A service that has been up for over 60 s counts as ready, unless its rule is `exit`.
+A start ends early, saying why and what never started, when a service crashes or is stopped, isn't ready within 60 s (except with `delay`), or would need a port another program holds. That goes for a service that was ready already, too, as long as others are still waited for. Services already started keep running. A service that has been up for over 60 s counts as ready, unless its rule is `exit`.
+
+- A service that finished cleanly but left its port open is up, not blocked by that port: `docker compose up -d` ends while its containers carry on. Auxin only knows this about runs since it was opened.
+- The port a service had last time is only a guess, as dev servers move on to the next free one. When it's in use, the service is started anyway, and is ready once it says which port it uses and that one accepts connections.
+- A start keeps the order and rules it began with; changes apply from the next one.
 
 ## 2. Files and storage
 

@@ -143,7 +143,7 @@ export function StartOrder({ group, onClose }: { group: Group; onClose: () => vo
           </Seg>
           <p className="mt-2 mb-4 text-sm text-fg-3">
             {inOrder ? "Each number starts once everything above it is ready." : "Everything starts at the same moment."}
-            {starting && " The start under way keeps the order it began with."}
+            {starting && " The start under way keeps the order and rules it began with."}
           </p>
           {/* One flat list, so a service keeps its row, and the focus in it, when it changes stage. */}
           <ul>{stages.flatMap((ids, i) => ids.map((id, n) => card(id, i, n)))}</ul>
