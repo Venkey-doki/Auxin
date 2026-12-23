@@ -1,0 +1,52 @@
+[
+  {
+    "traceId": "92b0f4bdc5ee5cb281f9e8e235bf0a93",
+    "spanId": "c0d2699faa2f400a",
+    "parentSpanId": "e726af7b739a25fb",
+    "name": "POST",
+    "kind": "server",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-http",
+    "startMs": 1798047846330.0,
+    "durationMs": 4.233875,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["http.request.method", "POST"],
+      ["url.scheme", "http"],
+      ["server.address", "127.0.0.1"],
+      ["network.peer.address", "127.0.0.1"],
+      ["network.peer.port", "49939"],
+      ["network.protocol.version", "1.1"],
+      ["user_agent.original", "node"],
+      ["url.path", "/redis-list-node-redis"],
+      ["client.address", "127.0.0.1"],
+      ["server.port", "49880"],
+      ["http.response.status_code", "200"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "92b0f4bdc5ee5cb281f9e8e235bf0a93",
+    "spanId": "ee6950622744b510",
+    "parentSpanId": "c0d2699faa2f400a",
+    "name": "redis-LPUSH",
+    "kind": "client",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-redis",
+    "startMs": 1798047846331.0,
+    "durationMs": 3.873333,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "49874"],
+      ["db.operation.name", "LPUSH"],
+      ["db.query.text", "LPUSH node-redis-jobs [1 other arguments]"]
+    ],
+    "links": [],
+    "events": []
+  }
+]

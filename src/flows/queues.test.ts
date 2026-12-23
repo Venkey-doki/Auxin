@@ -1,0 +1,79 @@
+/**
+ * Which queue libraries carry a request's trace to the service that reads the message, and how that
+ * reads as a journey. The fixtures are what the real libraries sent through real brokers; run
+ * `node fixtures/journey/capture.mjs` to record them again.
+ */
+import { describe, expect, it } from "vitest";
+import type { Span } from "../lib/api";
+import { buildJourney } from "./journey";
+import { hasUnreadMessages } from "./watch";
+
+const files = import.meta.glob<Span[]>("./fixtures/queues/*.json", { eager: true, import: "default" });
+
+/** What a request led to after "api" received it, a line per step, without how long messages waited. */
+function told(name: string) {
+  const spans = files[`./fixtures/queues/${name}.json`];
+  const { traceId } = spans.find((s) => s.kind === "server")!;
+  const [received, ...steps] = buildJourney(spans, [traceId]);
+  expect(received).toMatchObject({ kind: "received", service: "api", depth: 0 });
+  return {
+    unread: hasUnreadMessages(spans, [traceId]),
+    steps: steps
+      .filter((s) => !s.text.startsWith("waited "))
+      .map((s) => `${"  ".repeat(s.depth - 1)}${s.service}: ${s.text}${s.state === "error" ? ` FAILED: ${s.error}` : ""}`),
+  };
+}
+
+const joined = (queue: string, done = "stored done:42 in redis") => ({
+  unread: false,
+  steps: [`api: sent a message to ${queue}`, `  worker: picked up a message from ${queue}`, `    worker: ${done}`],
+});
+
+describe("work that joins the request with nothing changed", () => {
+  it.each([
+    ["rabbitmq", joined('"emails" (RabbitMQ)')],
+    ["kafka", joined('"emails" (Kafka)')],
+    ["kafka-batch", joined('"emails-batch" (Kafka)')],
+    // Python's Redis library keeps keys to itself.
+    ["celery-redis", joined('"celery" (Celery)', "stored a key in redis")],
+    ["celery-rabbitmq", joined('"celery" (Celery)', "stored a key in redis")],
+    ["python-sqs", joined('"python-emails" (SQS)', "stored a key in redis")],
+  ])("%s", (name, expected) => expect(told(name)).toEqual(expected));
+});
+
+describe("BullMQ", () => {
+  it("shows no worker without that option on the worker, and not even a message without it on the queue", () => {
+    expect(told("bullmq-otel-queue-only")).toEqual({
+      unread: true,
+      steps: ['api: sent a message to "emails-half-traced" (BullMQ)', "  api: nobody has picked it up yet"],
+    });
+    expect(told("bullmq")).toEqual({ unread: false, steps: ["api: used redis (EVALSHA)"] });
+  });
+});
+
+describe("work that joins the request only with lines of your own", () => {
+  it("SQS in Node: receiving joins by itself, the work after it doesn't", () => {
+    const received = (queue: string) => [`api: sent a message to "${queue}" (SQS)`, `  worker: picked up a message from "${queue}" (SQS)`];
+    expect(told("sqs")).toEqual({ unread: false, steps: received("emails") });
+    expect(told("sqs-continued")).toEqual({ unread: false, steps: [...received("emails-continued"), "  worker: stored done:42 in redis"] });
+  });
+
+  it("SQS in Python, when only botocore's instrumentation is there to send it: the message has no trace", () => {
+    expect(told("python-sqs-botocore-only")).toEqual({
+      unread: true,
+      steps: ['api: sent a message to "python-emails" (SQS)', "  api: nobody has picked it up yet"],
+    });
+  });
+
+  it.each([
+    ["redis-list", "added an item to jobs in redis", "stored done:42 in redis"],
+    ["python-redis-list", "added an item to a key in redis", "stored a key in redis"],
+  ])("%s", (name, added, stored) => {
+    expect(told(name).steps).toEqual([`api: ${added}`]);
+    expect(told(`${name}-continued`).steps).toEqual([`api: ${added}`, `worker: ${stored}`]);
+  });
+
+  it("a Redis list read with node-redis", () => {
+    expect(told("redis-list-node-redis").steps).toEqual(["api: added an item to node-redis-jobs in redis"]);
+  });
+});
