@@ -178,6 +178,17 @@ describe("a Redis list", () => {
     expect(host.querySelector("pre")!.textContent).toContain('redis.lpush("jobs", json.dumps({**job, "trace": trace}))');
   });
 
+  it("is one too when the worker is in Node, whose clock can make it seem to take the item just before", async () => {
+    const steps = journeyOf(recorded("python-redis-list"));
+    const { startMs } = steps.find((s) => s.kind === "cache")!.spans[0];
+    receiver.otelRecent.mockResolvedValue([
+      summary({ traceId: "just-before", rootName: "redis-BRPOP", startMs: startMs - 100, durationMs: 99.2 }),
+      summary({ traceId: "earlier", rootName: "redis-BRPOP", startMs: startMs - 100, durationMs: 98 }),
+    ]);
+    await render(steps, "done");
+    expect(receiver.otelSpans.mock.calls).toEqual([[["just-before"]]]);
+  });
+
   it("isn't one just because an item was added", async () => {
     await render(journeyOf(recorded("python-redis-list")), "done");
     expect(receiver.otelRecent).toHaveBeenCalled();

@@ -7,7 +7,7 @@ import type { Service } from "../lib/types";
 import { useTopology } from "../map/store";
 import { selectServices, serviceForSpan, toast, useStore } from "../state/store";
 import { traceHealth } from "../traces/health";
-import { findGaps, TAKES, type Gap } from "./gaps";
+import { findGaps, isBefore, TAKES, type Gap } from "./gaps";
 import { cacheCommand, type JourneyStep, type JourneyTarget } from "./journey";
 import { reader } from "./spans";
 import { resolveTarget } from "./targets";
@@ -29,7 +29,7 @@ async function lookAround(steps: JourneyStep[]): Promise<Around> {
   const pushes = steps.flatMap((s) => (s.kind === "cache" ? s.spans : [])).filter((s) => /push$/i.test(cacheCommand(reader(s)).command ?? ""));
   if (!pushes.length) return { lastSeen, taken: [] };
   const since = Math.min(...pushes.map((s) => s.startMs));
-  const takers = (await api.otelRecent(RECENT)).filter((t) => TAKES.test(t.rootName) && t.startMs + t.durationMs >= since);
+  const takers = (await api.otelRecent(RECENT)).filter((t) => TAKES.test(t.rootName) && !isBefore(t.startMs + t.durationMs, since));
   return { lastSeen, taken: takers.length ? await api.otelSpans(takers.map((t) => t.traceId)) : [] };
 }
 

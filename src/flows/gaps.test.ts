@@ -241,6 +241,19 @@ finally:
     });
   });
 
+  it("is taken by a worker in Node, whose clock can make that seem to come before the item was added", () => {
+    // As measured: Python's times have fractions, Node starts its spans in whole milliseconds.
+    const request = span({ spanId: "http", kind: "server", startMs: 1055.9, durationMs: 2.1, attributes: { "http.request.method": "POST" } });
+    const push = command("LPUSH ? ?", { parentSpanId: "http", startMs: 1057.126, durationMs: 0.4, scope: "opentelemetry.instrumentation.redis" });
+    const pop = command("BRPOP jobs 0", { service: "worker", traceId: "b".repeat(32), startMs: 900, durationMs: 156.8 });
+    const work = command("SET done:42 ?", { service: "worker", parentSpanId: "http", startMs: 1057, durationMs: 0.6 });
+    expect(gapsOf([request, push], {}, { taken: [pop] })).toHaveLength(1);
+    expect(gapsOf([request, push, work], {}, { taken: [pop] })).toEqual([]);
+    // More than its clock explains is another item, and earlier work.
+    expect(gapsOf([request, push], {}, { taken: [{ ...pop, durationMs: 155 }] })).toEqual([]);
+    expect(gapsOf([request, push, { ...work, startMs: 1056 }], {}, { taken: [pop] })).toHaveLength(1);
+  });
+
   it("isn't continued by a call that a library reports inside a span of its own", () => {
     // As Node measured it: S3's span ends once it has the headers, and its request once the body was read.
     const request = span({ spanId: "http", kind: "server", startMs: 1000, durationMs: 48.5, attributes: { "http.request.method": "POST" } });

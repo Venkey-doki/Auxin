@@ -32,8 +32,8 @@ type Found = Omit<Gap, "afterStepId">;
 type Language = "node" | "python";
 
 const endOf = (s: Span) => s.startMs + s.durationMs;
-/** Node's start times are whole milliseconds and its durations exact, so an end can seem this much off. */
-const CLOCK_MS = 1;
+/** Whether one time in a span is certainly before another. Node starts its spans in whole milliseconds, so either can be 1 ms off. */
+export const isBefore = (a: number, b: number) => a < b - 1;
 
 /** `health` has what the Traces screen knows of each service (`traceHealth`). */
 export function findGaps(steps: JourneyStep[], health: Record<string, string>, { kinds = {}, servicesAt = () => [], taken = [] }: Known = {}): Gap[] {
@@ -62,7 +62,7 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
     const outer = around(added);
     return spans.some((s) => {
       const parent = parentOf(s);
-      if (!parent || s === added || s.startMs < added.startMs) return false;
+      if (!parent || s === added || isBefore(s.startMs, added.startMs)) return false;
       const isBeside = parent === parentOf(added);
       if (!isBeside && parent.service !== added.service) return false;
       // Called services and readers of other queues got the trace another way.
@@ -72,7 +72,7 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
       // library reports inside a span of its own, such as S3's.
       if (!outer.has(parent)) return false;
       // Work that outlasts the request may be such a job, or just work that the request doesn't wait for.
-      return pops.length ? pops.some((t) => t.service === s.service) : endOf(s) > endOf(parent) + CLOCK_MS;
+      return pops.length ? pops.some((t) => t.service === s.service) : isBefore(endOf(parent), endOf(s));
     });
   };
 
@@ -190,7 +190,7 @@ function hasTaken(pop: Span, push: Span, key: string | undefined): boolean {
   const [taking, adding] = [reader(pop), reader(push)];
   const port = (read: typeof taking) => read("server.port", "net.peer.port") ?? "6379";
   const { command = "", key: from } = cacheCommand(taking);
-  if (!TAKES.test(command) || port(taking) !== port(adding) || endOf(pop) < push.startMs) return false;
+  if (!TAKES.test(command) || port(taking) !== port(adding) || isBefore(endOf(pop), push.startMs)) return false;
   if (key && from) return key === from;
   // Python's library hides keys. But a worker that waits for an item gets it the moment it's added.
   return /^B/i.test(command) && endOf(pop) <= endOf(push) + 5;
