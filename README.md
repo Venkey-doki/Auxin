@@ -3,17 +3,19 @@
 A desktop app for running a stack of local microservices from one window, instead of one editor window per service.
 
 - **Detects services**: open a folder and Auxin lists every service repo inside it, each with a Start button. It reads `package.json` scripts (npm/pnpm/yarn/bun), Python entry points (`main_local.py`, `uvicorn` apps, Django), virtualenvs (any folder with `pyvenv.cfg`, e.g. a custom-named `py-env`), Makefile targets, Procfiles, Go, Rust, Maven/Gradle and docker-compose.
-- **Custom commands**: each service can have its own start command, working folder, env vars and virtualenv toggle. Commands run in your login shell's environment, so `nvm`, `pyenv` and friends work.
-- **Groups**: put services side by side (Columns or Grid, one log column per service) or in one colour-tagged Merged stream. Set a **Start order** and each service starts once those before it are ready. **Start all** shows which services it's still waiting for, and says why when one can't start.
+- **Custom commands**: each service can have its own start command, working folder, env vars and virtualenv toggle. The commands you write are kept beside the detected ones, so you can switch between them. Commands run in your login shell's environment, so `nvm`, `pyenv` and friends work.
+- **Groups**: put services side by side (Columns or Grid, one log column per service) or in one colour-tagged Merged stream. Set a **Start order** and each service starts once those before it are ready: when its port is open, or by a rule you pick (a port, a text in its log, a delay, or that it has finished). **Start all** shows which services it's still waiting for, and says why when one can't start.
 - **Flows**: chain HTTP requests across your running services and see how each one went (`.auxin/flows/*.flow.json`, shareable through git):
   - paste a curl or build a request; `{{service-name}}` resolves to the service's address, `{{token}}`-style secrets live in a git-ignored file;
   - extract values from a response (`body.jobId`) into later requests, add checks (`status == 202`), and poll until a condition holds;
   - every request is traced through your services' logs (Auxin adds `X-Request-ID` / `traceparent` and also matches ids like job ids), shown as a waterfall of hops plus the matching lines;
-  - services that send OpenTelemetry spans show the request's journey as it happens, in plain words (*stored order:42 in redis*), through queues and workers until the work ends;
+  - services that send OpenTelemetry spans show the request's journey as it happens, in plain words (*stored order:42 in redis*), through queues and workers until the work ends; where a trace stops, Auxin says why and how to continue it;
+  - Node and Python services can also show steps while they run, with a switch per service;
   - AI agents, model calls and tools are steps of that journey, with their tokens and cost; prompts and answers show only when you open them and are never saved from a trace;
   - an n8n-style map of the flow's services, with links from the project map (docker-compose, .env, Kubernetes and config files, code when allowed, traces and live connections);
   - a project Map of every service and the databases, caches, queues and outside APIs they use (docs/map.md);
-  - run history with per-request comparisons against the previous run (`.auxin/runs/`, git-ignored).
+  - run history with each request's journey, comparisons against the previous run, trends and replay (`.auxin/runs/`, git-ignored).
+- **Traces**: a built-in OpenTelemetry receiver on `127.0.0.1:4318`. Services with an OpenTelemetry SDK are pointed at it when Auxin starts them. The Traces screen lists the latest traces, also those no flow started, and says which services send them. A service that uses the Langfuse SDK can send its traces to Auxin instead of a Langfuse server, or to both (off by default).
 - **Logs**: follow-tail with a "N new" jump pill, a filter, an errors-only toggle, timestamps, wrap, ANSI colours, and stdin input for the selected service.
 - **No orphans**: every service runs in its own process group. Stop kills the whole tree (SIGTERM, then SIGKILL after 5 s), and quitting Auxin stops everything.
 
@@ -48,7 +50,7 @@ npm run build:app     # .app / .dmg in src-tauri/target/release/bundle, with the
 Checks, git hooks and the commit message format: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```bash
-AUXIN_SCAN_ROOT=~/code cargo test scan_prints -- --nocapture --ignored   # print what the scanner detects
+AUXIN_SCAN_ROOT=~/code cargo test --manifest-path src-tauri/Cargo.toml scan_prints -- --nocapture --ignored   # print what the scanner detects
 ```
 
 ## Layout
@@ -61,14 +63,18 @@ AUXIN_SCAN_ROOT=~/code cargo test scan_prints -- --nocapture --ignored   # print
 - `src-tauri/src/workspace_files.rs`: the workspace's `.auxin/` folder (atomic writes, watcher, `.gitignore` upkeep)
 - `src-tauri/src/control.rs`: the local socket (a named pipe on Windows) that the `auxin` command talks to, and its protocol; `src/state/control.ts` carries the commands out
 - `src-tauri/src/deps.rs`, `conns.rs`: call-direction detection (static scan; `lsof` connection sampling), and which ports a service listens on
+- `src-tauri/src/otel.rs`, `langfuse_proxy.rs`: the trace receiver, and the pass-through to a service's own Langfuse
+- `src-tauri/src/topology.rs`: what the Map finds in the project's files
 - `src-tauri/src/install_cli.rs`: puts the `auxin` command into `~/.local/bin`
 - `cli/`: the `auxin` command line tool, a thin client of the running app. `npm run build:app` builds it first (`scripts/build-cli.mjs`) and packages it as `auxin-cli`; everything else (`tauri dev`, the tests) works without it
 - `src/state/store.ts`: app state, workspaces, groups
 - `src/state/ports.ts`: which port a service is on, and when that makes it ready
 - `src/flows/`: flows: model and file format, variables, checks/paths, runner, tracing, screens
+- `src/map/`, `src/traces/`: the Map and Traces screens
 - `src/state/logs.ts`: per-service ring buffers (10k lines each), kept outside React state
-- `src/components/`: UI (Tailwind v4; design tokens live in `src/styles.css`)
+- `src/components/`: UI (Tailwind v4; design tokens live in `src/theme.css`)
+- `website/`: the public website, a Vite app of its own; `src/lib/features.ts` there lists what Auxin does
 
-Tests: `npm test` (Vitest: curl import, variables, checks, tracing, the runner against a fake HTTP layer) and `cd src-tauri && cargo test --lib -- --test-threads=1`.
+Tests: `npm test` (Vitest: curl import, variables, checks, tracing, the runner against a fake HTTP layer), `cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1` and `cargo test --manifest-path cli/Cargo.toml`.
 
 Design context: `PRODUCT.md`, and the direction contract in `.impeccable/surfaces/`.
