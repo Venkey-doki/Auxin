@@ -165,7 +165,7 @@ function describeMessage(s: Span, read: Read, name: string): About | null {
   const target: JourneyTarget | undefined = label ? { kind: "queue", tech: tech ?? "queue", label, ...placeOf(read) } : undefined;
   if (toPhone) return { kind: "called", target, text: "sent a message to a phone (SNS)" };
 
-  const operation = read("messaging.operation.type", "messaging.operation.name", "messaging.operation", "rpc.method") ?? "";
+  const operation = read("messaging.operation.type", "messaging.operation.name", "messaging.operation", "rpc.method", "bullmq.queue.operation") ?? "";
   // Python's AWS spans and Kafka polls are plain "client" spans; there the operation tells the direction.
   let kind: "sent" | "picked-up" | undefined;
   if (s.kind === "producer" || (s.kind !== "consumer" && /^(send|publish)/i.test(operation))) kind = "sent";
@@ -284,10 +284,15 @@ function parseUrl(text: string | undefined): URL | undefined {
 /** The path of a full address or of a request target, without its query. */
 const pathOf = (address: string | undefined) => (address?.startsWith("/") ? address.split(/[?#]/)[0] : parseUrl(address)?.pathname);
 
+/** BullMQ says that a job failed in an event only, and leaves the span's status alone. */
+const failedJob = (s: Span) => s.events?.find((e) => e.name === "job failed");
+const hasFailed = (s: Span) => s.status === "error" || !!failedJob(s);
+
 function errorOf(s: Span): string | undefined {
   const read = reader(s);
   const status = read("http.response.status_code", "http.status_code");
-  return s.statusMessage || (status ? `HTTP ${status}` : read("error.type"));
+  const reason = failedJob(s)?.attributes.find(([k]) => k === "bullmq.job.failed.reason")?.[1];
+  return s.statusMessage || reason || (status ? `HTTP ${status}` : read("error.type"));
 }
 
 function duration(ms: number): string {
@@ -299,6 +304,9 @@ function duration(ms: number): string {
 /** Layers a framework or connection adds around the work: Express middleware, ASGI events, sockets. */
 const LAYER = /^((express|koa|hapi|connect|restify|router|nestjs|fastify)\.type|asgi\.event\.type)$/;
 const isLayer = (n: Node) => n.span.attributes.some(([k]) => LAYER.test(k)) || /^(dns|tcp|tls|ipc|generic-pool)\./.test(n.span.name) || isAgentRound(n.read);
+
+/** What BullMQ does besides adding and handling jobs, by its name for it. */
+const bullmqUpkeep = (n: Node) => (n.span.kind === "internal" ? n.read("bullmq.queue.operation") : undefined);
 
 /**
  * Whether `n` began once `p` was over. Node's start times are whole milliseconds and its durations
@@ -339,6 +347,9 @@ const isSameLibrary = (a: Span, b: Span) => (a.scope && b.scope ? a.scope === b.
 function isInside(n: Node, p: Node): boolean {
   if (n.span.service !== p.span.service || isAfter(n, p) || linksTo(n, p)) return false;
   if (runsCallbacks(p)) return isSameCall(n, p);
+  if (bullmqUpkeep(p)) return n.kind === "cache";
+  // How a job went is noted once the handler is done with it. Other upkeep, such as "pause", the application asked for.
+  if (/^(complete|fail|delay|retry)$/.test(bullmqUpkeep(n) ?? "")) return p.kind === "picked-up";
   // Asking a model is its request to the provider, or the same call told by a second library.
   // Whatever else happens meanwhile is the application's own work.
   if (p.kind === "model") return n.kind === "called" || n.ai?.role === p.ai?.role;
@@ -533,7 +544,7 @@ export function buildJourney(spans: Span[], ownTraceIds: string[]): JourneyStep[
 function toStep(n: Node, parent: JourneyStep | null, spans: Span[]): JourneyStep {
   // By its own span: a call that was answered may still be open on the caller's side.
   const running = n.span.inProgress === true;
-  const failed = running ? [] : [n.span, ...spans].filter((s) => s.status === "error");
+  const failed = running ? [] : [n.span, ...spans].filter(hasFailed);
   const endMs = endOf(n.span);
   let startMs = n.span.startMs;
   // A worker polls long before there's a message; that time isn't this request's.

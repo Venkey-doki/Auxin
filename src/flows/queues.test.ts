@@ -42,6 +42,19 @@ describe("work that joins the request with nothing changed", () => {
 });
 
 describe("BullMQ", () => {
+  it("carries the trace with its telemetry option, and its own housekeeping isn't a step", () => {
+    expect(told("bullmq-otel")).toEqual(joined('"emails-traced" (BullMQ)'));
+  });
+
+  it("shows an attempt that failed, which BullMQ doesn't mark as an error, and the one after it", () => {
+    expect(told("bullmq-otel-retried").steps).toEqual([
+      'api: sent a message to "emails-traced" (BullMQ)',
+      '  worker: picked up a message from "emails-traced" (BullMQ) FAILED: The mail server is away',
+      '  worker: picked up a message from "emails-traced" (BullMQ)',
+      "    worker: stored done:42 in redis",
+    ]);
+  });
+
   it("shows no worker without that option on the worker, and not even a message without it on the queue", () => {
     expect(told("bullmq-otel-queue-only")).toEqual({
       unread: true,
