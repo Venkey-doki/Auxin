@@ -759,8 +759,14 @@ describe("following a request's trace", () => {
     ];
     add(span(out("a").traceId!, "get", { kind: "client", attributes }));
     await pass(300);
-    expect(useMap.getState().observed).toEqual([expect.objectContaining({ from: "gw", to: "cache" })]);
+    // Recorded by its address, which stays the same when the container gets another name.
+    const { root, observed, discovery } = useMap.getState();
+    expect(observed).toEqual([expect.objectContaining({ from: "gw", to: "redis@localhost:6379" })]);
     expect(knownNodes().filter((n) => !n.service)).toHaveLength(1);
+    const onMap = (file = emptyTopology()) =>
+      mergeTopology({ root: root!, services: selectServices(useStore.getState()), discovery, observed, file }).edges.map(edgeKey);
+    expect(onMap()).toEqual(["gw→cache"]);
+    expect(onMap(useMap.getState().file)).toEqual([]);
     useMap.setState({ file: emptyTopology(), discovery: null });
   });
 

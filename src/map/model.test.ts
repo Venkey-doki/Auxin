@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { targetNode } from "../flows/targets";
 import type { Service } from "../lib/types";
 import {
   addNode,
@@ -154,6 +155,19 @@ describe("what runs showed", () => {
     // Merging again shows the same, and leaves what discovery found alone.
     expect(withDiscovery(composeRedis, seen)).toEqual(r);
     expect(composeRedis.nodes[0].evidence).toHaveLength(1);
+  });
+
+  it("follows its container to another name, also when there are more of its kind", () => {
+    const local = (key: string, port: number) => ({ ...composeRedis.nodes[0], key, label: key, endpoint: `localhost:${port}` });
+    const target = { kind: "cache" as const, tech: "redis", label: "redis", host: "localhost", port: 6379 };
+    const before: Discovery = { nodes: [local("cache", 6379), local("sessions", 6380)], edges: [] };
+    const seen = [used("api", targetNode(target, withDiscovery(before, []).nodes))];
+    expect(conf(withDiscovery(before, seen))).toEqual({ "api→cache": "observed" });
+    // The old name can even be another one's now.
+    for (const other of ["sessions", "cache"]) {
+      const r = withDiscovery({ nodes: [local("redis-cache", 6379), local(other, 6380)], edges: [] }, seen);
+      expect([infra(r), conf(r)]).toEqual([[other, "redis-cache"].sort(), { "api→redis-cache": "observed" }]);
+    }
   });
 
   it("two servers seen on different ports are two nodes", () => {

@@ -199,8 +199,19 @@ describe("targetNode", () => {
     expect(targetNode(queue("sqs", "emails", "sqs.us-east-1.amazonaws.com"), [])).toEqual({ key: "sqs@emails", kind: "queue", label: "emails", tech: "sqs" });
   });
 
-  it("describes the node that's there already", () => {
-    expect(targetNode(redis("localhost", 6379), [compose])).toEqual({ key: "cache", kind: "cache", label: "cache", tech: "redis" });
+  it("keeps the address of a server that a file names, because the name can change", () => {
+    expect(targetNode(redis("localhost", 6379), [compose])).toEqual({ key: "redis@localhost:6379", kind: "cache", label: "redis", tech: "redis" });
+    expect(targetNode(redis("cache", 6379), [compose]).key).toBe("redis@cache:6379");
+  });
+
+  it("names the emulator that a cloud queue is in, because the queue's key has no address", () => {
+    const localstack = found("localstack", "external", "aws", "localhost:4566");
+    expect(targetNode(queue("sqs", "emails", "localhost", 4566), [localstack])).toEqual({
+      key: "localstack",
+      kind: "external",
+      label: "localstack",
+      tech: "aws",
+    });
   });
 });
 

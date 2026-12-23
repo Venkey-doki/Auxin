@@ -140,12 +140,15 @@ function guess(node: ObservedNode, at: Address | undefined, nodes: MapNode[], se
 }
 
 /**
- * What to record for a target: the node that has its address, else a new one. A guess isn't
- * recorded, because it can turn out differently once the map has more nodes.
+ * What to record for a target: its address, because the node it is can get another name, or turn out to be
+ * another one once the map has more nodes. A cloud queue's key has no address, so a local emulator, which has
+ * all of its queues, is looked up now.
  */
 export function targetNode(t: JourneyTarget, nodes: MapNode[]): ObservedNode {
   const made = newNode(t);
-  const { key, kind, label, tech } = findKnown(made.key, address(t.host, t.port, t.tech), nodes) ?? made;
+  const known = CLOUD_QUEUES.has(t.tech) && findKnown(made.key, address(t.host, t.port, t.tech), nodes);
+  if (!known || known.key === made.key) return made;
+  const { key, kind, label, tech } = known;
   return { key, kind, label, tech };
 }
 
