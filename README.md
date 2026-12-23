@@ -9,6 +9,8 @@ A desktop app for running a stack of local microservices from one window, instea
   - paste a curl or build a request; `{{service-name}}` resolves to the service's address, `{{token}}`-style secrets live in a git-ignored file;
   - extract values from a response (`body.jobId`) into later requests, add checks (`status == 202`), and poll until a condition holds;
   - every request is traced through your services' logs (Auxin adds `X-Request-ID` / `traceparent` and also matches ids like job ids), shown as a waterfall of hops plus the matching lines;
+  - services that send OpenTelemetry spans show the request's journey as it happens, in plain words (*stored order:42 in redis*), through queues and workers until the work ends;
+  - AI agents, model calls and tools are steps of that journey, with their tokens and cost; prompts and answers show only when you open them and are never saved from a trace;
   - an n8n-style map of the flow's services, with links from the project map (docker-compose, .env, Kubernetes and config files, code when allowed, traces and live connections);
   - a project Map of every service and the databases, caches, queues and outside APIs they use (docs/map.md);
   - run history with per-request comparisons against the previous run (`.auxin/runs/`, git-ignored).

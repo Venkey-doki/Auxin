@@ -11,6 +11,7 @@ import { mask, prepareRequest, redactBody, redactHeaders, runHttpStep, runItems,
 import type { CheckResult } from "./eval";
 import { serviceKey } from "../map/model";
 import { recordObserved } from "../map/store";
+import { buildJourney } from "./journey";
 import { spanHops, spanLinks } from "./spans";
 import { allSteps, DEFAULT_NETWORK, mapSteps, parseFlow, serializeFlow, slugify, type FlowDoc, type FlowStep, type KV } from "./model";
 import { activeEnvName, rk, serviceIdFor, servicePorts, sliceOf, updateSlice, useFlows, varSources, writeTo } from "./store";
@@ -384,20 +385,23 @@ function flowServiceNamed(doc: FlowDoc, name: string): { id: string; alias: stri
   return { id: svc.id, alias: fs?.alias ?? svc.name };
 }
 
-/** Links between services the spans prove go to the project map, by service folder. */
-function observeSpans(root: string, spans: Span[], requestId?: string) {
+/** Links the spans prove go to the project map, by service folder: between services, and to the providers of the models they asked. */
+function observeSpans(root: string, spans: Span[], requestId = "a request") {
   if (!spans.length || get().root !== root) return;
   const services = selectServices(useStore.getState());
   const key = (name: string) => {
     const svc = serviceForSpan(services, name);
     return svc ? serviceKey(svc, root) : undefined;
   };
-  recordObserved(
-    root,
-    spanLinks(spans).flatMap(([a, b]) =>
-      key(a) && key(b) ? [{ from: key(a)!, to: key(b)!, source: "otel" as const, detail: `${a} called ${b} in the spans of ${requestId ?? "a request"}` }] : [],
-    ),
+  const calls = spanLinks(spans).flatMap(([a, b]) =>
+    key(a) && key(b) ? [{ from: key(a)!, to: key(b)!, source: "otel" as const, detail: `${a} called ${b} in the spans of ${requestId}` }] : [],
   );
+  const asked = buildJourney(spans, []).flatMap(({ kind, service, target }) => {
+    const from = key(service);
+    if (!from || kind !== "model" || !target) return [];
+    return [{ from, to: `ext:${target.label}`, source: "otel" as const, detail: `${service} asked ${target.label} in the spans of ${requestId}` }];
+  });
+  recordObserved(root, [...calls, ...asked]);
 }
 
 /** Hands links a run showed (by alias) to the project map (by service folder). */

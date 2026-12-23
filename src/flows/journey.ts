@@ -14,7 +14,7 @@
  * paths of outside calls, no command arguments except a cache key, no prompts or answers.
  */
 import type { Span } from "../lib/api";
-import { aiInfo, isAgentRound, type AiInfo } from "./ai";
+import { aiInfo, isAgentRound, tokenCounts, type AiInfo } from "./ai";
 import { isSocketEvent, isToPhone, reader, skipsQueue, type Read } from "./spans";
 
 export type JourneyKind = "received" | "called" | "database" | "cache" | "sent" | "wait" | "picked-up" | "work" | "agent" | "model" | "tool";
@@ -127,8 +127,7 @@ function describeAi(ai: AiInfo): About {
   if (role === "agent") return { kind: "agent", ai, text: name ? `agent ${name} started` : "agent started" };
   if (role === "tool") return { kind: "tool", ai, text: name ? `used tool ${name}` : "used a tool" };
   if (role === "retrieval") return { kind: "tool", ai, text: `looked up documents${name ? ` (${name})` : ""}` };
-  const count = (n: number | undefined, way: string) => (n === undefined ? [] : [`${n.toLocaleString("en-US")} ${way}`]);
-  const tokens = [...count(ai.inputTokens, "in"), ...count(ai.outputTokens, "out")].join(" · ");
+  const tokens = tokenCounts(ai);
   return {
     kind: "model",
     ai,

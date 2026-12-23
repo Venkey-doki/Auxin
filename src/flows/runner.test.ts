@@ -35,9 +35,12 @@ vi.mock("../lib/api", () => ({
 }));
 
 import { api } from "../lib/api";
+import { emptyTopology, mergeTopology } from "../map/model";
 import { editTopology, loadTopology, useMap } from "../map/store";
 import { appendLogs } from "../state/logs";
-import { useStore } from "../state/store";
+import { selectServices, useStore } from "../state/store";
+import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
+import langfuse from "./fixtures/ai/langfuse-5.json";
 import {
   blankBlock,
   blankStep,
@@ -729,6 +732,59 @@ describe("following a request's trace", () => {
     await pass(6000);
     expect(out("a").journeyState).toBe("done");
     expect(reads).toHaveBeenCalledTimes(4);
+  });
+
+  /** What a real SDK sent, as if the service "gw" had sent it for request "a". */
+  const captured = (fixture: unknown) => (fixture as Span[]).map((s) => ({ ...s, traceId: out("a").traceId!, service: "gw" }));
+
+  it.each([
+    ["GenAI", aiSdk7],
+    ["Langfuse", langfuse],
+  ])("prompts and answers reach the screen, but no file (%s)", async (_, fixture) => {
+    const said = /order 42|warehouse|shipped|You help customers/;
+    const doc = setup([step({ id: "a", url: "{{gw}}/ask" })], { services: SERVICES, graceMs: 300 });
+    const p = runFlow(doc.path);
+    await pass(20);
+    // Some before the run is saved and some after, so the update is covered too.
+    const spans = captured(fixture);
+    add(...spans.slice(0, 3));
+    await pass(400);
+    await p;
+    add(...spans.slice(3), span(out("a").traceId!, "score", { service: "model", parentSpanId: spans[0].spanId }));
+    await pass(8000);
+    expect(out("a").journeyState).toBe("done");
+    expect(JSON.stringify(out("a").spans)).toMatch(said);
+    const written = http.writes.map(([path]) => path);
+    expect(written.filter((path) => path.startsWith("runs/e2e/"))).toHaveLength(2);
+    expect(written).toContain("runs/observed.json");
+    expect(http.writes.filter(([, text]) => said.test(text))).toEqual([]);
+  });
+
+  it("puts the providers of the models in the spans on the map, as outside services", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/ask" })], { services: SERVICES, graceMs: 100 });
+    await sendStep(doc.path, first(doc));
+    const nobody = { "gen_ai.operation.name": "chat", "gen_ai.provider.name": "mistral" };
+    add(...captured(aiSdk7), span(out("a").traceId!, "elsewhere", { service: "not-here", attributes: Object.entries(nobody) }));
+    await pass(300);
+    const { observed } = useMap.getState();
+    const map = mergeTopology({ root: ROOT, services: selectServices(useStore.getState()), discovery: null, observed, file: emptyTopology() });
+    expect(map.nodes.filter((n) => !n.service).map((n) => [n.key, n.kind, n.label])).toEqual([
+      ["ext:anthropic", "external", "anthropic"],
+      ["ext:openai", "external", "openai"],
+    ]);
+    expect(map.edges.map((e) => [e.from, e.to, e.confidence])).toEqual([
+      ["gw", "ext:anthropic", "observed"],
+      ["gw", "ext:openai", "observed"],
+    ]);
+  });
+
+  it("a model whose provider nobody names adds nothing to the map", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/ask" })], { services: SERVICES, graceMs: 100 });
+    await sendStep(doc.path, first(doc));
+    add(...captured(langfuse));
+    await pass(300);
+    expect(spanIds("a")).toHaveLength(langfuse.length);
+    expect(useMap.getState().observed).toEqual([]);
   });
 
   it("ends waiting when a message is never picked up", async () => {

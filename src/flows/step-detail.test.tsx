@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../lib/api", () => ({ api: { saveConfig: vi.fn(async () => undefined) } }));
 
@@ -59,12 +59,16 @@ const outcome = (p: Partial<StepOutcome>): StepOutcome => ({
   ...p,
 });
 
+/** happy-dom has no layout; the journey only draws rows that fit the pane. */
+beforeEach(() => void vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(340));
+
 let root: Root;
 let host: HTMLElement;
 const show = (p: Partial<StepOutcome>) => act(() => useFlows.setState({ responses: { [rk(doc.path, "a")]: outcome(p) } }));
 const text = () => host.textContent ?? "";
+const tab = (name: string) => act(() => [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((b) => b.textContent?.startsWith(name))!.click());
 
-function mount(p: Partial<StepOutcome>) {
+function mount(p: Partial<StepOutcome>, flow: FlowDoc = doc) {
   useStore.setState({
     config: { version: 1, activeWorkspaceId: "w", workspaces: [{ id: "w", root: "/w", name: "w", overrides: {}, manual: [], hidden: [], groups: [] }] },
     detected: [],
@@ -73,7 +77,7 @@ function mount(p: Partial<StepOutcome>) {
   useFlows.setState({
     root: "/w",
     loaded: true,
-    flows: { [doc.path]: doc },
+    flows: { [doc.path]: flow },
     envs: { local: parseEnv("local") },
     runs: {},
     extracted: {},
@@ -84,11 +88,12 @@ function mount(p: Partial<StepOutcome>) {
   document.body.appendChild(host);
   root = createRoot(host);
   show(p);
-  act(() => root.render(<StepDetail doc={doc} step={step} locked={false} onRemove={() => undefined} />));
+  act(() => root.render(<StepDetail doc={flow} step={step} locked={false} onRemove={() => undefined} />));
 }
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  vi.restoreAllMocks();
 });
 
 describe("a response whose trace is still being collected", () => {
@@ -175,5 +180,212 @@ describe("a request without a response", () => {
     expect(text()).toContain("Stopped listening early, so later spans may be missing.");
     show({ state: "error", error: "timed out", journeyState: "done", spans: [sent] });
     expect(text()).not.toContain("listening");
+  });
+});
+
+describe("the Trace tab", () => {
+  const http = (method: string, route: string): Span["attributes"] => [
+    ["http.request.method", method],
+    ["http.route", route],
+  ];
+  const received = span({ spanId: "in", name: "POST", attributes: http("POST", "/users") });
+  const line = { ts: 3, service: "/w/gw", alias: "gw", text: "created user", tier: 1 as const };
+  const hop = { service: "/w/gw", alias: "gw", ms: 12, ok: true, approx: false };
+
+  it("tells the journey first, then all spans, then the log lines", () => {
+    mount({ res, tracing: false, journeyState: "done", spans: [received], trace: { ...trace, lines: [line], hops: [hop] } });
+    const [journey, spans, logs, created] = ["received POST /users", "All spans", "Log lines", "created user"].map((t) => text().indexOf(t));
+    expect(journey).toBeGreaterThan(0);
+    expect(spans).toBeGreaterThan(journey);
+    expect(logs).toBeGreaterThan(spans);
+    expect(created).toBeGreaterThan(logs);
+    expect(host.querySelector('[aria-label="Journey"] header')!.textContent).toContain("POST /usersFinished in 10ms");
+  });
+
+  it("says once that it's still listening, on every tab", () => {
+    const times = () => text().split("Still listening").length - 1;
+    mount({ res, tracing: false, trace, journeyState: "live", spans: [received] });
+    expect(times()).toBe(1);
+    tab("Response");
+    expect(times()).toBe(1);
+  });
+
+  it("only shows what this request did", () => {
+    const other = span({ spanId: "x", traceId: "c".repeat(32), attributes: http("GET", "/other") });
+    mount({ res, tracing: false, trace, journeyState: "done", spans: [other, received], traceId: "A".repeat(32) });
+    // The request's own trace comes first, whatever the case of its id.
+    expect(text().indexOf("received POST /users")).toBeLessThan(text().indexOf("received GET /other"));
+  });
+
+  it("keeps an opened step open while the response and then the log lines come in", () => {
+    const button = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("read from postgres"))!;
+    const query = span({
+      spanId: "q",
+      kind: "client",
+      attributes: [
+        ["db.system.name", "postgresql"],
+        ["db.query.text", "SELECT * FROM users"],
+      ],
+    });
+    mount({ state: "sending", journeyState: "live", spans: [query] });
+    act(() => button().click());
+    for (const p of [
+      { res, tracing: true },
+      { res, tracing: false, trace },
+    ]) {
+      show({ ...p, journeyState: "live", spans: [received, query] });
+      expect(button().getAttribute("aria-expanded")).toBe("true");
+    }
+  });
+
+  it("still shows the spans when none of them is this request's own work yet", () => {
+    const B = "b".repeat(32);
+    const reads = (spanId: string, queue: string, p: Partial<Span>) =>
+      span({
+        spanId,
+        traceId: B,
+        kind: "consumer",
+        attributes: [
+          ["messaging.system", "rabbitmq"],
+          ["messaging.destination.name", queue],
+        ],
+        ...p,
+      });
+    // While it works on another request's message, a worker reads this one's.
+    const spans = [
+      reads("imports process", "imports", { durationMs: 100, links: [{ traceId: "c".repeat(32), spanId: "x" }] }),
+      reads("invoices process", "invoices", { parentSpanId: "imports process", startMs: 5, links: [{ traceId: "a".repeat(32), spanId: "in" }] }),
+    ];
+    mount({ res, tracing: false, trace, journeyState: "live", spans });
+    expect(text()).toContain("No steps of this request yet.");
+    expect(text()).toContain("invoices process");
+    show({ res, tracing: false, trace, journeyState: "live", spans: [...spans, received] });
+    expect(text()).toContain("received POST /users");
+    expect(text()).not.toContain("No steps");
+  });
+
+  it("starts over when the request is sent again", () => {
+    mount({ res, tracing: false, trace, journeyState: "done", spans: [received] });
+    const button = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("received POST"))!;
+    act(() => button().click());
+    expect(button().getAttribute("aria-expanded")).toBe("true");
+    show({ reqId: "r2", res, tracing: false, trace, journeyState: "done", spans: [received] });
+    expect(button().getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("without spans, shows the log lines and how to see the steps", () => {
+    const logs = { ...trace, lines: [line], hops: [hop] };
+    const turnOn = "start a service that uses OpenTelemetry from Auxin, with “Send OpenTelemetry traces to Auxin” on";
+    mount({ res, tracing: false, trace: logs });
+    expect(text()).toContain("created user");
+    expect(text()).toContain(turnOn);
+    expect(host.querySelector('[aria-label="Journey"]')).toBeNull();
+    expect(text()).not.toContain("All spans");
+
+    show({ res, tracing: false, trace: logs, journeyState: "live" });
+    expect(text()).toContain("Still listening");
+    expect(text()).not.toContain(turnOn);
+
+    show({ res, tracing: false, trace: logs, journeyState: "done" });
+    expect(text()).toContain("A running service is set to send its steps, but none came for this request.");
+
+    act(() => useStore.setState({ otel: { port: null, fallback: false, error: "Ports 4318 and 4319 are taken.", spans: 0 } }));
+    show({ res, tracing: false, trace: logs });
+    expect(text()).toContain("Auxin can't show each step here: Ports 4318 and 4319 are taken.");
+    act(() => useStore.setState({ otel: null }));
+  });
+
+  it("without trace headers, says where to turn them on", () => {
+    mount({ res, tracing: false, trace }, { ...doc, injectHeaders: false });
+    expect(text()).toContain("set trace.injectHeaders to true in flows/f.flow.json");
+  });
+});
+
+describe("the focus, when the response comes and the journey moves to the Trace tab", () => {
+  const query = (n: number) =>
+    span({
+      spanId: `q${n}`,
+      kind: "client",
+      startMs: n,
+      attributes: [
+        ["db.system.name", "postgresql"],
+        ["db.query.text", `INSERT INTO t${n} VALUES (1)`],
+      ],
+    });
+  const queries = Array.from({ length: 60 }, (_, n) => query(n));
+  const row = (n: number) => [...host.querySelectorAll<HTMLElement>('[role="listitem"] > button')].find((b) => b.textContent?.includes(`INSERT t${n})`))!;
+  beforeEach(() => {
+    // Not the height the list expects, so it draws the rows again as soon as it has measured them.
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(30);
+    // Everything is in view, as a browser scrolls to what gets the focus.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 340 } as DOMRect);
+  });
+
+  it.each([2, 55])("stays on its step (number %i)", (n) => {
+    mount({ state: "sending", journeyState: "live", spans: queries });
+    const pane = host.querySelector('[aria-label="Journey"]')!.parentElement!.parentElement!;
+    act(() => {
+      pane.scrollTop = (n - 2) * 30;
+      pane.dispatchEvent(new Event("scroll"));
+    });
+    act(() => row(n).focus());
+    show({ res, tracing: true, journeyState: "live", spans: queries });
+    expect(row(n)).toBeDefined();
+    expect(document.activeElement).toBe(row(n));
+  });
+
+  it.each([2, 55])("stays on its step (number %i) when the Trace tab was open before", (n) => {
+    mount({ reqId: "r0", res, tracing: true, journeyState: "live", spans: queries });
+    show({ state: "sending", journeyState: "live", spans: queries });
+    const pane = host.querySelector('[aria-label="Journey"]')!.parentElement!.parentElement!;
+    act(() => {
+      pane.scrollTop = (n - 2) * 30;
+      pane.dispatchEvent(new Event("scroll"));
+    });
+    act(() => row(n).focus());
+    show({ res, tracing: true, journeyState: "live", spans: queries });
+    expect(row(n)).toBeDefined();
+    expect(document.activeElement).toBe(row(n));
+  });
+
+  it("stays on its step when a late span takes that over", () => {
+    const http: Span["attributes"] = [
+      ["http.request.method", "GET"],
+      ["http.route", "/orders"],
+    ];
+    const call = span({ spanId: "call", kind: "client", service: "gw", durationMs: 50, attributes: http });
+    const answer = span({ spanId: "answer", parentSpanId: "call", service: "orders", startMs: 5, attributes: http });
+    const button = () => host.querySelector<HTMLElement>('[role="listitem"] > button')!;
+    mount({ state: "sending", journeyState: "live", spans: [call] });
+    act(() => button().focus());
+    show({ res, tracing: true, journeyState: "live", spans: [call, answer] });
+    expect(button().textContent).toContain("received GET /orders");
+    expect(document.activeElement).toBe(button());
+  });
+
+  it("isn't taken from what the user went on to", () => {
+    mount({ state: "sending", journeyState: "live", spans: queries });
+    act(() => row(2).focus());
+    show({ res, tracing: false, journeyState: "live", spans: queries });
+    const traceTab = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((b) => b.textContent?.startsWith("Trace"))!;
+    act(() => {
+      traceTab.focus();
+      traceTab.click();
+    });
+    expect(row(2)).toBeDefined();
+    expect(document.activeElement).toBe(traceTab);
+    // Nor later on.
+    act(() => traceTab.blur());
+    show({ res, tracing: false, trace, journeyState: "live", spans: [...queries, query(60)] });
+    expect(document.activeElement).toBe(document.body);
+  });
+});
+
+describe("the journey of a request without a response", () => {
+  it("is still running while the request waits", () => {
+    mount({ state: "sending", journeyState: "live", spans: [span({ spanId: "SELECT accounts" })] });
+    expect(host.querySelector('[aria-label="Journey"]')!.textContent).toContain("Still running");
+    show({ state: "error", error: "timed out", journeyState: "live", spans: [span({ spanId: "SELECT accounts" })] });
+    expect(host.querySelector('[aria-label="Journey"]')!.textContent).toContain("Still listening");
   });
 });

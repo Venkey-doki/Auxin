@@ -9,6 +9,8 @@ import { cx } from "../components/ui";
 import type { Span } from "../lib/api";
 import { SERVICE_COLORS } from "../lib/util";
 import { selectServices, serviceForSpan, useStore } from "../state/store";
+import { isContent } from "./ai";
+import { Folded } from "./AiDetail";
 import { formatMs } from "./parts";
 import { spanRows, spanSummary } from "./spans";
 
@@ -83,7 +85,7 @@ export function SpanWaterfall({ spans, traceId }: { spans: Span[]; traceId?: str
                 {s.attributes.map(([k, v]) => (
                   <span key={k} className="flex gap-3">
                     <span className="w-48 flex-none truncate text-fg-3">{k}</span>
-                    <span className="min-w-0 break-all text-fg select-text">{v}</span>
+                    {isContent(k) ? <Folded label="Hidden text" text={v} /> : <span className="min-w-0 break-all text-fg select-text">{v}</span>}
                   </span>
                 ))}
               </div>

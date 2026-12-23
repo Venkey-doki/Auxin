@@ -142,6 +142,10 @@ export function mergeTopology(input: {
   for (const n of file.nodes)
     if (!nodes.has(n.key)) nodes.set(n.key, { ...n, manual: true, evidence: [{ source: "manual", confidence: "manual", detail: "Added by you" }] });
   for (const k of removed) if (!file.nodes.some((n) => n.key === k)) nodes.delete(k);
+  // A model provider, which spans name and files seldom do, is an outside service.
+  for (const { from, to, source, detail, lastSeen } of observed)
+    if (to.startsWith("ext:") && nodes.has(from) && !nodes.has(to) && !removed.has(to) && !(now - Date.parse(lastSeen) > OBSERVED_TTL_MS))
+      nodes.set(to, { key: to, kind: "external", label: to.slice(4), manual: false, evidence: [{ source, confidence: "observed", detail, lastSeen }] });
 
   const edges = new Map<string, MapEdge>();
   const add = (from: string, to: string, kind: EdgeKind, evidence: Evidence[]) => {

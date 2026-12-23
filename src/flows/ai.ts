@@ -76,6 +76,29 @@ export function aiInfo(s: Span): AiInfo | null {
   return Object.fromEntries(Object.entries(info).filter(([, v]) => v !== undefined)) as unknown as AiInfo;
 }
 
+/** "1,240 in · 310 out", without what wasn't reported. */
+export function tokenCounts({ inputTokens, outputTokens }: AiInfo): string {
+  const count = (n: number | undefined, way: string) => (n === undefined ? [] : [`${n.toLocaleString("en-US")} ${way}`]);
+  return [...count(inputTokens, "in"), ...count(outputTokens, "out")].join(" · ");
+}
+
+/** Attributes with what was said to an agent, a model or a tool, or what came back. */
+const CONTENT = [
+  /^langfuse\.(observation|trace)\.(input|output)$/,
+  /^gen_ai\.(input\.messages|output\.messages|system_instructions|tool\.definitions|tool\.call\.(arguments|result))$/,
+  /^gen_ai\.(retrieval\.(query\.text|documents)|task\.(input|output))$/,
+  /^((input|output)\.value|traceloop\.entity\.(input|output))$/,
+  // One attribute per message or document, or per part of one. Only the parts named here say nothing.
+  /^(gen_ai\.(prompt|completion)|llm\.((input|output)_messages|prompts|completions|choices|tools|prompt_template|function_call)|(retrieval\.|reranker\.(input|output)_)documents|(input|output)\.(images|documents)|embedding\.embeddings)(\.(?!(.*[._])?(role|id|name|type|reason|score|version)$).*)?$/,
+  // A request's settings can have the system prompt among them.
+  /^(reranker\.query|llm\.invocation_parameters|traceloop\.prompt\.template(_variables(\..*)?)?)$/,
+  // The AI SDK's own names, before version 7.
+  /^ai\.(prompt(\..*)?|request\.text|response\.(text|object|reasoning|toolCalls)|toolCall\.(args|result)|values?)$/,
+];
+
+/** Whether an attribute may hold a prompt or an answer. Those are only shown when asked for. */
+export const isContent = (name: string) => CONTENT.some((names) => names.test(name));
+
 /** The AI SDK's span around each round of an agent ("step 1"). It only groups what's inside. */
 export const isAgentRound = (read: Read) => read("gen_ai.operation.name") === "agent_step";
 
