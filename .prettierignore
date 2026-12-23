@@ -3,6 +3,7 @@ coverage
 node_modules
 package-lock.json
 src-tauri/target
+cli/target
 src-tauri/gen
 # Written by the impeccable design tool in its own style.
 .impeccable

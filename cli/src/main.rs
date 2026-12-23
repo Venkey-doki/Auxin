@@ -1,0 +1,75 @@
+//! `auxin`, the command line tool. It does nothing by itself: the running desktop app owns the
+//! processes, ports and logs, and this asks it.
+
+mod client;
+mod error;
+mod open;
+mod output;
+mod services;
+
+use clap::{Parser, Subcommand};
+use error::Error;
+use std::process::ExitCode;
+
+/// Start your services, read their logs and check on them from the terminal.
+///
+/// Auxin has to be open: this asks the running app to do the work.
+#[derive(Parser)]
+#[command(
+    name = "auxin",
+    bin_name = "auxin",
+    version,
+    after_help = "Exit codes: 0 it worked, 1 what you asked for failed, 2 it couldn't be tried (Auxin is closed, or a name or option is wrong)."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Start a group or a service, and wait until it's ready
+    Up {
+        /// Group or service; everything if left out
+        name: Option<String>,
+    },
+    /// Stop a group or a service
+    Down {
+        /// Group or service; everything if left out
+        name: Option<String>,
+    },
+    /// Show the services and what they're doing
+    Status {
+        /// Print JSON for scripts
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what services have logged
+    Logs {
+        /// Group or service; everything if left out
+        name: Option<String>,
+        /// Keep showing new lines until Ctrl-C
+        #[arg(short, long)]
+        follow: bool,
+        /// How many earlier lines to start with
+        #[arg(short = 'n', long, value_name = "LINES", default_value_t = 100)]
+        tail: u32,
+    },
+}
+
+fn run(command: Cmd) -> Result<ExitCode, Error> {
+    match command {
+        Cmd::Up { name } => services::up(name.as_deref())?,
+        Cmd::Down { name } => services::down(name.as_deref())?,
+        Cmd::Status { json } => services::status(json)?,
+        Cmd::Logs { name, follow, tail } => services::logs(name.as_deref(), follow, tail)?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn main() -> ExitCode {
+    run(Cli::parse().command).unwrap_or_else(|error| {
+        error.report();
+        ExitCode::from(error.exit_code())
+    })
+}

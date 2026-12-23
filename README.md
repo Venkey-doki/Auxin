@@ -42,6 +42,7 @@ AUXIN_SCAN_ROOT=~/code cargo test scan_prints -- --nocapture --ignored   # print
 - `src-tauri/src/http.rs`: HTTP client for flows (reqwest; cancel, cookie jars, large bodies)
 - `src-tauri/src/workspace_files.rs`: the workspace's `.auxin/` folder (atomic writes, watcher, `.gitignore` upkeep)
 - `src-tauri/src/deps.rs`, `conns.rs`: call-direction detection (static scan; `lsof` connection sampling)
+- `cli/`: the `auxin` command line tool, a thin client of the running app
 - `src/state/store.ts`: app state, workspaces, groups
 - `src/flows/`: flows: model and file format, variables, checks/paths, runner, tracing, screens
 - `src/state/logs.ts`: per-service ring buffers (10k lines each), kept outside React state

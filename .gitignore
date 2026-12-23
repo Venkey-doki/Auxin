@@ -28,6 +28,9 @@ dist-ssr
 .env.*
 !.env.example
 
+# The command line tool's build output
+cli/target/
+
 # Test and type-check output
 coverage/
 *.tsbuildinfo

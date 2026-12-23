@@ -1,0 +1,587 @@
+//! Runs the real binary. The app is always a fake one: every run sets AUXIN_SOCKET, so these
+//! tests never reach an Auxin that happens to be open on this machine.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// A short-lived folder. Short names, because a socket path may only be about 100 bytes.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new() -> Dir {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!("auxin-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        Dir(dir)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn auxin(socket: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_auxin-cli"));
+    command.args(args).env("AUXIN_SOCKET", socket).env("TERM", "xterm").env_remove("NO_COLOR").stdin(Stdio::null());
+    command
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+#[test]
+fn every_command_says_the_app_is_closed_and_exits_2() {
+    let dir = Dir::new();
+    for args in [&["up", "checkout"][..], &["down"], &["status"], &["status", "--json"], &["logs", "-f"]] {
+        let output = auxin(&dir.0.join("none"), args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(stderr(&output), "error: Auxin isn't running. Open the app and try again.\n", "{args:?}");
+        assert_eq!(stdout(&output), "", "{args:?}");
+    }
+}
+
+#[test]
+fn bad_arguments_exit_2_and_help_exits_0() {
+    let dir = Dir::new();
+    for (args, reason) in [(&[][..], "Usage: auxin <COMMAND>"), (&["restart"], "'restart'"), (&["logs", "--tail", "many"], "'many'")] {
+        let output = auxin(&dir.0.join("none"), args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(stderr(&output).contains(reason), "{args:?}: {}", stderr(&output));
+    }
+    let help = auxin(&dir.0.join("none"), &["--help"]).output().unwrap();
+    assert_eq!(help.status.code(), Some(0));
+    for command in ["up", "down", "status", "logs"] {
+        assert!(stdout(&help).contains(&format!("\n  {command} ")), "{command} is in the help");
+    }
+}
+
+// The standard library can serve a Unix socket but not a named pipe, so on Windows only the
+// tests above run.
+#[cfg(unix)]
+mod with_the_app {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::ffi::{CStr, c_char};
+    use std::fs::{File, OpenOptions};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::fd::FromRawFd;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread;
+
+    /// The app's end of one connection.
+    struct Conn {
+        stream: UnixStream,
+        id: Value,
+    }
+
+    impl Conn {
+        /// False once the client has gone.
+        fn send(&mut self, line: Value) -> bool {
+            self.stream.write_all(format!("{line}\n").as_bytes()).is_ok()
+        }
+        fn event(&mut self, name: &str, data: Value) -> bool {
+            let id = self.id.clone();
+            self.send(json!({ "id": id, "event": name, "data": data }))
+        }
+        fn log(&mut self, service: &str, stream: &str, text: &str) -> bool {
+            self.event("log", json!({ "service": service, "stream": stream, "text": text, "ts": 1_700_000_000_000_u64 }))
+        }
+        fn ok(&mut self, result: Value) {
+            let id = self.id.clone();
+            self.send(json!({ "id": id, "ok": true, "result": result }));
+        }
+        fn fail(&mut self, error: Value) {
+            let id = self.id.clone();
+            self.send(json!({ "id": id, "ok": false, "error": error }));
+        }
+    }
+
+    struct App {
+        dir: Dir,
+        requests: Arc<Mutex<Vec<Value>>>,
+    }
+
+    impl App {
+        /// `answer` gets each request, and the connection to reply on.
+        fn start(answer: impl Fn(&Value, &mut Conn) + Send + 'static) -> App {
+            let app = App { dir: Dir::new(), requests: Arc::default() };
+            let listener = UnixListener::bind(app.socket()).unwrap();
+            let requests = app.requests.clone();
+            thread::spawn(move || serve(&listener, &requests, &answer));
+            app
+        }
+        fn socket(&self) -> PathBuf {
+            self.dir.0.join("s")
+        }
+        fn run(&self, args: &[&str]) -> Output {
+            auxin(&self.socket(), args).output().unwrap()
+        }
+        fn requests(&self) -> Vec<Value> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    fn serve(listener: &UnixListener, requests: &Mutex<Vec<Value>>, answer: &dyn Fn(&Value, &mut Conn)) {
+        for stream in listener.incoming() {
+            let stream = stream.unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap();
+            let Ok(request) = serde_json::from_str::<Value>(&line) else { continue };
+            requests.lock().unwrap().push(request.clone());
+            answer(&request, &mut Conn { stream, id: request["id"].clone() });
+        }
+    }
+
+    // ---- up and down
+
+    fn starts_checkout(_: &Value, conn: &mut Conn) {
+        conn.event("stage", json!({ "stage": 1, "of": 2, "services": ["postgres", "redis"] }));
+        conn.event("ready", json!({ "service": "redis" }));
+        conn.event("ready", json!({ "service": "postgres" }));
+        conn.event("stage", json!({ "stage": 2, "of": 2, "services": ["orders"] }));
+        // An event that a newer app might add.
+        conn.event("weather", json!({ "service": "sunny" }));
+        conn.event("ready", json!({ "service": "orders" }));
+        conn.ok(json!({ "services": ["postgres", "redis", "orders"] }));
+    }
+
+    #[test]
+    fn up_prints_each_stage_and_exits_0_when_ready() {
+        let app = App::start(starts_checkout);
+        let output = app.run(&["up", "checkout"]);
+        assert_eq!(
+            stdout(&output),
+            "Starting 1 of 2: postgres, redis\n  ✓ redis is ready\n  ✓ postgres is ready\n\
+             Starting 2 of 2: orders\n  ✓ orders is ready\n3 services are ready.\n"
+        );
+        assert_eq!((output.status.code(), stderr(&output).as_str()), (Some(0), ""));
+        assert_eq!(app.requests(), [json!({ "v": 1, "id": "1", "cmd": "up", "args": { "target": "checkout" } })]);
+    }
+
+    #[test]
+    fn up_without_a_name_starts_everything() {
+        let app = App::start(|_, conn| {
+            conn.event("stage", json!({ "stage": 1, "of": 1, "services": ["web"] }));
+            conn.ok(json!({ "services": ["web"] }));
+        });
+        assert_eq!(stdout(&app.run(&["up"])), "Starting web\n1 service is ready.\n");
+        assert_eq!(app.requests()[0]["args"], json!({}));
+
+        let nothing = App::start(|_, conn| conn.ok(json!({ "services": [] })));
+        assert_eq!(stdout(&nothing.run(&["up"])), "Nothing to start.\n");
+    }
+
+    #[test]
+    fn up_exits_1_and_names_the_service_that_failed() {
+        let app = App::start(|_, conn| {
+            conn.event("stage", json!({ "stage": 1, "of": 2, "services": ["orders"] }));
+            conn.fail(json!({
+                "code": "start_failed",
+                "message": "The group didn't start",
+                "data": { "service": "orders", "why": "crashed with exit code 1", "notStarted": ["api-gateway", "web"] }
+            }));
+        });
+        let output = app.run(&["up", "checkout"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(stderr(&output), "error: orders didn't start: crashed with exit code 1\nNot started: api-gateway, web\n");
+    }
+
+    #[test]
+    fn a_failure_without_details_shows_the_apps_own_words() {
+        let app = App::start(|_, conn| conn.fail(json!({ "code": "start_failed", "message": "The group didn't start" })));
+        let output = app.run(&["up"]);
+        assert_eq!((output.status.code(), stderr(&output).as_str()), (Some(1), "error: The group didn't start\n"));
+    }
+
+    #[test]
+    fn a_start_cancelled_in_the_app_exits_1() {
+        let app = App::start(|_, conn| conn.fail(json!({ "code": "cancelled", "message": "The start was cancelled" })));
+        let output = app.run(&["up"]);
+        assert_eq!((output.status.code(), stderr(&output).as_str()), (Some(1), "error: The start was cancelled\n"));
+    }
+
+    #[test]
+    fn an_unknown_name_lists_similar_ones_and_exits_2() {
+        let app = App::start(|_, conn| {
+            conn.fail(json!({ "code": "unknown_target", "message": "No group or service is called \"chekout\"", "suggestions": ["checkout", "checkout-api"] }));
+        });
+        for command in ["up", "down", "logs"] {
+            let output = app.run(&[command, "chekout"]);
+            assert_eq!(output.status.code(), Some(2), "{command}");
+            assert_eq!(stderr(&output), "error: No group or service is called \"chekout\"\nDid you mean: checkout, checkout-api?\n", "{command}");
+        }
+    }
+
+    #[test]
+    fn up_finishes_even_when_nobody_reads_its_output() {
+        // Closing the connection would cancel the start, so `auxin up | head -1` must not.
+        let app = App::start(|_, conn| {
+            for _ in 0..200 {
+                conn.event("ready", json!({ "service": "orders" }));
+            }
+            conn.fail(json!({ "code": "start_failed", "message": "still listening" }));
+        });
+        let mut child = auxin(&app.socket(), &["up"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        drop(child.stdout.take());
+        let output = child.wait_with_output().unwrap();
+        assert_eq!((output.status.code(), stderr(&output).as_str()), (Some(1), "error: still listening\n"));
+    }
+
+    #[test]
+    fn down_says_what_it_stopped() {
+        let app = App::start(|request, conn| {
+            conn.ok(json!({ "services": if request["args"]["target"] == "checkout" { vec!["orders", "web"] } else { vec![] } }));
+        });
+        assert_eq!(stdout(&app.run(&["down", "checkout"])), "Stopped orders, web.\n");
+        let nothing = app.run(&["down"]);
+        assert_eq!((nothing.status.code(), stdout(&nothing).as_str()), (Some(0), "Nothing was running.\n"));
+        assert_eq!(app.requests()[1], json!({ "v": 1, "id": "1", "cmd": "down", "args": {} }));
+    }
+
+    // ---- status
+
+    #[test]
+    fn status_json_is_stable() {
+        // The same facts twice: complete, and with fields missing, reordered and unheard of.
+        let full = json!({
+            "workspace": { "name": "shop", "root": "/code/shop" },
+            "groups": [{ "id": "g1", "name": "checkout", "services": ["orders"] }],
+            "services": [{ "id": "s1", "name": "orders", "status": "stopped", "port": null, "pid": null, "startedAt": null, "external": false }],
+            "otel": { "port": 4318 }
+        });
+        let sparse = json!({
+            "otel": { "port": 4318, "spans": 12 },
+            "services": [{ "status": "stopped", "name": "orders", "id": "s1", "color": "red" }],
+            "groups": [{ "services": ["orders"], "name": "checkout", "id": "g1" }],
+            "workspace": { "root": "/code/shop", "name": "shop" },
+            "mood": "good"
+        });
+        let expected = r#"{
+  "workspace": {
+    "name": "shop",
+    "root": "/code/shop"
+  },
+  "groups": [
+    {
+      "id": "g1",
+      "name": "checkout",
+      "services": [
+        "orders"
+      ]
+    }
+  ],
+  "services": [
+    {
+      "id": "s1",
+      "name": "orders",
+      "status": "stopped",
+      "port": null,
+      "pid": null,
+      "startedAt": null,
+      "external": false
+    }
+  ],
+  "otel": {
+    "port": 4318
+  }
+}
+"#;
+        for status in [full, sparse] {
+            let app = App::start(move |_, conn| conn.ok(status.clone()));
+            let output = app.run(&["status", "--json"]);
+            assert_eq!((output.status.code(), stdout(&output).as_str()), (Some(0), expected));
+        }
+    }
+
+    #[test]
+    fn status_shows_a_table() {
+        let app = App::start(|_, conn| {
+            conn.ok(json!({
+                "workspace": { "name": "shop", "root": "/code/shop" },
+                "groups": [{ "id": "g1", "name": "checkout", "services": ["orders", "api-gateway"] }, { "id": "g2", "name": "all", "services": ["orders"] }],
+                "services": [
+                    { "id": "s1", "name": "orders", "status": "crashed", "port": null, "pid": null, "startedAt": null, "external": false },
+                    { "id": "s2", "name": "api-gateway", "status": "running", "port": 3000, "pid": 41, "startedAt": 1000, "external": true }
+                ],
+                "otel": { "port": 4318 }
+            }));
+        });
+        let output = app.run(&["status"]);
+        let text = stdout(&output);
+        let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split("  ").map(str::trim).filter(|c| !c.is_empty()).collect()).collect();
+        assert_eq!(lines[0], ["shop", "/code/shop"]);
+        assert_eq!(lines[2], ["SERVICE", "STATUS", "PORT", "UPTIME", "GROUPS"]);
+        assert_eq!(lines[3], ["orders", "crashed", "-", "-", "checkout, all"]);
+        assert_eq!(lines[4][..3], ["api-gateway", "running outside Auxin", "3000"]);
+        assert_eq!(lines[4][4], "checkout");
+        let column = |line: usize, word: &str| text.lines().nth(line).unwrap().find(word);
+        assert_eq!(column(3, "crashed"), column(4, "running"), "columns line up");
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn status_without_a_workspace_or_services_says_so() {
+        for (status, expected) in [
+            (json!({ "workspace": null, "groups": [], "services": [], "otel": { "port": null } }), "No workspace is open in Auxin.\n"),
+            (json!({ "workspace": { "name": "shop", "root": "/s" }, "groups": [], "services": [] }), "shop  /s\n\nNo services found here.\n"),
+        ] {
+            let app = App::start(move |_, conn| conn.ok(status.clone()));
+            let output = app.run(&["status"]);
+            assert_eq!((output.status.code(), stdout(&output).as_str()), (Some(0), expected));
+        }
+    }
+
+    // ---- logs
+
+    #[test]
+    fn logs_prints_each_line_under_its_service() {
+        let app = App::start(|_, conn| {
+            conn.log("api-gateway", "stdout", "listening");
+            conn.log("web", "stderr", "one\ntwo");
+            conn.ok(json!({}));
+        });
+        let output = app.run(&["logs", "checkout", "-n", "5"]);
+        assert_eq!(stdout(&output), "api-gateway | listening\nweb         | one\nweb         | two\n");
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(app.requests(), [json!({ "v": 1, "id": "1", "cmd": "logs", "args": { "target": "checkout", "follow": false, "tail": 5 } })]);
+    }
+
+    #[test]
+    fn logs_f_shows_lines_as_they_arrive_and_hangs_up_when_stopped() {
+        let (write_more, more) = mpsc::channel();
+        let (hung_up, gone) = mpsc::channel();
+        let app = App::start(move |request, conn| {
+            assert_eq!(request["args"]["follow"], true);
+            conn.log("web", "stdout", "first");
+            more.recv().unwrap();
+            conn.log("web", "stdout", "second");
+            // Nothing more to read means the client closed its end, which is how a follow stops.
+            let _ = conn.stream.read(&mut [0]);
+            hung_up.send(()).unwrap();
+        });
+        let mut child = auxin(&app.socket(), &["logs", "-f", "web"]).stdout(Stdio::piped()).spawn().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), "web | first");
+        write_more.send(()).unwrap();
+        assert_eq!(lines.next().unwrap().unwrap(), "web | second");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        gone.recv_timeout(std::time::Duration::from_secs(5)).expect("the app sees the follow end");
+    }
+
+    #[test]
+    fn a_closed_pipe_ends_logs_quietly() {
+        let app = App::start(|_, conn| while conn.log("web", "stdout", "tick") {});
+        let mut child = auxin(&app.socket(), &["logs", "-f"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut first = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut first).unwrap();
+        assert_eq!(first, "web | tick\n");
+        let output = child.wait_with_output().unwrap();
+        assert_eq!((output.status.code(), stderr(&output).as_str()), (Some(0), ""));
+    }
+
+    #[test]
+    fn colours_are_off_when_output_is_piped() {
+        let app = App::start(|_, conn| {
+            conn.log("web", "stdout", "\u{1b}[32mready\u{1b}[0m in 3 ms");
+            conn.log("web", "system", "$ npm run dev");
+            conn.ok(json!({}));
+        });
+        assert_eq!(stdout(&app.run(&["logs"])), "web | ready in 3 ms\nweb | $ npm run dev\n");
+    }
+
+    // ---- when the app misbehaves
+
+    #[test]
+    fn a_socket_left_behind_by_a_crash_counts_as_closed() {
+        let dir = Dir::new();
+        let socket = dir.0.join("s");
+        drop(UnixListener::bind(&socket).unwrap());
+        let output = auxin(&socket, &["status"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(stderr(&output).contains("Auxin isn't running"), "{}", stderr(&output));
+    }
+
+    #[test]
+    fn without_an_override_it_looks_in_the_home_folder() {
+        // An empty AUXIN_SOCKET is no override. This home doesn't exist, so nothing can be there.
+        let output = auxin(Path::new(""), &["status"]).env("HOME", "/nowhere").env_remove("XDG_CONFIG_HOME").output().unwrap();
+        assert_eq!((output.status.code(), stderr(&output).as_str()), (Some(2), "error: Auxin isn't running. Open the app and try again.\n"));
+    }
+
+    #[test]
+    fn the_app_quitting_or_talking_nonsense_exits_2() {
+        let quits = App::start(|_, conn| {
+            conn.event("stage", json!({ "stage": 1, "of": 1, "services": ["web"] }));
+        });
+        let output = quits.run(&["up"]);
+        assert_eq!((output.status.code(), stderr(&output).as_str()), (Some(2), "error: Auxin closed the connection before it finished.\n"));
+
+        for nonsense in [json!("hello"), json!({ "id": "1" }), json!({ "id": "1", "ok": true, "result": { "services": 3 } })] {
+            let app = App::start(move |_, conn| {
+                conn.send(nonsense.clone());
+            });
+            let output = app.run(&["status"]);
+            assert_eq!(output.status.code(), Some(2));
+            assert_eq!(stderr(&output), "error: Auxin sent an answer this tool doesn't understand. Update both to the same version.\n");
+        }
+    }
+
+    // ---- in a terminal
+
+    unsafe extern "C" {
+        fn posix_openpt(flags: i32) -> i32;
+        fn grantpt(fd: i32) -> i32;
+        fn unlockpt(fd: i32) -> i32;
+        fn ptsname(fd: i32) -> *const c_char;
+    }
+
+    /// Runs `command` with a terminal on all three streams, types `typed` and returns the
+    /// exit code and everything the terminal showed.
+    fn in_a_terminal(mut command: Command, typed: &str) -> (Option<i32>, String) {
+        // ptsname answers from one shared buffer.
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        const O_RDWR: i32 = 2;
+        let (mut screen, terminal) = {
+            let _lock = ONE_AT_A_TIME.lock().unwrap();
+            // SAFETY: plain libc calls on a descriptor that `screen` then owns.
+            let (screen, path) = unsafe {
+                let fd = posix_openpt(O_RDWR);
+                assert!(fd >= 0 && grantpt(fd) == 0 && unlockpt(fd) == 0, "a pseudo-terminal");
+                (File::from_raw_fd(fd), CStr::from_ptr(ptsname(fd)).to_str().unwrap().to_string())
+            };
+            (screen, OpenOptions::new().read(true).write(true).open(path).unwrap())
+        };
+        command.stdin(terminal.try_clone().unwrap()).stdout(terminal.try_clone().unwrap()).stderr(terminal);
+        let mut child = command.spawn().unwrap();
+        // The command holds this side's copies of the terminal; reading ends once all are closed.
+        drop(command);
+        screen.write_all(typed.as_bytes()).unwrap();
+        let mut shown = Vec::new();
+        // Linux reports the closed terminal as an error rather than as the end.
+        let _ = screen.read_to_end(&mut shown);
+        (child.wait().unwrap().code(), String::from_utf8(shown).unwrap().replace("\r\n", "\n"))
+    }
+
+    #[test]
+    fn service_output_keeps_its_colours_but_cannot_move_the_cursor() {
+        let app = App::start(|_, conn| {
+            // Clears the screen, renames the window, jumps up a line and redraws the current one.
+            conn.log("web", "stdout", "\u{1b}[2J\u{1b}]0;title\u{7}\u{1b}[1A10%\r\u{1b}[32m100%");
+            conn.log("web", "stdout", "next");
+            conn.ok(json!({}));
+        });
+        let (code, shown) = in_a_terminal(auxin(&app.socket(), &["logs"]), "");
+        assert_eq!(code, Some(0));
+        let lines: Vec<&str> = shown.lines().collect();
+        assert_eq!(lines.len(), 2, "{shown:?}");
+        assert!(lines[0].ends_with("\u{1b}[32m100%\u{1b}[0m"), "colour is kept, and ended: {shown:?}");
+        for escape in ["\u{1b}[2J", "\u{1b}]0;", "\u{1b}[1A", "\r"] {
+            assert!(!shown.contains(escape), "{escape:?} in {shown:?}");
+        }
+        assert!(lines.iter().all(|l| l.contains("web |")), "{shown:?}");
+
+        let mut plain = auxin(&app.socket(), &["logs"]);
+        plain.env("NO_COLOR", "1");
+        assert_eq!(in_a_terminal(plain, ""), (Some(0), "web | 100%\nweb | next\n".into()));
+    }
+
+    #[test]
+    fn status_colours_repeat_what_the_word_says() {
+        let app = App::start(|_, conn| {
+            let services: Vec<Value> =
+                ["running", "starting", "crashed", "stopped"].iter().map(|s| json!({ "id": s, "name": format!("is-{s}"), "status": s })).collect();
+            conn.ok(json!({ "workspace": { "name": "shop", "root": "/s" }, "services": services }));
+        });
+        let (_, shown) = in_a_terminal(auxin(&app.socket(), &["status"]), "");
+        for (status, color) in [("running", "32"), ("starting", "33"), ("crashed", "31"), ("stopped", "2")] {
+            assert!(shown.contains(&format!("\u{1b}[{color}m{status}")), "{status} in {shown:?}");
+        }
+    }
+
+    /// A copy of the CLI in a folder where opening the app only leaves a note: `open` stands in
+    /// for macOS's own, and `auxin` for the app that other systems install next to the CLI.
+    /// Copied once: macOS kills a program whose file was rewritten after it ran.
+    fn install_with_a_fake_app(dir: &Path) {
+        for name in ["open", "auxin"] {
+            let script = dir.join(name);
+            std::fs::write(&script, "#!/bin/sh\necho \"$@\" > \"$OPENED\"\n").unwrap();
+            std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        std::fs::copy(env!("CARGO_BIN_EXE_auxin-cli"), dir.join("auxin-cli")).unwrap();
+    }
+
+    fn installed(dir: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(dir.join("auxin-cli"));
+        command.args(args).env("AUXIN_SOCKET", dir.join("s")).env("PATH", dir).env("OPENED", dir.join("opened")).env("NO_COLOR", "1");
+        command
+    }
+
+    #[test]
+    fn up_offers_to_open_the_app_and_takes_no_for_an_answer() {
+        let dir = Dir::new();
+        install_with_a_fake_app(&dir.0);
+        for answer in ["n\n", "what\n"] {
+            let (code, shown) = in_a_terminal(installed(&dir.0, &["up"]), answer);
+            assert_eq!(code, Some(2), "{shown}");
+            assert!(shown.contains("Auxin isn't running. Open it now? [Y/n]"), "{shown}");
+            assert!(!dir.0.join("opened").exists(), "nothing was opened");
+        }
+        // Only `up` offers.
+        let (code, shown) = in_a_terminal(installed(&dir.0, &["status"]), "");
+        assert_eq!((code, shown.contains("[Y/n]")), (Some(2), false), "{shown}");
+    }
+
+    #[test]
+    fn up_opens_the_app_and_waits_until_its_window_has_loaded() {
+        let dir = Dir::new();
+        install_with_a_fake_app(&dir.0);
+        let (opened, socket) = (dir.0.join("opened"), dir.0.join("s"));
+        let requests: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let seen = requests.clone();
+        thread::spawn(move || {
+            while !opened.exists() {
+                thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let listener = UnixListener::bind(&socket).unwrap();
+            let asked = seen.clone();
+            serve(&listener, &seen, &move |request, conn| match request["cmd"].as_str() {
+                Some("up") => starts_checkout(request, conn),
+                // The window takes one more try to load.
+                _ if asked.lock().unwrap().len() == 1 => conn.fail(json!({ "code": "not_ready", "message": "Auxin is still opening" })),
+                _ => conn.ok(json!({ "workspace": null })),
+            });
+        });
+        let (code, shown) = in_a_terminal(installed(&dir.0, &["up", "checkout"]), "\n");
+        assert_eq!(code, Some(0), "{shown}");
+        assert!(shown.contains("Opening Auxin…"), "{shown}");
+        assert!(shown.ends_with("3 services are ready.\n"), "{shown}");
+        let asked: Vec<Value> = requests.lock().unwrap().iter().map(|r| r["cmd"].clone()).collect();
+        assert_eq!(asked, ["status", "status", "up"]);
+        if cfg!(target_os = "macos") {
+            assert_eq!(std::fs::read_to_string(dir.0.join("opened")).unwrap(), "-b io.github.venkey-doki.auxin\n");
+        }
+    }
+
+    #[test]
+    fn a_failed_open_says_so() {
+        let dir = Dir::new();
+        install_with_a_fake_app(&dir.0);
+        for name in ["open", "auxin"] {
+            std::fs::remove_file(dir.0.join(name)).unwrap();
+        }
+        let (code, shown) = in_a_terminal(installed(&dir.0, &["up"]), "y\n");
+        assert_eq!(code, Some(2));
+        assert!(shown.contains("error: Couldn't open Auxin. Open it yourself and try again."), "{shown}");
+    }
+}
