@@ -397,8 +397,10 @@ export function withOtelEnv(env: [string, string][], name: string, port: number 
   return [...env, ...add.filter(([k]) => !env.some(([x]) => x === k))];
 }
 
-/** In the order the SDKs prefer them. */
+/** In the order the Python SDK prefers them. It never reads the last. */
 const LANGFUSE_URLS = ["LANGFUSE_BASE_URL", "LANGFUSE_HOST", "LANGFUSE_BASEURL"];
+/** The same for the JavaScript SDK, which never reads LANGFUSE_HOST. If only that is set, the service's code may read it. */
+const LANGFUSE_URLS_JS = ["LANGFUSE_BASE_URL", "LANGFUSE_BASEURL", "LANGFUSE_HOST"];
 const LANGFUSE_KEYS = ["LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"];
 
 function langfuseState(d: DetectedService, o: ServiceOverride): Pick<Service, "langfuse" | "langfuseUrl"> {
@@ -414,7 +416,7 @@ function langfuseState(d: DetectedService, o: ServiceOverride): Pick<Service, "l
 function ownLangfuseUrl(d: DetectedService, o: ServiceOverride): string | undefined {
   // A variable set here replaces the same one from .env or the shell, and no other.
   const own = [...(o.env ?? []), ...(d.langfuseUrls ?? [])];
-  const set = LANGFUSE_URLS.map((k) => own.find(([x]) => x.trim() === k)?.[1].trim()).find(Boolean);
+  const set = (d.langfuseJs ? LANGFUSE_URLS_JS : LANGFUSE_URLS).map((k) => own.find(([x]) => x.trim() === k)?.[1].trim()).find(Boolean);
   try {
     // Without an address, every SDK version uses Langfuse's cloud.
     const url = new URL(set ?? "https://cloud.langfuse.com");

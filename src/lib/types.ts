@@ -25,6 +25,8 @@ export interface DetectedService {
   otelServiceName?: string | null;
   /** Its dependencies include the Langfuse SDK. */
   langfuse?: boolean;
+  /** That is the JavaScript SDK, not the Python one. */
+  langfuseJs?: boolean;
   /** It has a Langfuse key of its own, in its `.env` or your shell. */
   langfuseKeys?: boolean;
   /** The Langfuse addresses from the same places, each with its variable. */

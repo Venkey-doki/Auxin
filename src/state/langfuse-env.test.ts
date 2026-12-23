@@ -190,6 +190,22 @@ describe("passing traces on to a service's own Langfuse", () => {
     expect(proxy.mock.calls).toEqual([["https://cloud.langfuse.com"]]);
   });
 
+  it("goes by the order of the SDK's language", async () => {
+    const host: [string, string] = ["LANGFUSE_HOST", "http://localhost:3000"];
+    const baseurl: [string, string] = ["LANGFUSE_BASEURL", "https://us.cloud.langfuse.com"];
+    const url = (langfuseJs: boolean, ...langfuseUrls: [string, string][]) => service({ langfuseKeys: true, langfuseJs, langfuseUrls }, {}).langfuseUrl;
+    // The JavaScript SDKs never read LANGFUSE_HOST, and the Python ones never read LANGFUSE_BASEURL.
+    expect(url(true, host, baseurl)).toBe("https://us.cloud.langfuse.com");
+    expect(url(false, host, baseurl)).toBe("http://localhost:3000");
+    // Both read this one first.
+    for (const js of [true, false]) expect(url(js, host, baseurl, ["LANGFUSE_BASE_URL", "http://first.example"])).toBe("http://first.example");
+    // Nothing else is set, so the service's own code may be what reads it.
+    expect(url(true, host)).toBe("http://localhost:3000");
+
+    await startedWith({ langfuseKeys: true, langfuseJs: true, langfuseUrls: [baseurl] }, { langfuse: "proxy", env: [host] });
+    expect(proxy.mock.calls).toEqual([["https://us.cloud.langfuse.com"]]);
+  });
+
   it("knows where a service's traces go", () => {
     const url = (address?: string, env: [string, string][] = []) =>
       service({ langfuseKeys: true, langfuseUrls: address ? at(address) : [] }, { env }).langfuseUrl;

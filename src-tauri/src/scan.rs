@@ -37,6 +37,8 @@ pub struct DetectedService {
     pub otel_service_name: Option<String>,
     /// Depends on the Langfuse SDK.
     pub langfuse: bool,
+    /// That is the JavaScript SDK, which prefers other address variables than the Python one.
+    pub langfuse_js: bool,
     /// It has a Langfuse key of its own, so Auxin leaves its Langfuse setup alone.
     /// Only whether one exists: the value never leaves this file.
     pub langfuse_keys: bool,
@@ -149,6 +151,7 @@ fn detect(dir: &Path) -> Option<DetectedService> {
 
     let kind = b.kind?;
     let default_command = b.suggestions.first().map(|s| s.command.clone());
+    let langfuse_js = has_node_dep(dir, |n| n == "langfuse" || n.starts_with("@langfuse/"));
     let path = dir.to_string_lossy().into_owned();
     Some(DetectedService {
         id: path.clone(),
@@ -163,7 +166,8 @@ fn detect(dir: &Path) -> Option<DetectedService> {
         otel: uses_otel(dir),
         otel_endpoint: ["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"].iter().any(|k| env_var(dir, k).is_some()),
         otel_service_name: env_var(dir, "OTEL_SERVICE_NAME"),
-        langfuse: uses_langfuse(dir),
+        langfuse: langfuse_js || manifest_mentions(dir, |name| is_python_manifest(name).then_some("langfuse")),
+        langfuse_js,
         langfuse_keys: LANGFUSE_KEYS.iter().any(|k| env_var(dir, k).is_some()),
         langfuse_urls: langfuse_urls(|k| env_var(dir, k)),
     })
@@ -195,11 +199,6 @@ fn uses_otel(dir: &Path) -> bool {
             n if n.ends_with(".csproj") => Some("opentelemetry"),
             _ => None,
         })
-}
-
-/// Looks for the Langfuse SDK, which exists for JavaScript and Python, in the same places.
-fn uses_langfuse(dir: &Path) -> bool {
-    has_node_dep(dir, |n| n == "langfuse" || n.starts_with("@langfuse/")) || manifest_mentions(dir, |name| is_python_manifest(name).then_some("langfuse"))
 }
 
 fn has_node_dep(dir: &Path, wanted: impl Fn(&str) -> bool) -> bool {
@@ -530,10 +529,24 @@ mod tests {
             ("plain/package.json", r#"{"scripts":{"dev":"node ."},"dependencies":{"langfuse-lookalike":"1"},"description":"no langfuse here"}"#),
             ("planner/requirements.txt", "fastapi\nLangfuse[openai]>=3\n"),
             ("rag/pyproject.toml", "[project]\ndependencies = [\"langfuse>=4\"]\n"),
+            // Its kind is "procfile", which doesn't say the language.
+            ("web/Procfile", "web: node .\n"),
+            ("web/package.json", r#"{"dependencies":{"@langfuse/otel":"^6"}}"#),
             ("worker/requirements.txt", "fastapi\n"),
         ]);
-        let langfuse: Vec<(&str, bool)> = found.iter().map(|s| (s.name.as_str(), s.langfuse)).collect();
-        assert_eq!(langfuse, [("agent", true), ("chat", true), ("plain", false), ("planner", true), ("rag", true), ("worker", false)]);
+        let langfuse: Vec<(&str, bool, bool)> = found.iter().map(|s| (s.name.as_str(), s.langfuse, s.langfuse_js)).collect();
+        assert_eq!(
+            langfuse,
+            [
+                ("agent", true, true),
+                ("chat", true, true),
+                ("plain", false, false),
+                ("planner", true, false),
+                ("rag", true, false),
+                ("web", true, true),
+                ("worker", false, false),
+            ]
+        );
     }
 
     #[test]
