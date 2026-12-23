@@ -582,13 +582,16 @@ function toStep(n: Node, parent: JourneyStep | null, spans: Span[]): JourneyStep
 }
 
 /**
- * What asking a queue for messages came to. A worker asks all day, so only a span that knows of a message proves one:
- * by its id, how many there were, or a link to whoever sent it.
+ * What asking a queue for messages came to. If a span has their number, that says it. Otherwise a consumer's span is
+ * there because a message came. SQS is the exception: it's asked all day, and its libraries have such a span for every
+ * request. That one, like a client's, has to know of a message: by its id or a link to whoever sent it.
  */
 function asked(n: Node, spans: Span[]): Pick<About, "kind" | "text"> {
-  const counts = spans.map((s) => reader(s)("messaging.batch.message_count"));
-  if (spans.some((s) => s.links.length || reader(s)("messaging.message.id")) || counts.some((c) => Number(c) > 0)) return n;
-  return { kind: "called", text: `asked ${n.target ? nameOf(n.target) : "a queue"} for messages${counts.includes("0") ? ", got none" : ""}` };
+  const counts = spans.map((s) => reader(s)("messaging.batch.message_count")).filter(Boolean);
+  const isHanded = n.span.kind === "consumer" && n.target?.tech !== "sqs";
+  const hasMessage = counts.length ? counts.some((c) => Number(c) > 0) : isHanded || spans.some((s) => s.links.length || reader(s)("messaging.message.id"));
+  if (hasMessage) return n;
+  return { kind: "called", text: `asked ${n.target ? nameOf(n.target) : "a queue"} for messages${counts.length ? ", got none" : ""}` };
 }
 
 /** The time a message spent in its queue, if any. */

@@ -202,6 +202,25 @@ describe("asking a queue", () => {
     );
     expect(only({ ...asked, links: [{ traceId: T2, spanId: "send" }] }).kind).toBe("picked-up");
   });
+
+  // Python's libraries, for messages without an id from a sender without traces. They call it "receive" only once a message is there.
+  it.each([
+    ["pika and aio-pika", "emails receive", { "messaging.system": "rabbitmq" }, "RabbitMQ"],
+    ["confluent-kafka's consume()", "recv", { "messaging.system": "kafka" }, "Kafka"],
+  ])("isn't what a worker does that is handed a message: %s", (_, name, system, tech) => {
+    const receive = { "messaging.destination": "emails", "messaging.operation": "receive" };
+    const p: Part = { name, kind: "consumer", service: "billing-worker", attributes: { ...system, ...receive } };
+    const message = { kind: "picked-up", text: `picked up a message from "emails" (${tech})` };
+    expect(only(p)).toMatchObject({ ...message, state: "ok" });
+    // Its handler failed, not the queue.
+    expect(only({ ...p, status: "error", statusMessage: "no such address" })).toMatchObject({ ...message, state: "error", error: "no such address" });
+    // Unless it says that there was none.
+    expect(only({ ...p, attributes: { ...p.attributes, "messaging.batch.message_count": "0" } }).text).toBe(`asked "emails" (${tech}) for messages, got none`);
+  });
+
+  it("by a call that doesn't say what it got isn't told as a message", () => {
+    expect(only(kafka("poll"))).toMatchObject({ kind: "called", text: 'asked "orders" (Kafka) for messages' });
+  });
 });
 
 describe("journey wording", () => {
