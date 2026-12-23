@@ -119,8 +119,7 @@ const SCHEMES: &[(&str, &str, &str, Option<u16>)] = &[
 ];
 const KAFKA: (&str, &str, &str, Option<u16>) = ("kafka", "queue", "kafka", Some(9092));
 
-const SECRET_WORDS: &[&str] =
-    &["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN", "API_KEY", "APIKEY", "ACCESS_KEY", "PRIVATE_KEY", "CREDENTIAL", "AUTHORIZATION"];
+const SECRET_WORDS: &[&str] = &["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN", "APIKEY", "ACCESSKEY", "PRIVATEKEY", "CREDENTIAL", "AUTHORIZATION"];
 pub(crate) const MASK: &str = "••••••";
 
 pub fn discover(root: &Path, services: &[ServiceRef], code_scan: bool) -> Discovery {
@@ -650,7 +649,7 @@ fn strip_userinfo(s: &str) -> String {
 
 pub(crate) fn is_secret_key(key: &str) -> bool {
     let k: String = key.to_ascii_uppercase().chars().filter(|c| !matches!(c, '_' | '-' | '.')).collect();
-    SECRET_WORDS.iter().any(|w| k.contains(&w.replace('_', "")))
+    SECRET_WORDS.iter().any(|w| k.contains(w))
 }
 
 fn mask_secret_values(s: &str) -> String {
@@ -698,17 +697,22 @@ fn mask_secret_values(s: &str) -> String {
 /// delimiter, or before a space that starts the next `key=` (so `Bearer abc` and
 /// `two words` are masked whole, but `PASSWORD=x url=…` keeps `url=…`).
 fn unquoted_end(s: &str, from: usize) -> usize {
-    let line = s[from..].find(['\n', '\r', ',', '}', ']', '&', ';', '"', '\'']).map_or(s.len(), |e| from + e);
     let mut end = from;
-    for word in s[from..line].split_inclusive(char::is_whitespace) {
-        let w = word.trim();
+    // Never looks further than the value goes: a line can be megabytes long, and full of keys.
+    for part in s[from..].split_inclusive(char::is_whitespace) {
+        let delimiter = part.find(['\n', '\r', ',', '}', ']', '&', ';', '"', '\'']);
+        let part = &part[..delimiter.unwrap_or(part.len())];
+        let w = part.trim();
         let k = w.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))).unwrap_or(w.len());
         // `key=…`, or `key:` on its own (`user:pass` and `https://…` are part of the value).
         let next_key = end > from && k > 0 && (w[k..].starts_with('=') || w[k..] == *":");
         if next_key {
             break;
         }
-        end += word.len();
+        end += part.len();
+        if delimiter.is_some() {
+            break;
+        }
     }
     from + s[from..end].trim_end().len()
 }
@@ -811,6 +815,15 @@ mod tests {
         // Untouched: no secret key, no userinfo; idempotent.
         assert_eq!(redact("API_URL=http://localhost:8000"), "API_URL=http://localhost:8000");
         assert_eq!(redact(&redact("PASSWORD=x url=redis://:p@h")), "PASSWORD=•••••• url=redis://••••@h");
+    }
+
+    #[test]
+    fn redacting_a_long_line_of_secrets_is_fast() {
+        // A prompt or a page can be one long line.
+        let line = "token: a ".repeat(20_000);
+        let started = std::time::Instant::now();
+        assert_eq!(redact(&line), "token: •••••• ".repeat(20_000));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
     }
 
     #[test]

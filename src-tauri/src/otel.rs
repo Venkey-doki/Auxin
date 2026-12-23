@@ -747,8 +747,8 @@ async fn handle(state: Arc<OtelState>, req: Request<Incoming>) -> Result<Respons
         (&Method::POST, _) if from_browser => StatusCode::FORBIDDEN,
         (&Method::POST, "/v1/traces" | LANGFUSE_TRACES | "/v1/metrics" | "/v1/logs") if !otlp => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         (&Method::POST, STARTS) if !json => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        (&Method::POST, "/v1/traces" | LANGFUSE_TRACES) => store(&state, req, |body, gzip| decode(body, json, gzip)).await,
-        (&Method::POST, STARTS) => store(&state, req, decode_starts).await,
+        (&Method::POST, "/v1/traces" | LANGFUSE_TRACES) => store(state, req, move |body, gzip| decode(body, json, gzip)).await,
+        (&Method::POST, STARTS) => store(state, req, decode_starts).await,
         // Accepted and dropped so exporters configured for all signals don't log errors.
         (&Method::POST, "/v1/metrics" | "/v1/logs") => StatusCode::OK,
         _ => StatusCode::NOT_FOUND,
@@ -759,14 +759,22 @@ async fn handle(state: Arc<OtelState>, req: Request<Incoming>) -> Result<Respons
     Ok(Response::builder().status(code).header(header::CONTENT_TYPE, ctype).body(Full::new(body)).unwrap())
 }
 
-/// Adds the spans that `decode` finds in a request's body, which it is also told whether to unzip.
-async fn store(state: &OtelState, req: Request<Incoming>, decode: impl Fn(&[u8], bool) -> Result<Vec<Span>, StatusCode>) -> StatusCode {
-    match receive(req).await.and_then(|(body, gzip)| decode(&body, gzip)) {
-        Ok(spans) => {
-            state.insert_new(spans);
-            StatusCode::OK
-        }
-        Err(code) => code,
+/// Adds the spans that `decode` finds in a request's body, which it is also told whether to unzip. On another thread:
+/// a long prompt takes a while to mask, and the store can be busy.
+async fn store(
+    state: Arc<OtelState>,
+    req: Request<Incoming>,
+    decode: impl FnOnce(&[u8], bool) -> Result<Vec<Span>, StatusCode> + Send + 'static,
+) -> StatusCode {
+    let (body, gzip) = match receive(req).await {
+        Ok(received) => received,
+        Err(code) => return code,
+    };
+    let stored = tauri::async_runtime::spawn_blocking(move || decode(&body, gzip).map(|spans| state.insert_new(spans))).await;
+    match stored {
+        Ok(Ok(())) => StatusCode::OK,
+        Ok(Err(code)) => code,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
@@ -1188,6 +1196,34 @@ pub(crate) mod tests {
         let mut head = [0; 12];
         s.read_exact(&mut head).unwrap();
         assert_eq!(&head, b"HTTP/1.1 413");
+    }
+
+    #[test]
+    fn traces_that_take_long_keep_nothing_else_waiting() {
+        let (state, port) = start(&[0]);
+        let request = |path: &str, body: &[u8]| {
+            let mut s = std::net::TcpStream::connect(("127.0.0.1", port.unwrap())).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(s, "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+            s.write_all(body).unwrap();
+            s
+        };
+        let answer = |mut s: std::net::TcpStream| {
+            let mut head = [0; 12];
+            s.read_exact(&mut head).map(|()| String::from_utf8_lossy(&head).into_owned())
+        };
+        let held = state.hold();
+        // More than the runtime has threads.
+        let traces = sample().encode_to_vec();
+        let slow: Vec<_> = (0..2 * std::thread::available_parallelism().unwrap().get()).map(|_| request("/v1/traces", &traces)).collect();
+        std::thread::sleep(Duration::from_millis(200));
+        let other = answer(request("/v1/metrics", &[]));
+        drop(held);
+        assert_eq!(other.unwrap(), "HTTP/1.1 200");
+        for s in slow {
+            assert_eq!(answer(s).unwrap(), "HTTP/1.1 200");
+        }
+        assert_eq!(state.status().spans, 6);
     }
 
     #[test]
