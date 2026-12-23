@@ -119,26 +119,27 @@ function Recent({ port }: { port: number }) {
 
 /** `latest` is its line in the list now, if it still has one. */
 function OpenedTrace({ trace, latest, onClose }: { trace: TraceSummary; latest?: TraceSummary; onClose: () => void }) {
-  const [spans, setSpans] = useState<Span[]>();
+  /** What was read, and how many spans the trace had then. */
+  const [{ spans, total }, setRead] = useState<{ spans?: Span[]; total: number }>({ total: 0 });
   const [error, setError] = useState<string>();
   const id = trace.traceId;
+  const now = latest ?? trace;
   // Spans can hold whole prompts, so they are read again only when the list says that something changed.
-  const version = latest && [latest.spans, latest.durationMs, latest.error].join();
   useEffect(() => {
     let gone = false;
     api.otelSpans([id]).then(
-      (read) => !gone && setSpans((before = []) => mergeSpans(before, read)),
+      (read) => !gone && setRead((before) => ({ spans: mergeSpans(before.spans ?? [], read), total: now.spans })),
       (e) => !gone && setError(String(e)),
     );
     return () => {
       gone = true;
     };
-  }, [id, version]);
+  }, [id, now.spans, now.durationMs, now.error]);
 
   return (
     <section className="flex min-h-0 min-w-0 flex-col border-t border-line @[860px]:border-t-0 @[860px]:border-l" aria-label="Opened trace">
       <div className="flex h-11 flex-none items-center gap-2 border-b border-line pr-3 pl-4">
-        <span className="truncate font-semibold">{(latest ?? trace).rootName || "unnamed"}</span>
+        <span className="truncate font-semibold">{now.rootName || "unnamed"}</span>
         <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg-3 select-text">{id}</span>
         <IconButton label="Close trace" onClick={onClose}>
           <X />
@@ -146,7 +147,14 @@ function OpenedTrace({ trace, latest, onClose }: { trace: TraceSummary; latest?:
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {spans?.length ? (
-          <TraceView spans={spans} traceId={id} />
+          <>
+            {total > spans.length && (
+              <p className="border-b border-line px-4 py-2 text-xs text-fg-3">
+                Shows {spans.length} of {total} spans: failed work first, then the earliest.
+              </p>
+            )}
+            <TraceView spans={spans} traceId={id} />
+          </>
         ) : error ? (
           <p className="px-4 py-3 text-sm text-bad-soft">Couldn't read this trace: {error}</p>
         ) : (

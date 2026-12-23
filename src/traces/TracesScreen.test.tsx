@@ -229,6 +229,16 @@ describe("recent traces", () => {
     expect(text()).toContain("INSERT orders");
   });
 
+  it("says when an opened trace is more than it shows", async () => {
+    api.otelRecent.mockResolvedValue([summary({ spans: 2 }), summary({ traceId: B, rootName: "queue mails", spans: 301, error: true })]);
+    api.otelSpans.mockImplementation(async ([traceId]: string[]) => [span({ traceId, spanId: "one" }), span({ traceId, spanId: "two", status: "error" })]);
+    await mount(<TracesScreen />);
+    await click("POST /orders");
+    expect(text()).not.toContain("Shows");
+    await click("queue mails");
+    expect(text()).toContain("Shows 2 of 301 spans");
+  });
+
   it("shows the trace clicked last, whichever answer comes first", async () => {
     api.otelRecent.mockResolvedValue([summary({}), summary({ traceId: B, rootName: "nightly report" })]);
     let answerA = (_: Span[]) => {};

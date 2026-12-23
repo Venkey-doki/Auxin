@@ -70,6 +70,7 @@ export interface TraceSummary {
   startMs: number;
   /** Until the last of its work ended. */
   durationMs: number;
+  /** All of them, also when that is more than opening it shows. */
   spans: number;
   /** Any of its spans failed. */
   error: boolean;
