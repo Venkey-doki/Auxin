@@ -17,6 +17,7 @@ type ObservedNode = NonNullable<Observation["node"]>;
 
 /** This machine: the names discovery knows (deps.rs), IPv6, and a socket's path. */
 const LOCAL = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|host\.docker\.internal|\[?::1\]?|\/.*)$/i;
+export const isLocal = (host = "") => LOCAL.test(host);
 
 /** Libraries leave out the usual port. Discovery's (topology.rs), and some it doesn't look for. */
 const PORTS: Record<string, number> = {
@@ -43,7 +44,7 @@ interface Address {
 }
 
 function address(host: string | undefined, port: number | undefined, tech: string | undefined): Address | undefined {
-  return host ? { host: LOCAL.test(host) ? "localhost" : host.toLowerCase(), port: port || PORTS[tech ?? ""] } : undefined;
+  return host ? { host: isLocal(host) ? "localhost" : host.toLowerCase(), port: port || PORTS[tech ?? ""] } : undefined;
 }
 
 function parseAddress(endpoint: string | undefined, tech: string | undefined): Address | undefined {

@@ -210,8 +210,8 @@ describe("a service without OpenTelemetry", () => {
       [T1],
     );
 
-  it("that was called is named, with how to add it", async () => {
-    await render(call("localhost"), "done");
+  it.each(["localhost", "127.0.0.1", "[::1]", "host.docker.internal"])("that was called at %s is named, with how to add it", async (server) => {
+    await render(call(server), "done");
     expect(notes()[0].textContent).toContain("Auxin found no OpenTelemetry in mailer, so what it did here isn't shown.");
     await press("How to show it");
     expect(host.querySelector("pre")!.textContent).toContain("opentelemetry-bootstrap -a install");

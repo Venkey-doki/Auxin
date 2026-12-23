@@ -10,7 +10,7 @@ import { traceHealth } from "../traces/health";
 import { findGaps, TAKES, type Gap } from "./gaps";
 import { cacheCommand, type JourneyStep, type JourneyTarget } from "./journey";
 import { reader } from "./spans";
-import { resolveTarget } from "./targets";
+import { isLocal, resolveTarget } from "./targets";
 import type { JourneyState } from "./watch";
 
 interface Around {
@@ -72,8 +72,6 @@ export function useGaps(steps: JourneyStep[], state?: JourneyState): Gap[] {
     });
   }, [isOver, steps, found, services, runtime, nodes, edges]);
 }
-
-const isLocal = (host = "") => /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[?::1\]?)$/i.test(host);
 
 /** Stands under the step where the trail ends. The lines show when asked for, because one comes for the journey. */
 export function GapNote({ gap, className, indent, open, onToggle }: GapNoteProps) {
