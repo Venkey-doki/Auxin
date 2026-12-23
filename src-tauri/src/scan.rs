@@ -408,36 +408,34 @@ fn find_venv(dir: &Path) -> Option<PathBuf> {
     fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.is_dir() && is_venv(p))
 }
 
+/// The service's own env files, most specific first.
+const ENV_FILES: [&str; 3] = [".env.local", ".env.development", ".env"];
+
 /// A non-empty `KEY=value` from the service's own env files, most specific file first.
 fn env_var(dir: &Path, key: &str) -> Option<String> {
-    for f in [".env.local", ".env.development", ".env"] {
-        let Some(text) = read(&dir.join(f)) else { continue };
-        for line in text.lines() {
-            let line = line.trim().trim_start_matches("export ");
-            if let Some(v) = line.strip_prefix(key).and_then(|r| r.strip_prefix('=')) {
-                let v = v.trim().trim_matches('"').trim_matches('\'');
-                if !v.is_empty() {
-                    return Some(v.to_string());
-                }
-            }
-        }
+    ENV_FILES.iter().find_map(|f| {
+        let text = read(&dir.join(f))?;
+        // Loaders keep the last of two.
+        let value = text.lines().rev().find_map(|l| env_value(l, key))?;
+        (!value.is_empty()).then(|| value.to_string())
+    })
+}
+
+/// The value if `line` sets `key`, read as `.env` loaders do: there may be spaces around the `=`,
+/// quotes around the value and a comment after it.
+fn env_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let line = line.trim().trim_start_matches("export ").trim_start();
+    let value = line.strip_prefix(key)?.trim_start().strip_prefix('=')?.trim_start();
+    if let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+        return value.split(quote).nth(1);
     }
-    None
+    let mut before_hash = value.match_indices('#').map(|(i, _)| &value[..i]);
+    let end = before_hash.find(|v| v.is_empty() || v.ends_with(char::is_whitespace)).unwrap_or(value);
+    Some(end.trim_end())
 }
 
 fn port_from_env_file(dir: &Path) -> Option<u16> {
-    for f in [".env.local", ".env.development", ".env"] {
-        let Some(text) = read(&dir.join(f)) else { continue };
-        for line in text.lines() {
-            let line = line.trim().trim_start_matches("export ");
-            if let Some(v) = line.strip_prefix("PORT=")
-                && let Ok(port) = v.trim().trim_matches('"').trim_matches('\'').parse()
-            {
-                return Some(port);
-            }
-        }
-    }
-    None
+    ENV_FILES.iter().find_map(|f| read(&dir.join(f))?.lines().rev().find_map(|l| env_value(l, "PORT")?.parse().ok()))
 }
 
 #[cfg(test)]
@@ -554,6 +552,47 @@ mod tests {
         assert_eq!(own, [("both", true, Some("http://langfuse.example")), ("half", true, None), ("template", false, Some("http://localhost:3000"))]);
         let sent = serde_json::to_string(&found).unwrap();
         assert!(!sent.contains("pk-1") && !sent.contains("sk-1"), "{sent}");
+    }
+
+    /// The .env blocks from Langfuse's own docs, and other ways of writing one that dotenv, Node and
+    /// python-dotenv all read the same.
+    #[test]
+    fn reads_env_files_as_their_loaders_do() {
+        let dir = workspace(&[
+            (
+                ".env",
+                r#"LANGFUSE_SECRET_KEY = "sk-lf-1"
+LANGFUSE_PUBLIC_KEY="pk-lf-1" # from the project's settings
+LANGFUSE_BASE_URL = "https://us.cloud.langfuse.com" # US region
+LANGFUSE_HOST=http://localhost:3000	# local
+export   OTEL_SERVICE_NAME = 'team #1' # quoted
+TWICE=first
+TWICE=second
+CLEARED=first
+CLEARED=
+COMMENT_ONLY= # your key here
+QUOTED_EMPTY = "" # your key here
+HASH_INSIDE=a#b
+KEY_LONGER = 1
+PORT = 4000 # local
+"#,
+            ),
+            (".env.local", "CLEARED=\nPORT=\n"),
+        ]);
+        let var = |key: &str| env_var(dir.path(), key);
+        let some = |v: &str| Some(v.to_string());
+        assert_eq!(var("LANGFUSE_SECRET_KEY"), some("sk-lf-1"));
+        assert_eq!(var("LANGFUSE_PUBLIC_KEY"), some("pk-lf-1"));
+        assert_eq!(var("LANGFUSE_BASE_URL"), some("https://us.cloud.langfuse.com"));
+        assert_eq!(var("LANGFUSE_HOST"), some("http://localhost:3000"));
+        assert_eq!(var("OTEL_SERVICE_NAME"), some("team #1"));
+        assert_eq!(var("TWICE"), some("second"));
+        // The one they differ on: dotenv and Node end the value at any #, python-dotenv only after a space.
+        assert_eq!(var("HASH_INSIDE"), some("a#b"));
+        for unset in ["CLEARED", "COMMENT_ONLY", "QUOTED_EMPTY", "KEY", "MISSING"] {
+            assert_eq!(var(unset), None, "{unset}");
+        }
+        assert_eq!(port_from_env_file(dir.path()), Some(4000));
     }
 
     #[test]
