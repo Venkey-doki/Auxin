@@ -9,6 +9,7 @@ import { IconButton } from "./components/ui";
 import { FlowScreen } from "./flows/FlowScreen";
 import { MapScreen } from "./map/MapScreen";
 import { initFlowsSync } from "./flows/store";
+import { TracesScreen } from "./traces/TracesScreen";
 import { boot, dismissToast, navigate, selectServices, setPalette, toggleSidebar, useStore } from "./state/store";
 
 let booted = false;
@@ -61,6 +62,7 @@ export default function App() {
           {view.type === "group" && <GroupView id={view.id} />}
           {view.type === "flow" && <FlowScreen path={view.id} />}
           {view.type === "map" && <MapScreen />}
+          {view.type === "traces" && <TracesScreen />}
         </Boundary>
       </main>
       <CommandPalette />

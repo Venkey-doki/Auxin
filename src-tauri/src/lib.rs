@@ -139,6 +139,18 @@ fn otel_spans(otel: State<'_, Arc<otel::OtelState>>, trace_ids: Vec<String>) -> 
     otel.spans_for(&trace_ids)
 }
 
+/// The newest traces, summed up. Work a message led to is part of its sender's.
+#[tauri::command]
+fn otel_recent(otel: State<'_, Arc<otel::OtelState>>, limit: usize) -> Vec<otel::TraceSummary> {
+    otel.recent(limit)
+}
+
+/// When each service's last spans arrived, by the name in its spans.
+#[tauri::command]
+fn otel_last_seen(otel: State<'_, Arc<otel::OtelState>>) -> std::collections::HashMap<String, f64> {
+    otel.last_seen()
+}
+
 /// Off the main thread: Windows takes the whole timeout to report a closed port, and a group start asks often.
 #[tauri::command]
 async fn check_port(port: u16) -> bool {
@@ -249,7 +261,9 @@ pub fn run() {
             sample_connections,
             langfuse_proxy,
             otel_status,
-            otel_spans
+            otel_spans,
+            otel_recent,
+            otel_last_seen
         ])
         .build(tauri::generate_context!())
         .expect("error while building Auxin");

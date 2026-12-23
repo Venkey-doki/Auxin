@@ -25,11 +25,11 @@ function svc(name: string, kind: string, framework: string | null, cmd: string, 
 }
 
 const SERVICES: DetectedService[] = [
-  svc("api-gateway", "node", "Express", "npm run dev"),
-  svc("auth-service", "node", "NestJS", "npm run start:dev"),
-  svc("billing-worker", "python", "FastAPI", "python main_local.py", { venv: `${ROOT}/billing-worker/.venv`, portHint: 8081 }),
-  svc("queue-router", "node", null, "npm run dev"),
-  svc("pricing-model", "python", "FastAPI", "make dev", { venv: `${ROOT}/pricing-model/.venv` }),
+  svc("api-gateway", "node", "Express", "npm run dev", { otel: true }),
+  svc("auth-service", "node", "NestJS", "npm run start:dev", { otel: true }),
+  svc("billing-worker", "python", "FastAPI", "python main_local.py", { venv: `${ROOT}/billing-worker/.venv`, portHint: 8081, otel: true }),
+  svc("queue-router", "node", null, "npm run dev", { otel: true }),
+  svc("pricing-model", "python", "FastAPI", "make dev", { venv: `${ROOT}/pricing-model/.venv`, otel: true, otelEndpoint: true }),
   svc("db-migrations", "node", "Express", "npm run dev"),
   svc("web-console", "node", "Vite", "npm run dev"),
 ];
@@ -109,6 +109,7 @@ function startFake(id: string, command: string) {
         if (live.get(id) !== p) return clearInterval(tick);
         const ms = Math.round(Math.random() * 180 + 4);
         log(id, `\u001b[2m${new Date().toISOString()}\u001b[22m GET /health 200 ${ms}ms`);
+        if (SERVICES.some((s) => s.name === name && s.otel)) recordSpans(hex(32), null, name, "GET", "/health", Math.random() < 0.15 ? "error" : "unset");
       },
       1800 + Math.random() * 1500,
     );
@@ -194,9 +195,10 @@ type MockSpan = {
   links: [];
 };
 const spans = new Map<string, MockSpan[]>();
+const lastSeen: Record<string, number> = {};
 const hex = (n: number) => Array.from({ length: n }, () => Math.floor(Math.random() * 16).toString(16)).join("");
 
-function recordSpans(traceId: string, parent: string, service: string, method: string, path: string) {
+function recordSpans(traceId: string, parent: string | null, service: string, method: string, path: string, status = "unset") {
   const t = Date.now();
   const root: MockSpan = {
     traceId,
@@ -207,7 +209,7 @@ function recordSpans(traceId: string, parent: string, service: string, method: s
     service,
     startMs: t,
     durationMs: 180,
-    status: "unset",
+    status,
     statusMessage: null,
     attributes: [
       ["http.request.method", method],
@@ -220,6 +222,7 @@ function recordSpans(traceId: string, parent: string, service: string, method: s
   (downstream[service] ?? []).forEach((next, i) => {
     const call: MockSpan = {
       ...root,
+      status: "unset",
       spanId: hex(16),
       parentSpanId: root.spanId,
       name: `GET ${next}`,
@@ -243,6 +246,25 @@ function recordSpans(traceId: string, parent: string, service: string, method: s
     });
   });
   spans.set(traceId, [...(spans.get(traceId) ?? []), ...list]);
+  for (const s of list) lastSeen[s.service] = t;
+  if (spans.size > 200) spans.delete([...spans.keys()][0]);
+}
+
+/** Like the real one, except that it doesn't join a queue reader's trace to its sender's: it leaves the reader's out. */
+function recentTraces(limit: number) {
+  const own = [...spans.entries()].filter(([, list]) => !list.some((s) => s.links.length > 0));
+  return own
+    .slice(-limit)
+    .map(([traceId, list]) => ({
+      traceId,
+      rootName: list[0].name,
+      service: list[0].service,
+      startMs: list[0].startMs,
+      durationMs: Math.max(...list.map((s) => s.startMs + s.durationMs)) - list[0].startMs,
+      spans: list.length,
+      error: list.some((s) => s.status === "error"),
+    }))
+    .sort((a, b) => b.startMs - a.startMs);
 }
 
 /**
@@ -371,6 +393,10 @@ export function installMockBackend() {
           return { port: 4318, fallback: false, error: null, spans: [...spans.values()].flat().length };
         case "otel_spans":
           return a.traceIds.flatMap((id: string) => spans.get(id) ?? []);
+        case "otel_recent":
+          return recentTraces(a.limit);
+        case "otel_last_seen":
+          return { ...lastSeen };
         case "langfuse_proxy":
           return 50123;
         case "http_drop_jar":

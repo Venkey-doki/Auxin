@@ -1,0 +1,158 @@
+/**
+ * What the services did lately, whoever asked for it: a click in your own frontend, a
+ * scheduled job, a script. Flows show their own requests; this lists every trace that came in.
+ */
+import { CircleAlert, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { cx, IconButton, Seg, SegButton, TopBar } from "../components/ui";
+import { formatMs } from "../flows/parts";
+import { mergeSpans } from "../flows/watch";
+import { api, type Span, type TraceSummary } from "../lib/api";
+import { formatClock, SERVICE_COLORS } from "../lib/util";
+import { selectServices, serviceForSpan, useStore } from "../state/store";
+import { ServicesHealth } from "./health";
+import { usePolled } from "./poll";
+import { TraceView } from "./TraceView";
+
+const readRecent = () => api.otelRecent(100);
+
+export function TracesScreen() {
+  const otel = useStore((s) => s.otel);
+  const [tab, setTab] = useState<"recent" | "services">("recent");
+  return (
+    <>
+      <TopBar>
+        <h1 className="truncate text-lg font-semibold tracking-tight">Traces</h1>
+        <span className="flex-1" />
+        {otel?.port && (
+          <Seg label="Traces sections">
+            <SegButton active={tab === "recent"} onClick={() => setTab("recent")}>
+              Recent
+            </SegButton>
+            <SegButton active={tab === "services"} onClick={() => setTab("services")}>
+              Services
+            </SegButton>
+          </Seg>
+        )}
+      </TopBar>
+      {!otel?.port ? (
+        <div className="grid flex-1 place-items-center p-10">
+          <div className="max-w-[480px] text-center">
+            <h2 className="text-xl font-semibold tracking-tight">Auxin can't receive traces</h2>
+            <p className="mt-1.5 text-base text-fg-3 select-text">{otel?.error ?? "Its trace receiver isn't running."}</p>
+          </div>
+        </div>
+      ) : tab === "recent" ? (
+        <Recent port={otel.port} />
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <ServicesHealth port={otel.port} />
+        </div>
+      )}
+    </>
+  );
+}
+
+function Recent({ port }: { port: number }) {
+  const services = useStore(selectServices);
+  const recent = usePolled(readRecent);
+  const [opened, setOpened] = useState<TraceSummary | null>(null);
+  if (!recent) return null;
+  if (!recent.length && !opened)
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto pt-12">
+        <div className="mx-auto max-w-[480px] text-center">
+          <h2 className="text-xl font-semibold tracking-tight">No traces yet</h2>
+          <p className="mt-1.5 text-base text-fg-3">Requests, scheduled jobs and scripts show up here once a service sends Auxin traces of them.</p>
+        </div>
+        <ServicesHealth port={port} />
+      </div>
+    );
+
+  return (
+    <div className="@container min-h-0 flex-1">
+      {/* Side by side when there's room, else the opened trace goes below the list. */}
+      <div className={cx("grid h-full", opened && "grid-rows-[minmax(0,2fr)_minmax(0,3fr)] @[860px]:grid-cols-2 @[860px]:grid-rows-[minmax(0,1fr)]")}>
+        <div className="min-h-0 overflow-y-auto py-1.5" aria-label="Recent traces">
+          {recent.map((t) => {
+            const service = serviceForSpan(services, t.service);
+            const isOpen = opened?.traceId === t.traceId;
+            return (
+              <button
+                key={t.traceId}
+                onClick={() => setOpened(isOpen ? null : t)}
+                aria-expanded={isOpen}
+                title={new Date(t.startMs).toLocaleString()}
+                className={cx(
+                  "grid w-full grid-cols-[60px_minmax(0,1fr)_minmax(0,130px)_60px_60px] items-center gap-3 px-5 py-1.5 text-left text-sm hover:bg-surface-2",
+                  isOpen && "bg-surface-3 hover:bg-surface-3",
+                )}
+              >
+                <span className="font-mono text-xs text-fg-3">{formatClock(t.startMs).slice(0, 8)}</span>
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="truncate text-fg">{t.rootName || "unnamed"}</span>
+                  {t.error && (
+                    <span className="flex flex-none items-center gap-1 text-xs text-bad-soft">
+                      <CircleAlert className="size-3" aria-hidden /> Has errors
+                    </span>
+                  )}
+                </span>
+                <span className="flex min-w-0 items-center gap-1.5 text-fg-2">
+                  <span aria-hidden className="h-3 w-[3px] flex-none rounded-full" style={{ background: SERVICE_COLORS[service?.color ?? 9] }} />
+                  <span className="truncate">{service?.name ?? t.service}</span>
+                </span>
+                <span className="text-right text-xs text-fg-3">
+                  {t.spans} span{t.spans === 1 ? "" : "s"}
+                </span>
+                <span className="text-right font-mono text-xs text-fg-2">{formatMs(Math.round(t.durationMs))}</span>
+              </button>
+            );
+          })}
+        </div>
+        {opened && (
+          <OpenedTrace key={opened.traceId} trace={opened} latest={recent.find((t) => t.traceId === opened.traceId)} onClose={() => setOpened(null)} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** `latest` is its line in the list now, if it still has one. */
+function OpenedTrace({ trace, latest, onClose }: { trace: TraceSummary; latest?: TraceSummary; onClose: () => void }) {
+  const [spans, setSpans] = useState<Span[]>();
+  const [error, setError] = useState<string>();
+  const id = trace.traceId;
+  // Spans can hold whole prompts, so they are read again only when the list says that something changed.
+  const version = latest && [latest.spans, latest.durationMs, latest.error].join();
+  useEffect(() => {
+    let gone = false;
+    api.otelSpans([id]).then(
+      (read) => !gone && setSpans((before = []) => mergeSpans(before, read)),
+      (e) => !gone && setError(String(e)),
+    );
+    return () => {
+      gone = true;
+    };
+  }, [id, version]);
+
+  return (
+    <section className="flex min-h-0 min-w-0 flex-col border-t border-line @[860px]:border-t-0 @[860px]:border-l" aria-label="Opened trace">
+      <div className="flex h-11 flex-none items-center gap-2 border-b border-line pr-3 pl-4">
+        <span className="truncate font-semibold">{(latest ?? trace).rootName || "unnamed"}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg-3 select-text">{id}</span>
+        <IconButton label="Close trace" onClick={onClose}>
+          <X />
+        </IconButton>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {spans?.length ? (
+          <TraceView spans={spans} traceId={id} />
+        ) : error ? (
+          <p className="px-4 py-3 text-sm text-bad-soft">Couldn't read this trace: {error}</p>
+        ) : (
+          spans && <p className="px-4 py-3 text-sm text-fg-3">This trace is no longer kept. Newer ones took its place.</p>
+        )}
+      </div>
+    </section>
+  );
+}

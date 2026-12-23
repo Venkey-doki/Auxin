@@ -3,6 +3,7 @@
 //! read them back by trace id. The Langfuse SDKs send the same thing to a path of their own.
 //! gRPC (4317) is not served.
 
+use crate::process::now_ms;
 use crate::topology::{MASK, redact};
 use flate2::read::GzDecoder;
 use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
@@ -92,6 +93,23 @@ pub struct Status {
     pub spans: usize,
 }
 
+/// One line of the list of recent traces.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraceSummary {
+    pub trace_id: String,
+    /// The first span's name, and the service it came from.
+    pub root_name: String,
+    pub service: String,
+    pub start_ms: f64,
+    /// Until the last of its work ended, in the traces its messages led to as well.
+    pub duration_ms: f64,
+    /// How many spans opening it shows.
+    pub spans: usize,
+    /// Any of them failed.
+    pub error: bool,
+}
+
 /// The store, and a lock that lets one batch in at a time.
 #[derive(Default)]
 pub struct OtelState(Mutex<Store>, Mutex<()>);
@@ -104,6 +122,8 @@ struct Store {
     order: VecDeque<String>,
     /// Trace id → stored traces with a span that links to it.
     linked_from: HashMap<String, HashSet<String>>,
+    /// Service name → when its last spans arrived, in ms since the epoch. Outlives the spans.
+    last_seen: HashMap<String, f64>,
     /// What `traces` takes in memory: the sum of `Span::bytes`.
     bytes: usize,
 }
@@ -145,8 +165,9 @@ impl OtelState {
 
     fn insert(&self, spans: Vec<Span>) {
         let mut g = self.0.lock().unwrap();
-        let Store { status, traces, order, linked_from, bytes } = &mut *g;
+        let Store { status, traces, order, linked_from, last_seen, bytes } = &mut *g;
         for span in spans {
+            last_seen.insert(span.service.clone(), now_ms() as f64);
             *bytes += span.bytes();
             for link in &span.links {
                 linked_from.entry(link.trace_id.clone()).or_default().insert(span.trace_id.clone());
@@ -183,14 +204,57 @@ impl OtelState {
     /// (a message consumer links to its producer's span), and the traces they link to
     /// themselves, one level back. Sorted by start.
     pub fn spans_for(&self, trace_ids: &[String]) -> Vec<Span> {
+        let wanted: Vec<String> = trace_ids.iter().map(|t| t.to_lowercase()).collect();
         let g = self.0.lock().unwrap();
-        let wanted: HashSet<String> = trace_ids.iter().map(|t| t.to_lowercase()).collect();
-        let mut ids: HashSet<&str> = wanted.iter().map(String::as_str).collect();
+        let ids = g.related(wanted.iter().map(String::as_str).collect());
+        let mut out: Vec<Span> = ids.iter().filter_map(|&id| g.traces.get(id)).flatten().cloned().collect();
+        out.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms).then_with(|| a.trace_id.cmp(&b.trace_id)));
+        out
+    }
+
+    /// The `limit` traces received last, newest start first. A trace that opening another one
+    /// shows, such as a queue worker's, is counted in that one and not listed itself.
+    pub fn recent(&self, limit: usize) -> Vec<TraceSummary> {
+        let g = self.0.lock().unwrap();
+        let mut shown: HashSet<&str> = HashSet::new();
+        let mut out: Vec<TraceSummary> = Vec::new();
+        for id in g.order.iter().rev() {
+            if out.len() == limit {
+                break;
+            }
+            if shown.contains(id.as_str()) {
+                continue;
+            }
+            let origin = g.origin(id);
+            // Listed already when its request led to more traces than are shown.
+            if !out.iter().any(|t| t.trace_id == origin) {
+                let ids = g.related(HashSet::from([origin]));
+                out.push(g.summary(origin, &ids));
+                shown.extend(ids);
+            }
+        }
+        out.sort_by(|a, b| b.start_ms.total_cmp(&a.start_ms));
+        out
+    }
+
+    /// When each service's last spans arrived, by the name in its spans.
+    pub fn last_seen(&self) -> HashMap<String, f64> {
+        self.0.lock().unwrap().last_seen.clone()
+    }
+}
+
+impl Store {
+    fn started(&self, id: &str) -> f64 {
+        self.traces.get(id).and_then(|t| t.first()).map_or(0.0, |s| s.start_ms)
+    }
+
+    /// `wanted`, the traces their messages led to, and one level back.
+    fn related<'a>(&'a self, wanted: HashSet<&'a str>) -> HashSet<&'a str> {
+        let mut ids = wanted.clone();
         let mut level: Vec<&str> = ids.iter().copied().collect();
-        let started = |id: &str| g.traces.get(id).and_then(|t| t.first()).map_or(0.0, |s| s.start_ms);
         for _ in 0..MAX_LEVELS {
-            let from = level.iter().filter_map(|&id| g.linked_from.get(id)).flatten().map(String::as_str);
-            let mut next: Vec<(f64, &str)> = from.filter(|id| !ids.contains(id)).map(|id| (started(id), id)).collect();
+            let from = level.iter().filter_map(|&id| self.linked_from.get(id)).flatten().map(String::as_str);
+            let mut next: Vec<(f64, &str)> = from.filter(|id| !ids.contains(id)).map(|id| (self.started(id), id)).collect();
             // Earliest first, so that a request with too many traces shows the same ones on every read.
             next.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
             next.dedup();
@@ -199,12 +263,62 @@ impl OtelState {
             ids.extend(&level);
         }
         // Back from the wanted traces only: a batch reader's other senders are other requests.
-        for span in wanted.iter().filter_map(|id| g.traces.get(id)).flatten() {
+        for span in wanted.iter().filter_map(|&id| self.traces.get(id)).flatten() {
             ids.extend(span.links.iter().map(|l| l.trace_id.as_str()));
         }
-        let mut out: Vec<Span> = ids.iter().filter_map(|&id| g.traces.get(id)).flatten().cloned().collect();
-        out.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms).then_with(|| a.trace_id.cmp(&b.trace_id)));
-        out
+        ids
+    }
+
+    /// The trace that led to this one, as far up as `related` follows links down.
+    fn origin<'a>(&'a self, id: &'a str) -> &'a str {
+        let mut path = vec![id];
+        for _ in 0..MAX_LEVELS {
+            let last = path[path.len() - 1];
+            let mut links = self.traces.get(last).into_iter().flatten().flat_map(|s| &s.links).map(|l| l.trace_id.as_str());
+            match links.find(|&to| to != last && self.traces.contains_key(to)) {
+                // A request that reads its reply links back to it. The request came first.
+                Some(sender) if path.contains(&sender) => {
+                    path.sort_by(|a, b| self.started(b).total_cmp(&self.started(a)));
+                    break;
+                }
+                Some(sender) => path.push(sender),
+                None => break,
+            }
+        }
+        path[path.len() - 1]
+    }
+
+    /// Sums up the stored trace `id` and the traces shown with it.
+    fn summary(&self, id: &str, shown: &HashSet<&str>) -> TraceSummary {
+        let own = &self.traces[id];
+        let known: HashSet<&str> = own.iter().map(|s| s.span_id.as_str()).collect();
+        let nested = |s: &Span| s.parent_span_id.as_deref().is_some_and(|p| known.contains(p));
+        // By parent before time: a span and its child can start in the same millisecond.
+        let root = own.iter().min_by(|a, b| nested(a).cmp(&nested(b)).then(a.start_ms.total_cmp(&b.start_ms))).expect("a stored trace has spans");
+        let (mut spans, mut end, mut error) = (0, root.start_ms, false);
+        for s in shown.iter().filter_map(|&id| self.traces.get(id)).flatten() {
+            spans += 1;
+            end = end.max(s.start_ms + s.duration_ms);
+            error |= s.status == "error";
+        }
+        TraceSummary {
+            trace_id: id.into(),
+            root_name: title(root),
+            service: root.service.clone(),
+            start_ms: root.start_ms,
+            duration_ms: end - root.start_ms,
+            spans,
+            error,
+        }
+    }
+}
+
+/// A span's name, with the path when the SDK knew no route and named it after the HTTP method alone.
+fn title(s: &Span) -> String {
+    let path = ["url.path", "http.target"].iter().find_map(|k| s.attributes.iter().find(|(name, _)| name == k));
+    match path.and_then(|(_, p)| p.split('?').next()) {
+        Some(path) if s.name.bytes().all(|b| b.is_ascii_uppercase()) => format!("{} {path}", s.name),
+        _ => s.name.clone(),
     }
 }
 
@@ -750,6 +864,157 @@ mod tests {
         assert_eq!(state.spans_for(&[tid(3)]).len(), MAX_SPANS);
     }
 
+    /// What opening `s` in the list shows.
+    fn opened(state: &OtelState, s: &TraceSummary) -> Vec<usize> {
+        traces_for(state, usize::from_str_radix(&s.trace_id, 16).unwrap())
+    }
+
+    fn listed(state: &OtelState, limit: usize) -> Vec<usize> {
+        state.recent(limit).iter().map(|s| usize::from_str_radix(&s.trace_id, 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn recent_traces_come_newest_first() {
+        let state = OtelState::default();
+        assert!(state.recent(10).is_empty());
+        // Services send on their own timers, so a trace that began earlier can arrive later.
+        state.insert(vec![linked(2, &[]), linked(3, &[]), linked(1, &[])]);
+        assert_eq!(listed(&state, 10), [3, 2, 1]);
+
+        // The limit keeps the last ones received.
+        let state = OtelState::default();
+        for t in 1..=5 {
+            state.insert(vec![linked(t, &[])]);
+        }
+        assert_eq!(listed(&state, 2), [5, 4]);
+        assert!(state.recent(0).is_empty());
+    }
+
+    #[test]
+    fn a_recent_trace_is_summed_up_with_the_work_it_led_to() {
+        let state = OtelState::default();
+        state.insert(flatten(sample()));
+        let recent = state.recent(10);
+        assert_eq!(recent.len(), 2, "the worker's trace belongs to the request's: {recent:?}");
+        let request = recent.iter().find(|t| t.trace_id == T1).unwrap();
+        // The worker failed, and that is said here because its trace isn't listed.
+        let expected = serde_json::json!({
+            "traceId": T1, "rootName": "POST /orders", "service": "web", "startMs": NS as f64 / 1e6, "durationMs": 20.0, "spans": 5, "error": true
+        });
+        assert_eq!(serde_json::to_value(request).unwrap(), expected);
+        let cron = recent.iter().find(|t| t.trace_id == T3).unwrap();
+        assert_eq!((cron.root_name.as_str(), cron.service.as_str(), cron.spans, cron.error), ("cron", "unknown", 1, false));
+
+        // Work that goes on after the response counts too, but not time a worker spent waiting for a message
+        // before the request was made.
+        let state = OtelState::default();
+        state.insert(vec![Span { duration_ms: 10.0, ..linked(100, &[]) }, Span { start_ms: 40.0, duration_ms: 90.0, ..linked(200, &[100]) }]);
+        let recent = state.recent(10);
+        assert_eq!((recent.len(), recent[0].start_ms, recent[0].duration_ms), (1, 100.0, 30.0));
+    }
+
+    #[test]
+    fn linked_traces_are_not_listed_twice() {
+        // The worker's spans arrive before its request's; until those come, it is all there is to show.
+        let state = OtelState::default();
+        state.insert(vec![linked(3, &[2]), linked(2, &[1])]);
+        assert_eq!(listed(&state, 10), [2]);
+        state.insert(vec![linked(1, &[])]);
+        assert_eq!(listed(&state, 10), [1]);
+
+        // 9 read messages from requests 1 and 2 at once, so it shows under both.
+        let state = OtelState::default();
+        state.insert(vec![linked(1, &[]), linked(2, &[]), linked(9, &[1, 2])]);
+        assert_eq!(listed(&state, 10), [2, 1]);
+        // A trace that is left out doesn't use up the limit.
+        assert_eq!(listed(&state, 1).len(), 1);
+
+        // A request that also reads the reply: they link to each other, in whichever order they came.
+        for spans in [vec![linked(1, &[2]), linked(2, &[1])], vec![linked(2, &[1]), linked(1, &[2])]] {
+            let state = OtelState::default();
+            state.insert(spans);
+            state.insert(vec![linked(3, &[2])]);
+            assert_eq!(listed(&state, 10), [1]);
+        }
+    }
+
+    #[test]
+    fn a_request_that_led_to_too_many_traces_is_listed_once() {
+        let state = OtelState::default();
+        for t in 1..=MAX_TRACES + 50 {
+            state.insert(vec![linked(t, &[1])]);
+        }
+        assert_eq!(listed(&state, 10), [1]);
+    }
+
+    #[test]
+    fn a_job_that_keeps_starting_itself_stays_in_the_list() {
+        // Each run sends the message for the next one, so all runs are linked, but opening a trace
+        // follows only so many links: the newest run has to be in one that is listed.
+        let state = OtelState::default();
+        for run in 1..=30 {
+            state.insert(vec![linked(run, &[run - 1])]);
+        }
+        let recent = state.recent(10);
+        assert!(opened(&state, &recent[0]).contains(&30));
+        let mut shown: Vec<usize> = recent.iter().flat_map(|s| opened(&state, s)).collect();
+        shown.sort();
+        assert_eq!(shown, (1..=30).collect::<Vec<_>>(), "every run once");
+
+        // 2 is listed for the newest of ten runs and shows 1 as its sender, but not what else 1 sent.
+        let state = OtelState::default();
+        state.insert(vec![linked(99, &[1])]);
+        state.insert((1..=10).map(|run| linked(run, &[run - 1])).collect());
+        let recent = state.recent(10);
+        assert!(recent.iter().any(|s| opened(&state, s).contains(&99)), "{recent:?}");
+    }
+
+    #[test]
+    fn a_recent_trace_is_named_after_its_first_span() {
+        use span::SpanKind::*;
+        let named = |spans: Vec<PSpan>| {
+            let state = OtelState::default();
+            state.insert(flatten(ExportTraceServiceRequest { resource_spans: vec![resource(Some("web"), spans)] }));
+            state.recent(1).remove(0).root_name
+        };
+        // Children end first, so they arrive first, and Node's clock can give both the same start.
+        let child = pspan(T1, "2222222222222222", "1111111111111111", "middleware", Internal, 0, 10, vec![]);
+        assert_eq!(named(vec![child.clone(), pspan(T1, "1111111111111111", "", "GET /users", Server, 0, 20, vec![])]), "GET /users");
+        // Called by something that sends no spans itself, such as a page in the browser.
+        assert_eq!(named(vec![child, pspan(T1, "1111111111111111", "9999999999999999", "GET /users", Server, 0, 20, vec![])]), "GET /users");
+        // Without a route, SDKs name the span after the method alone.
+        let bare = |attributes| named(vec![pspan(T1, "1111111111111111", "", "GET", Server, 0, 20, attributes)]);
+        assert_eq!(bare(vec![kv("url.path", "/users/42")]), "GET /users/42");
+        assert_eq!(bare(vec![kv("http.target", "/users?email=a@b.c")]), "GET /users");
+        assert_eq!(bare(vec![]), "GET");
+        // A broken trace where every span has a parent.
+        let mut loops = vec![linked(1, &[])];
+        loops[0].parent_span_id = Some(loops[0].span_id.clone());
+        loops[0].name = "odd".into();
+        let state = OtelState::default();
+        state.insert(loops);
+        assert_eq!(state.recent(1)[0].root_name, "odd");
+    }
+
+    #[test]
+    fn services_that_sent_something_are_remembered() {
+        let state = OtelState::default();
+        assert!(state.last_seen().is_empty());
+        let before = now_ms() as f64;
+        state.insert(flatten(sample()));
+        let seen = state.last_seen();
+        let mut names: Vec<&str> = seen.keys().map(String::as_str).collect();
+        names.sort();
+        assert_eq!(names, ["unknown", "web", "worker"]);
+        // When it arrived, whatever time its spans carry.
+        assert!(seen.values().all(|&at| (before..=now_ms() as f64).contains(&at)), "{seen:?}");
+        // Also once a chattier service has pushed its spans out.
+        state.insert((0..MAX_SPANS).map(|_| linked(7, &[])).collect());
+        assert!(state.spans_for(&[T1.into()]).is_empty());
+        assert_eq!(state.last_seen()["web"], seen["web"]);
+        assert!(state.last_seen().contains_key("s"));
+    }
+
     fn num(key: &str, v: i64) -> KeyValue {
         KeyValue { key: key.into(), value: Some(AnyValue { value: Some(Value::IntValue(v)) }), ..Default::default() }
     }
@@ -1095,5 +1360,8 @@ mod tests {
         assert_ne!(consume.trace_id, trace);
         assert_eq!(consume.links[0].span_id, publish.span_id);
         assert!(api_server.duration_ms > 0.0 && api_server.start_ms > 1.7e12);
+        // In the list, the request stands for the worker's trace too, and says what was asked for.
+        let recent = state.recent(10);
+        assert_eq!(recent.iter().map(|t| (t.trace_id.as_str(), t.root_name.as_str())).collect::<Vec<_>>(), [(trace, "GET /orders")], "{recent:?}");
     }
 }

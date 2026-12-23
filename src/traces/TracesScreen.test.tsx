@@ -1,0 +1,304 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const api = vi.hoisted(() => ({ saveConfig: vi.fn(async () => undefined), otelRecent: vi.fn(), otelLastSeen: vi.fn(), otelSpans: vi.fn() }));
+vi.mock("../lib/api", () => ({ api }));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+import { ServiceView } from "../components/ServiceView";
+import { Sidebar } from "../components/Sidebar";
+import type { Span, TraceSummary } from "../lib/api";
+import type { DetectedService, ServiceOverride } from "../lib/types";
+import { useStore } from "../state/store";
+import { TracesScreen } from "./TracesScreen";
+
+const NOW = new Date(2026, 0, 5, 14, 3, 22).getTime();
+const A = "a".repeat(32);
+const B = "b".repeat(32);
+
+const summary = (p: Partial<TraceSummary>): TraceSummary => ({
+  traceId: A,
+  rootName: "POST /orders",
+  service: "web",
+  startMs: NOW,
+  durationMs: 20,
+  spans: 1,
+  error: false,
+  ...p,
+});
+const span = (p: Partial<Span> & { spanId: string }): Span => ({
+  traceId: A,
+  parentSpanId: null,
+  name: p.spanId,
+  kind: "server",
+  service: "web",
+  startMs: NOW,
+  durationMs: 10,
+  status: "unset",
+  statusMessage: null,
+  attributes: [],
+  links: [],
+  ...p,
+});
+
+let root: Root;
+let host: HTMLElement;
+const text = () => host.textContent ?? "";
+const buttons = () => [...host.querySelectorAll("button")];
+const button = (label: string) => buttons().find((b) => b.textContent?.includes(label) || b.getAttribute("aria-label") === label)!;
+const click = (label: string) => act(async () => button(label).click());
+/** Lets `ms` pass, with the reads and renders that fall in it. */
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+function setServices(detected: (Partial<DetectedService> & { id: string })[], overrides: Record<string, ServiceOverride> = {}) {
+  useStore.setState({
+    detected: detected.map((d) => ({
+      name: d.id,
+      path: `/w/${d.id}`,
+      kind: "node",
+      framework: null,
+      suggestions: [],
+      defaultCommand: null,
+      venv: null,
+      portHint: null,
+      ...d,
+    })),
+    config: { version: 1, activeWorkspaceId: "w", workspaces: [{ id: "w", root: "/w", name: "w", overrides, manual: [], hidden: [], groups: [] }] },
+    runtime: {},
+    view: { type: "overview" },
+    otel: { port: 4318, fallback: false, error: null, spans: 0 },
+  });
+}
+async function mount(ui: React.ReactNode) {
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => root.render(ui));
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW });
+  vi.clearAllMocks();
+  api.otelRecent.mockResolvedValue([]);
+  api.otelLastSeen.mockResolvedValue({});
+  api.otelSpans.mockResolvedValue([]);
+  setServices([{ id: "web", otel: true }]);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.useRealTimers();
+});
+
+describe("which services send traces", () => {
+  /** What the Services section says about each service. */
+  async function health() {
+    await mount(<TracesScreen />);
+    await click("Services");
+    return Object.fromEntries([...host.querySelectorAll("[data-service]")].map((r) => [r.getAttribute("data-service"), r.textContent]));
+  }
+
+  it("tells the four cases apart in words", async () => {
+    setServices([{ id: "web", otel: true }, { id: "worker", otel: true }, { id: "legacy" }, { id: "billing", otel: true, otelEndpoint: true }]);
+    api.otelLastSeen.mockResolvedValue({ web: NOW - 5000 });
+    const said = await health();
+    expect(said.web).toContain("Receiving traces");
+    expect(said.web).toContain("5s ago");
+    expect(said.worker).toContain("Set up, nothing received yet");
+    expect(said.legacy).toContain("No OpenTelemetry found");
+    expect(said.billing).toContain("Sends traces somewhere else");
+  });
+
+  it("goes by the settings in Auxin", async () => {
+    setServices(
+      [
+        { id: "billing", otel: true, otelEndpoint: true },
+        { id: "muted", otel: true },
+        { id: "forced" },
+        { id: "planner", langfuse: true },
+        { id: "coder", langfuse: true, langfuseKeys: true },
+        { id: "critic", langfuse: true, langfuseKeys: true },
+      ],
+      { billing: { otel: true }, muted: { otel: false }, forced: { otel: true }, planner: { langfuse: "receive" }, critic: { langfuse: "proxy" } },
+    );
+    const said = await health();
+    for (const id of ["billing", "forced", "planner", "critic"]) expect(said[id], id).toContain("Set up, nothing received yet");
+    // It has an SDK, so "No OpenTelemetry found" would be wrong.
+    expect(said.muted).toContain("Turned off in Auxin");
+    expect(said.coder).toContain("Sends traces somewhere else");
+  });
+
+  it("knows a service by the name in its spans, and mentions names it can't place", async () => {
+    // What came in counts more than what the files say.
+    setServices([{ id: "billing", otelServiceName: "billing-prod" }, { id: "worker" }], { worker: { name: "Email worker" } });
+    api.otelLastSeen.mockResolvedValue({ "Billing-Prod": NOW, "email worker": NOW, checkout: NOW });
+    const said = await health();
+    expect(said.billing).toContain("Receiving traces");
+    expect(said.worker).toContain("Receiving traces");
+    expect(text()).toContain("checkout");
+    expect(said.billing + said.worker).not.toContain("checkout");
+  });
+
+  it("notices when the first spans come in", async () => {
+    await health();
+    expect(text()).toContain("nothing received yet");
+    api.otelLastSeen.mockResolvedValue({ web: NOW + 1000 });
+    await pass(3000);
+    expect(text()).toContain("Receiving traces");
+  });
+
+  it("opens a service", async () => {
+    await health();
+    await click("web");
+    expect(useStore.getState().view).toEqual({ type: "service", id: "web" });
+  });
+
+  it("is also said in the service's own settings", async () => {
+    await mount(<ServiceView id="web" />);
+    expect(text()).toContain("Set up, nothing received yet");
+    api.otelLastSeen.mockResolvedValue({ web: NOW });
+    await pass(3000);
+    expect(text()).toContain("Receiving traces");
+
+    // The setting itself says why the receiver is off; "set up" would be wrong.
+    await act(async () => useStore.setState({ otel: { port: null, fallback: false, error: "OTLP receiver is off: port in use", spans: 0 } }));
+    expect(text()).toContain("OTLP receiver is off: port in use");
+    expect(text()).not.toContain("Receiving traces");
+  });
+});
+
+describe("recent traces", () => {
+  const row = (name: string) => button(name).textContent ?? "";
+
+  it("lists what each one was, whose it was and whether it failed, in the backend's order", async () => {
+    setServices([{ id: "web", otelServiceName: "web-prod" }], { web: { name: "Website" } });
+    api.otelRecent.mockResolvedValue([
+      summary({ service: "web-prod", spans: 5, durationMs: 1234.4 }),
+      summary({ traceId: B, rootName: "nightly report", service: "cron", startMs: NOW - 60_000, error: true }),
+    ]);
+    await mount(<TracesScreen />);
+    expect(row("POST /orders")).toContain("14:03:22");
+    expect(row("POST /orders")).toContain("Website");
+    expect(row("POST /orders")).toContain("5 spans");
+    expect(row("POST /orders")).toContain("1.23s");
+    expect(row("POST /orders")).not.toContain("error");
+    expect(row("nightly report")).toContain("14:02:22");
+    expect(row("nightly report")).toContain("cron");
+    expect(row("nightly report")).toContain("1 span");
+    expect(row("nightly report")).not.toContain("1 spans");
+    expect(row("nightly report")).toContain("Has errors");
+    expect(text().indexOf("POST /orders")).toBeLessThan(text().indexOf("nightly report"));
+  });
+
+  it("opens one with all its spans, and closes it", async () => {
+    api.otelRecent.mockResolvedValue([summary({ spans: 2 })]);
+    api.otelSpans.mockResolvedValue([span({ spanId: "POST /orders" }), span({ spanId: "INSERT orders", kind: "client", parentSpanId: "POST /orders" })]);
+    await mount(<TracesScreen />);
+    expect(text()).not.toContain("INSERT orders");
+    await click("POST /orders");
+    expect(api.otelSpans).toHaveBeenCalledWith([A]);
+    expect(text()).toContain("INSERT orders");
+    await click("Close trace");
+    expect(text()).not.toContain("INSERT orders");
+    expect(text()).toContain("POST /orders");
+  });
+
+  it("reads an open trace again only when it changed, and keeps what was dropped since", async () => {
+    api.otelRecent.mockResolvedValue([summary({})]);
+    api.otelSpans.mockResolvedValue([span({ spanId: "POST /orders" })]);
+    await mount(<TracesScreen />);
+    await click("POST /orders");
+    await pass(10_000);
+    expect(api.otelRecent.mock.calls.length).toBeGreaterThan(3);
+    expect(api.otelSpans).toHaveBeenCalledTimes(1);
+
+    api.otelRecent.mockResolvedValue([summary({ spans: 2 })]);
+    api.otelSpans.mockResolvedValue([span({ spanId: "INSERT orders" })]);
+    await pass(3000);
+    expect(api.otelSpans).toHaveBeenCalledTimes(2);
+    expect(text()).toContain("INSERT orders");
+    expect(host.querySelectorAll('[aria-label="OpenTelemetry spans"] button')).toHaveLength(2);
+
+    // Pushed out of the list by newer traces: what was read stays on screen.
+    api.otelRecent.mockResolvedValue([]);
+    api.otelSpans.mockResolvedValue([]);
+    await pass(3000);
+    expect(text()).toContain("INSERT orders");
+  });
+
+  it("shows the trace clicked last, whichever answer comes first", async () => {
+    api.otelRecent.mockResolvedValue([summary({}), summary({ traceId: B, rootName: "nightly report" })]);
+    let answerA = (_: Span[]) => {};
+    api.otelSpans.mockImplementation(([id]: string[]) =>
+      id === A ? new Promise((done) => (answerA = done)) : Promise.resolve([span({ traceId: B, spanId: "send mails" })]),
+    );
+    await mount(<TracesScreen />);
+    await click("POST /orders");
+    await click("nightly report");
+    await act(async () => answerA([span({ spanId: "INSERT orders" })]));
+    expect(text()).toContain("send mails");
+    expect(text()).not.toContain("INSERT orders");
+  });
+
+  it("says when a trace is gone or can't be read", async () => {
+    api.otelRecent.mockResolvedValue([summary({}), summary({ traceId: B, rootName: "nightly report" })]);
+    await mount(<TracesScreen />);
+    await click("POST /orders");
+    expect(text()).toContain("no longer kept");
+    api.otelSpans.mockRejectedValue("backend gone");
+    await click("nightly report");
+    expect(text()).toContain("backend gone");
+  });
+
+  it("keeps the list when a read fails", async () => {
+    api.otelRecent.mockResolvedValue([summary({})]);
+    await mount(<TracesScreen />);
+    api.otelRecent.mockRejectedValue("busy");
+    await pass(3000);
+    expect(text()).toContain("POST /orders");
+    api.otelRecent.mockResolvedValue([summary({ rootName: "GET /later" })]);
+    await pass(3000);
+    expect(text()).toContain("GET /later");
+  });
+
+  it("asks only while the screen is open, one read at a time", async () => {
+    await mount(<TracesScreen />);
+    let answer = (_: TraceSummary[]) => {};
+    api.otelRecent.mockImplementation(() => new Promise((done) => (answer = done)));
+    await pass(20_000);
+    expect(api.otelRecent).toHaveBeenCalledTimes(2);
+    await act(async () => answer([]));
+    await pass(3000);
+    expect(api.otelRecent).toHaveBeenCalledTimes(3);
+
+    act(() => root.render(null));
+    await act(async () => answer([]));
+    await pass(20_000);
+    expect(api.otelRecent).toHaveBeenCalledTimes(3);
+  });
+
+  it("explains an empty list, with where traces can be sent and who does", async () => {
+    await mount(<TracesScreen />);
+    expect(text()).toContain("No traces yet");
+    expect(text()).toContain("http://127.0.0.1:4318");
+    expect(text()).toContain("Set up, nothing received yet");
+  });
+
+  it("says when the receiver isn't running instead of waiting for traces", async () => {
+    useStore.setState({ otel: { port: null, fallback: false, error: "OTLP receiver is off: port in use", spans: 0 } });
+    await mount(<TracesScreen />);
+    expect(text()).toContain("OTLP receiver is off: port in use");
+    expect(text()).not.toContain("No traces yet");
+    await pass(5000);
+    expect(api.otelRecent).not.toHaveBeenCalled();
+  });
+
+  it("is reached from the sidebar", async () => {
+    await mount(<Sidebar />);
+    await click("Traces");
+    expect(useStore.getState().view).toEqual({ type: "traces" });
+  });
+});
