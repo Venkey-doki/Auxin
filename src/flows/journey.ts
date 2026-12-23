@@ -289,15 +289,10 @@ function parseUrl(text: string | undefined): URL | undefined {
 /** The path of a full address or of a request target, without its query. */
 const pathOf = (address: string | undefined) => (address?.startsWith("/") ? address.split(/[?#]/)[0] : parseUrl(address)?.pathname);
 
-/** BullMQ says that a job failed in an event only, and leaves the span's status alone. */
-const failedJob = (s: Span) => s.events?.find((e) => e.name === "job failed");
-const hasFailed = (s: Span) => s.status === "error" || !!failedJob(s);
-
 function errorOf(s: Span): string | undefined {
   const read = reader(s);
   const status = read("http.response.status_code", "http.status_code");
-  const reason = failedJob(s)?.attributes.find(([k]) => k === "bullmq.job.failed.reason")?.[1];
-  return s.statusMessage || reason || (status ? `HTTP ${status}` : read("error.type"));
+  return s.statusMessage || (status ? `HTTP ${status}` : read("error.type"));
 }
 
 function duration(ms: number): string {
@@ -550,7 +545,7 @@ export function buildJourney(spans: Span[], ownTraceIds: string[]): JourneyStep[
 function toStep(n: Node, parent: JourneyStep | null, spans: Span[]): JourneyStep {
   // By its own span: a call that was answered may still be open on the caller's side.
   const running = n.span.inProgress === true;
-  const failed = running ? [] : [n.span, ...spans].filter(hasFailed);
+  const failed = running ? [] : [n.span, ...spans].filter((s) => s.status === "error");
   const endMs = endOf(n.span);
   let startMs = n.span.startMs;
   // A worker polls long before there's a message; that time isn't this request's.

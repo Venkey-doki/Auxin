@@ -6,6 +6,8 @@
 import { describe, expect, it } from "vitest";
 import type { Span } from "../lib/api";
 import { buildJourney } from "./journey";
+import { spanPath } from "./path";
+import { spanHops } from "./spans";
 import { hasUnreadMessages } from "./watch";
 
 const files = import.meta.glob<Span[]>("./fixtures/queues/*.json", { eager: true, import: "default" });
@@ -60,6 +62,21 @@ describe("BullMQ", () => {
       'api: sent a message to "emails-traced" (BullMQ)',
       '  worker: picked up a message from "emails-traced" (BullMQ) FAILED: There is no such address',
       '  worker: picked up a message from "emails-traced" (BullMQ) FAILED: There is no such address',
+    ]);
+  });
+
+  it("shows a failed job as failed on the map and in run history as well", () => {
+    const spans = files["./fixtures/queues/bullmq-otel-failed.json"];
+    const { traceId } = spans.find((s) => s.kind === "server")!;
+    const { stops } = spanPath(buildJourney(spans, [traceId]), { service: (name) => name, target: (t) => t.tech }, false);
+    expect(stops.map((s) => [s.id, s.state])).toEqual([
+      ["api", "ok"],
+      ["bullmq", "ok"],
+      ["worker", "bad"],
+    ]);
+    expect(spanHops(spans, (name) => ({ id: name, alias: name })).map((h) => [h.alias, h.ok])).toEqual([
+      ["api", true],
+      ["worker", false],
     ]);
   });
 

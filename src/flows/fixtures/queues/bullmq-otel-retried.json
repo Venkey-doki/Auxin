@@ -104,8 +104,8 @@
     "scope": "bullmq",
     "startMs": 1798047846398.0,
     "durationMs": 4.721708,
-    "status": "unset",
-    "statusMessage": null,
+    "status": "error",
+    "statusMessage": "The mail server is away",
     "attributes": [
       ["bullmq.queue.name", "emails-traced"],
       ["bullmq.queue.operation", "process"],
