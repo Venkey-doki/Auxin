@@ -5,7 +5,7 @@
 //! sends it only once it has ended.
 
 use crate::process::{is_running, now_ms};
-use crate::topology::{MASK, redact};
+use crate::topology::{MASK, is_secret_key, redact};
 use flate2::read::GzDecoder;
 use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
 use hyper::body::{Body as _, Bytes, Incoming};
@@ -43,9 +43,16 @@ const MAX_ATTRS: usize = 128;
 const MAX_EVENTS: usize = 32;
 const MAX_VALUE: usize = 16 * 1024;
 const CUT: &str = "… (cut at 16 KB)";
-/// Kept before others when a span has more than `MAX_ATTRS`. OpenInference puts the prompt and
-/// the answer in `input.value` and `output.value`.
-const KEEP_FIRST: [&str; 9] = ["gen_ai.", "llm.", "langfuse.", "openinference.", "input.value", "output.value", "db.", "messaging.", "http."];
+/// Kept before others when a span has more than `MAX_ATTRS`: what the journey reads (src/flows/ai.ts, journey.ts and
+/// spans.ts), and who asked. OpenInference puts the prompt and the answer in `input.value` and `output.value`.
+#[rustfmt::skip]
+const KEEP_FIRST: [&str; 37] = [
+    "gen_ai.", "llm.", "langfuse.", "openinference.", "input.value", "output.value", "db.", "messaging.", "http.",
+    "agent.name", "tool.name", "embedding.model_name", "operation.cost", "pydantic_ai.all_messages", "final_result",
+    "tool_arguments", "tool_response", "session.id", "user.id", "url.", "server.", "net.peer.", "rpc.", "error.type",
+    "aws.queue_url", "aws.dynamodb.table_names", "celery.action", "bullmq.queue.name", "express.type", "koa.type",
+    "hapi.type", "connect.type", "restify.type", "router.type", "nestjs.type", "fastify.type", "asgi.event.type",
+];
 /// How many service names are remembered, and how many characters of each. Test runs and one-off
 /// jobs can put an id in theirs.
 const MAX_SERVICES: usize = 1000;
@@ -55,9 +62,8 @@ const MAX_LEVELS: usize = 8;
 const MAX_TRACES: usize = 200;
 const KINDS: [&str; 6] = ["unspecified", "internal", "server", "client", "producer", "consumer"];
 const STATUSES: [&str; 3] = ["unset", "ok", "error"];
-const SECRET_KEYS: [&str; 5] = ["authorization", "cookie", "password", "secret", "token"];
-/// Where AI SDKs put token counts, which are no secret although "token" is in the name.
-const COUNT_KEYS: [&str; 3] = ["gen_ai.usage.", "llm.token_count.", "langfuse.observation.usage_details"];
+/// In the names of token counts, which are no secret although "token" is in there too.
+const COUNT_KEYS: [&str; 4] = ["tokens", "token_count", "gen_ai.usage.", "langfuse.observation.usage_details"];
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -747,9 +753,9 @@ fn events(all: &[Event]) -> Vec<SpanEvent> {
 
 fn redact_attr(key: &str, value: &str) -> String {
     let key = key.to_ascii_lowercase();
-    if COUNT_KEYS.iter().any(|k| key.starts_with(k)) && serde_json::from_str(value).is_ok_and(|v| has_no_text(&v)) {
+    if COUNT_KEYS.iter().any(|k| key.contains(k)) && serde_json::from_str(value).is_ok_and(|v| has_no_text(&v)) {
         value.into()
-    } else if SECRET_KEYS.iter().any(|w| key.contains(w)) {
+    } else if is_secret_key(&key) || key.contains("cookie") {
         MASK.into()
     } else {
         redact(value)
@@ -1379,6 +1385,18 @@ pub(crate) mod tests {
         // Nor is a name kept that is a whole text.
         let long = ExportTraceServiceRequest { resource_spans: vec![resource(Some(&"é".repeat(5000)), vec![PSpan::default()])] };
         assert_eq!(flatten(long)[0].service, "é".repeat(MAX_NAME));
+        let start = begin(T1, ID, &"é".repeat(5000), serde_json::json!({}));
+        assert_eq!(decode_starts(start.to_string().as_bytes(), false).unwrap()[0].service, "é".repeat(MAX_NAME));
+    }
+
+    #[test]
+    fn a_service_is_heard_from_when_what_it_began_ends() {
+        let state = OtelState::default();
+        state.insert_new(vec![Span { in_progress: true, ..linked(1, &[]) }]);
+        let began = state.last_seen()["s"];
+        std::thread::sleep(Duration::from_millis(5));
+        state.insert_new(vec![linked(1, &[])]);
+        assert!(state.last_seen()["s"] >= began + 5.0, "{began} {:?}", state.last_seen());
     }
 
     fn num(key: &str, v: i64) -> KeyValue {
@@ -1406,6 +1424,11 @@ pub(crate) mod tests {
             kv("gen_ai.usage.completion_tokens", "310"),
             num("llm.token_count.prompt", 1240),
             num("llm.token_count.prompt_details.cache_read", 7),
+            // As the AI SDK, Pydantic AI and OpenInference name them, and a limit.
+            num("ai.usage.inputTokens", 1240),
+            num("gen_ai.aggregated_usage.input_tokens", 1240),
+            num("decision.token_count.input", 1240),
+            num("gen_ai.request.max_tokens", 4096),
             kv("langfuse.observation.usage_details", usage),
             // Not counts, so still secrets.
             kv("access_token", "abc"),
@@ -1413,6 +1436,7 @@ pub(crate) mod tests {
             kv("gen_ai.request.header.authorization", "Bearer abc"),
             kv("gen_ai.usage.access_token", "sk-live"),
             kv("llm.token_count.note", "sk-live"),
+            kv("refresh_tokens", "[a1b2, c3d4]"),
         ]));
         let attrs: Vec<(&str, &str)> = s.attributes.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(
@@ -1422,12 +1446,17 @@ pub(crate) mod tests {
                 ("gen_ai.usage.completion_tokens", "310"),
                 ("llm.token_count.prompt", "1240"),
                 ("llm.token_count.prompt_details.cache_read", "7"),
+                ("ai.usage.inputTokens", "1240"),
+                ("gen_ai.aggregated_usage.input_tokens", "1240"),
+                ("decision.token_count.input", "1240"),
+                ("gen_ai.request.max_tokens", "4096"),
                 ("langfuse.observation.usage_details", usage),
                 ("access_token", MASK),
                 ("access_token.id", MASK),
                 ("gen_ai.request.header.authorization", MASK),
                 ("gen_ai.usage.access_token", MASK),
                 ("llm.token_count.note", MASK),
+                ("refresh_tokens", MASK),
             ]
         );
         let s = received(with_attrs(vec![kv("langfuse.observation.usage_details", r#"{"input":1,"token":"sk-live"}"#)]));
@@ -1490,6 +1519,45 @@ pub(crate) mod tests {
         let s = received(with_attrs(messages.chain([kv("llm.model_name", "m"), num("llm.token_count.total", 9)]).collect()));
         assert_eq!((s.attributes.len(), attr(&s, "llm.model_name"), attr(&s, "llm.token_count.total")), (128, Some("m"), Some("9")));
         assert!(attr(&s, "llm.input_messages.0.message.content").is_some() && attr(&s, "llm.input_messages.299.message.content").is_none());
+    }
+
+    /// The journey and its AI details go by these, so a span that is full of other attributes has to have them too.
+    #[test]
+    fn every_name_the_window_reads_is_kept() {
+        let sources = [include_str!("../../src/flows/ai.ts"), include_str!("../../src/flows/journey.ts"), include_str!("../../src/flows/spans.ts")];
+        // Texts in there that look like names, but are values of attributes or names of spans.
+        const OTHER: [&str; 5] = ["openai.chat", "microsoft.sql_server", "oracle.db", "pg.connect", "socket.io"];
+        let is_name = |s: &&str| s.contains('.') && s.split('.').all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+        let mut read: HashSet<&str> = sources.iter().flat_map(|s| s.split('"')).filter(is_name).filter(|s| !OTHER.contains(s)).collect();
+        assert!(read.len() > 60 && read.contains("session.id") && read.contains("rpc.method"), "{read:?}");
+        read.extend(["final_result", "tool_arguments", "tool_response", "express.type", "asgi.event.type", "user.id"]);
+        let own = (0..300).map(|i| kv(&format!("app.item{i}"), "x"));
+        let s = received(with_attrs(own.chain(read.iter().map(|k| kv(k, "1"))).collect()));
+        let lost: Vec<&&str> = read.iter().filter(|k| attr(&s, k).is_none()).collect();
+        assert!(lost.is_empty(), "{lost:?}");
+    }
+
+    #[test]
+    fn secrets_are_masked_by_the_name_of_their_attribute() {
+        for key in [
+            "api_key",
+            "llm.apiKey",
+            "openai.apikey",
+            "http.request.header.x-api-key",
+            "app.private_key",
+            "ssh.private-key",
+            "client_secret",
+            "key.passphrase",
+            "db.passwd",
+            "aws.credentials",
+            "storage.access_key",
+            "rpc.metadata.set-cookie",
+        ] {
+            assert_eq!(attr(&received(with_attrs(vec![kv(key, "hunter2")])), key), Some(MASK), "{key}");
+        }
+        for key in ["cache.key", "db.redis.key", "messaging.kafka.message.key", "traceloop.prompt.key", "user.id", "session.id", "monkey.keys"] {
+            assert_eq!(attr(&received(with_attrs(vec![kv(key, "user:42")])), key), Some("user:42"), "{key}");
+        }
     }
 
     #[test]

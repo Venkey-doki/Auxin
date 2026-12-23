@@ -111,7 +111,8 @@ const SCHEMES: &[(&str, &str, &str, Option<u16>)] = &[
 ];
 const KAFKA: (&str, &str, &str, Option<u16>) = ("kafka", "queue", "kafka", Some(9092));
 
-const SECRET_WORDS: &[&str] = &["PASSWORD", "PASSWD", "SECRET", "TOKEN", "API_KEY", "APIKEY", "PRIVATE_KEY", "CREDENTIAL", "AUTHORIZATION"];
+const SECRET_WORDS: &[&str] =
+    &["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN", "API_KEY", "APIKEY", "ACCESS_KEY", "PRIVATE_KEY", "CREDENTIAL", "AUTHORIZATION"];
 pub(crate) const MASK: &str = "••••••";
 
 pub fn discover(root: &Path, services: &[ServiceRef], code_scan: bool) -> Discovery {
@@ -596,7 +597,7 @@ fn strip_userinfo(s: &str) -> String {
     out
 }
 
-fn is_secret_key(key: &str) -> bool {
+pub(crate) fn is_secret_key(key: &str) -> bool {
     let k: String = key.to_ascii_uppercase().chars().filter(|c| !matches!(c, '_' | '-' | '.')).collect();
     SECRET_WORDS.iter().any(|w| k.contains(&w.replace('_', "")))
 }
