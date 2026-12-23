@@ -997,6 +997,55 @@ describe("journey shape", () => {
     ]);
   });
 
+  it("reading what other requests sent stays under the request that read it", () => {
+    const order = (traceId: string, startMs: number) => [
+      span({ ...httpServer("/orders"), traceId, spanId: "order", startMs, durationMs: 9 }),
+      span({ ...kafka("send", "inbox"), traceId, spanId: "send", parentSpanId: "order", startMs: startMs + 1 }),
+    ];
+    const mine = (p: Part) => span({ traceId: T3, service: "mailer", ...p });
+    const links = [T1, T2].map((traceId) => ({ traceId, spanId: "send" }));
+    const steps = buildJourney(
+      [
+        ...order(T1, 0),
+        ...order(T2, 20),
+        mine({ ...httpServer("/inbox"), spanId: "inbox", startMs: 100, durationMs: 20 }),
+        mine({ ...kafka("process", "inbox"), spanId: "read", parentSpanId: "inbox", startMs: 101, durationMs: 9, links }),
+        mine({ ...pg("SELECT * FROM inbox"), parentSpanId: "read", startMs: 102 }),
+      ],
+      [T3],
+    );
+    expect(steps.map((s) => `${"  ".repeat(s.depth)}${s.service}: ${s.text}`)).toEqual([
+      "mailer: received POST /inbox",
+      '  mailer: picked up a message from "inbox" (Kafka)',
+      "    mailer: read from postgres (SELECT inbox)",
+      "api: received POST /orders",
+      '  api: sent a message to "inbox" (Kafka)',
+      "api: received POST /orders",
+      '  api: sent a message to "inbox" (Kafka)',
+    ]);
+  });
+
+  it("reading the answer to this request's own message follows the work that sent it", () => {
+    const worker = (p: Part) => span({ traceId: T2, service: "worker", ...p });
+    const steps = buildJourney(
+      [
+        span({ ...httpServer("/quote"), spanId: "root", durationMs: 90 }),
+        span({ ...kafka("send", "quotes"), spanId: "ask", parentSpanId: "root", startMs: 1 }),
+        worker({ ...kafka("process", "quotes"), spanId: "work", startMs: 2, durationMs: 20, links: [{ traceId: T1, spanId: "ask" }] }),
+        worker({ ...kafka("send", "answers"), spanId: "answer", parentSpanId: "work", startMs: 9 }),
+        span({ ...kafka("process", "answers"), parentSpanId: "root", startMs: 10, links: [{ traceId: T2, spanId: "answer" }] }),
+      ],
+      [T1],
+    );
+    expect(steps.map((s) => [s.depth, s.text])).toEqual([
+      [0, "received POST /quote"],
+      [1, 'sent a message to "quotes" (Kafka)'],
+      [2, 'picked up a message from "quotes" (Kafka)'],
+      [3, 'sent a message to "answers" (Kafka)'],
+      [4, 'picked up a message from "answers" (Kafka)'],
+    ]);
+  });
+
   it("without a trace of its own, every span belongs", () => {
     expect(buildJourney([receive], [])).toHaveLength(1);
     expect(buildJourney([], [T1])).toEqual([]);

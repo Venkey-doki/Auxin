@@ -340,14 +340,15 @@ function join(n: Node, p: Node) {
   if (!n.into && owner(p) !== n) n.into = p;
 }
 
-/** Whether `n` is part of another request's work: a foreign reader comes before any span of this request's own. */
-function isHidden(n: Node, own: Set<string>): boolean {
+/** Which request led to `n`: this one, another one, or another one whose work isn't shown because a foreign reader began it. */
+function requestOf(n: Node, own: Set<string>): "this" | "other" | "hidden" {
   const seen = new Set<Node>();
-  for (let at: Node | undefined = n; at && !own.has(at.span.traceId) && !seen.has(at); at = at.cause) {
-    if (at.foreign) return true;
+  for (let at: Node | undefined = n; at && !seen.has(at); at = at.cause) {
+    if (own.has(at.span.traceId)) return "this";
+    if (at.foreign) return "hidden";
     seen.add(at);
   }
-  return false;
+  return "other";
 }
 
 /** Every span once, with where it came from and which step it's part of. */
@@ -369,10 +370,11 @@ function connect(spans: Span[], own: Set<string>): Node[] {
     n.cause = (isReader && n.origins.find((o) => o.kind === "sent")) || n.origins[0];
     n.foreign = isReader && own.size > 0 && !own.has(traceId) && links.length > 0 && links.every((l) => !traces.has(l.traceId));
   }
-  // What another request did isn't shown, so a message this one read from there doesn't move
-  // the reading: it stays where its own trace puts it.
+  // What another request did is a story of its own, shown or not. Reading a message from there
+  // doesn't move this request's steps into it, unless nothing else says where they belong.
   for (const n of nodes) {
-    if (n.cause && own.has(n.span.traceId) && isHidden(n.cause, own)) n.cause = n.origins.find((o) => !isHidden(o, own));
+    if (!n.cause || !own.has(n.span.traceId) || requestOf(n.cause, own) === "this") continue;
+    n.cause = n.origins.find((o) => requestOf(o, own) === "this") ?? [n.cause, ...n.origins].find((o) => requestOf(o, own) === "other");
   }
 
   for (const n of nodes) {
