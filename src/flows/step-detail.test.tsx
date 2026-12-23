@@ -225,6 +225,32 @@ describe("the Trace tab", () => {
     }
   });
 
+  it("still shows the spans when none of them is this request's own work yet", () => {
+    const B = "b".repeat(32);
+    const reads = (spanId: string, queue: string, p: Partial<Span>) =>
+      span({
+        spanId,
+        traceId: B,
+        kind: "consumer",
+        attributes: [
+          ["messaging.system", "rabbitmq"],
+          ["messaging.destination.name", queue],
+        ],
+        ...p,
+      });
+    // While it works on another request's message, a worker reads this one's.
+    const spans = [
+      reads("imports process", "imports", { durationMs: 100, links: [{ traceId: "c".repeat(32), spanId: "x" }] }),
+      reads("invoices process", "invoices", { parentSpanId: "imports process", startMs: 5, links: [{ traceId: "a".repeat(32), spanId: "in" }] }),
+    ];
+    mount({ res, tracing: false, trace, journeyState: "live", spans });
+    expect(text()).toContain("No steps of this request yet.");
+    expect(text()).toContain("invoices process");
+    show({ res, tracing: false, trace, journeyState: "live", spans: [...spans, received] });
+    expect(text()).toContain("received POST /users");
+    expect(text()).not.toContain("No steps");
+  });
+
   it("starts over when the request is sent again", () => {
     mount({ res, tracing: false, trace, journeyState: "done", spans: [received] });
     const button = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("received POST"))!;
@@ -259,6 +285,72 @@ describe("the Trace tab", () => {
   it("without trace headers, says where to turn them on", () => {
     mount({ res, tracing: false, trace }, { ...doc, injectHeaders: false });
     expect(text()).toContain("set trace.injectHeaders to true in flows/f.flow.json");
+  });
+});
+
+describe("the focus, when the response comes and the journey moves to the Trace tab", () => {
+  const query = (n: number) =>
+    span({
+      spanId: `q${n}`,
+      kind: "client",
+      startMs: n,
+      attributes: [
+        ["db.system.name", "postgresql"],
+        ["db.query.text", `INSERT INTO t${n} VALUES (1)`],
+      ],
+    });
+  const queries = Array.from({ length: 60 }, (_, n) => query(n));
+  const row = (n: number) => [...host.querySelectorAll<HTMLElement>('[role="listitem"] > button')].find((b) => b.textContent?.includes(`INSERT t${n})`))!;
+  beforeEach(() => {
+    // Not the height the list expects, so it draws the rows again as soon as it has measured them.
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(30);
+    // Everything is in view, as a browser scrolls to what gets the focus.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 340 } as DOMRect);
+  });
+
+  it.each([2, 55])("stays on its step (number %i)", (n) => {
+    mount({ state: "sending", journeyState: "live", spans: queries });
+    const pane = host.querySelector('[aria-label="Journey"]')!.parentElement!.parentElement!;
+    act(() => {
+      pane.scrollTop = (n - 2) * 30;
+      pane.dispatchEvent(new Event("scroll"));
+    });
+    act(() => row(n).focus());
+    show({ res, tracing: true, journeyState: "live", spans: queries });
+    expect(row(n)).toBeDefined();
+    expect(document.activeElement).toBe(row(n));
+  });
+
+  it("stays on its step when a late span takes that over", () => {
+    const http: Span["attributes"] = [
+      ["http.request.method", "GET"],
+      ["http.route", "/orders"],
+    ];
+    const call = span({ spanId: "call", kind: "client", service: "gw", durationMs: 50, attributes: http });
+    const answer = span({ spanId: "answer", parentSpanId: "call", service: "orders", startMs: 5, attributes: http });
+    const button = () => host.querySelector<HTMLElement>('[role="listitem"] > button')!;
+    mount({ state: "sending", journeyState: "live", spans: [call] });
+    act(() => button().focus());
+    show({ res, tracing: true, journeyState: "live", spans: [call, answer] });
+    expect(button().textContent).toContain("received GET /orders");
+    expect(document.activeElement).toBe(button());
+  });
+
+  it("isn't taken from what the user went on to", () => {
+    mount({ state: "sending", journeyState: "live", spans: queries });
+    act(() => row(2).focus());
+    show({ res, tracing: false, journeyState: "live", spans: queries });
+    const traceTab = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((b) => b.textContent?.startsWith("Trace"))!;
+    act(() => {
+      traceTab.focus();
+      traceTab.click();
+    });
+    expect(row(2)).toBeDefined();
+    expect(document.activeElement).toBe(traceTab);
+    // Nor later on.
+    act(() => traceTab.blur());
+    show({ res, tracing: false, trace, journeyState: "live", spans: [...queries, query(60)] });
+    expect(document.activeElement).toBe(document.body);
   });
 });
 

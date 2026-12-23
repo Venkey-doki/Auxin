@@ -518,6 +518,7 @@ function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: S
   const [pane, setPane] = useState<HTMLElement | null>(null);
   // Kept here, so that a step opened while the request is running stays open once it's answered.
   const [opened, setOpened] = useState<{ reqId: string; step: string | null } | null>(null);
+  const focusRef = useRef<string | null>(null);
   // Switch to the trace once per response, when it appears; then leave the choice to the user.
   const switchedFor = useRef<string | null>(null);
   useEffect(() => {
@@ -532,6 +533,7 @@ function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: S
   const openStep: OpenStep = {
     open: opened && opened.reqId === out?.reqId ? opened.step : null,
     onOpen: (step) => setOpened(out ? { reqId: out.reqId, step } : null),
+    focusRef,
   };
 
   const center = (children: ReactNode) => <div className="grid min-w-0 content-center justify-items-center gap-3 p-8 text-center">{children}</div>;
@@ -677,7 +679,7 @@ function Listening({ out }: { out: StepOutcome }) {
   );
 }
 
-type OpenStep = Pick<JourneyViewProps, "open" | "onOpen">;
+type OpenStep = Pick<JourneyViewProps, "open" | "onOpen" | "focusRef">;
 
 /** The request's journey, then every span behind it. */
 function Spans({ out, pane, openStep }: { out: StepOutcome; pane: HTMLElement | null; openStep: OpenStep }) {

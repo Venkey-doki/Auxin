@@ -58,26 +58,28 @@ const unread = (queue: string) =>
 
 /* happy-dom has no layout, so rows get the heights they have on screen, one under the other. */
 const PANE = 340;
-const HEAD = 32;
-const heightOf = (row: Element) => (row.querySelector('[aria-expanded="true"]') ? 200 : row.textContent?.includes("Failed") ? 46 : 28);
+let HEAD = 32;
+const heightOf = (row: Element) => (row.querySelector('[aria-expanded="true"]') ? 200.5 : row.textContent?.includes("Failed") ? 46 : 28);
 const topOf = (row: HTMLElement) => {
-  let top = HEAD + parseFloat(row.parentElement!.style.paddingTop || "0");
-  for (let el = row.previousElementSibling; el; el = el.previousElementSibling) top += heightOf(el);
+  const gapAbove = (el: Element) => parseFloat((el as HTMLElement).style.marginTop || "0");
+  let top = HEAD + parseFloat(row.parentElement!.style.paddingTop || "0") + gapAbove(row);
+  for (let el = row.previousElementSibling; el; el = el.previousElementSibling) top += heightOf(el) + gapAbove(el);
   return top - pane().scrollTop;
 };
 let under: Element | null = null;
 beforeEach(() => {
   vi.useFakeTimers({ now: 5000 });
   under = null;
+  HEAD = 32;
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
-    return this.getAttribute("role") === "listitem" ? heightOf(this) : 0;
+    return this.getAttribute("role") === "listitem" ? Math.round(heightOf(this)) : 0;
   });
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
     return this.id === "pane" ? PANE : 0;
   });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     const row = this.closest<HTMLElement>('[role="listitem"]');
-    return { top: row ? topOf(row) : 0 } as DOMRect;
+    return { top: row ? topOf(row) : 0, bottom: this.id === "pane" ? PANE : 0 } as DOMRect;
   });
   document.elementFromPoint = () => under;
 });
@@ -255,6 +257,23 @@ describe("the journey as a whole", () => {
     expect(head()).not.toContain("Finished");
     expect(head()).toContain("12ms");
     expect(head()).not.toContain("so far");
+  });
+
+  it("can be without a step, when all spans so far are another request's work", async () => {
+    mount({ state: "live", steps: [] });
+    expect(head()).toContain("Still listening");
+    expect(host.textContent).toContain("No steps of this request yet.");
+    await pass(2000);
+    expect(said()).toBe("No steps of this request yet.");
+    await show({ inFlight: true });
+    expect(head()).toContain("Still running");
+    await show({ inFlight: false, steps: [step("a")] });
+    await pass(2000);
+    expect(rows()).toHaveLength(1);
+    expect(host.textContent).not.toContain("No steps");
+    await show({ state: "waiting", steps: [], note: "Stopped listening after 2 minutes." });
+    expect(head()).toContain("Stopped listening after 2 minutes.");
+    expect(host.textContent).toContain("No steps of this request.");
   });
 
   it("gives the reason it stopped", () => {
@@ -502,6 +521,85 @@ describe("while steps arrive", () => {
     expect(topOf(row("c"))).toBe(before);
   });
 
+  describe.each([25, 300])("when %i steps come in above at once", (n) => {
+    const above = Array.from({ length: n }, (_, i) => step(`new ${i}.`));
+    const old = ["b", "c", "d"].map((id) => step(id));
+    const ways: [string, () => Promise<void> | void][] = [
+      ["under the pointer", () => point(row("c"))],
+      ["with the focus", () => press("c")],
+      [
+        "that is open",
+        async () => {
+          await press("c");
+          act(() => (document.activeElement as HTMLElement).blur());
+        },
+      ],
+    ];
+    it.each(ways)("leaves the row %s where it is", async (_, choose) => {
+      mount({ state: "live", steps: old });
+      await choose();
+      const button = row("c").querySelector("button")!;
+      const focused = document.activeElement;
+      const before = topOf(row("c"));
+      await show({ steps: [...above, ...old] });
+      expect(button.isConnected).toBe(true);
+      expect(document.activeElement).toBe(focused);
+      expect(topOf(row("c"))).toBe(before);
+      expect(host.textContent).toContain(`${n} new steps above`);
+      expect(rows().length).toBeLessThan(60);
+    });
+  });
+
+  it("leaves the row that was scrolled to where it is, though the pointer never moved", async () => {
+    const old = Array.from({ length: 40 }, (_, i) => step(`old ${i}.`));
+    mount({ state: "live", steps: old });
+    act(() => {
+      under = row("old 6.");
+      pane().dispatchEvent(new WheelEvent("wheel", { bubbles: true, clientX: 5, clientY: 5 }));
+    });
+    scrollTo(100);
+    const before = topOf(row("old 6."));
+    await show({ steps: [step("new"), ...old] });
+    expect(topOf(row("old 6."))).toBe(before);
+    expect(host.textContent).toContain("1 new step above");
+  });
+
+  it("leaves a row that was open when the journey appeared where it is", async () => {
+    mount({ state: "live", steps: [step("b"), step("c")], open: `${T1}:c` });
+    const before = topOf(row("c"));
+    await show({ steps: [step("a"), step("b"), step("c")] });
+    expect(topOf(row("c"))).toBe(before);
+  });
+
+  it("isn't moved by an opened row further down, out of view", async () => {
+    const old = Array.from({ length: 40 }, (_, i) => step(`old ${i}.`));
+    mount({ state: "live", steps: old });
+    await press("old 13.");
+    act(() => (document.activeElement as HTMLElement).blur());
+    await show({ steps: [old[0], step("new"), ...old.slice(1)] });
+    expect(pane().scrollTop).toBe(0);
+    expect(row("new")).toBeDefined();
+  });
+
+  it("counts a step that is only out of view by a rounded height", async () => {
+    mount({ state: "live", steps: [step("a"), step("c"), step("d")], open: `${T1}:a` });
+    // Past the opened row, which the list takes for half a pixel higher than it is.
+    scrollTo(200.5);
+    await point(row("c"));
+    await show({ steps: [step("a"), step("b"), step("c"), step("d")] });
+    expect(host.textContent).toContain("1 new step above");
+  });
+
+  it("leaves the row where it is when a longer text makes the header wrap", async () => {
+    mount({ state: "live", steps: [step("a", { startMs: 4000, endMs: null, state: "running" }), step("b")] });
+    await point(row("b"));
+    const before = topOf(row("b"));
+    HEAD = 50;
+    // Only the running time changes.
+    await pass(100);
+    expect(topOf(row("b"))).toBe(before);
+  });
+
   it("moves nothing for someone who only watches", async () => {
     mount({ state: "live", steps: [step("b")] });
     await point(row("b"));
@@ -541,6 +639,46 @@ describe("while steps arrive", () => {
 
 describe("a long journey", () => {
   const many = Array.from({ length: 500 }, (_, i) => step(`step ${i}.`));
+
+  it("keeps the focus when its row is scrolled out of view", async () => {
+    mount({ steps: many });
+    const button = row("step 2.").querySelector("button")!;
+    act(() => button.focus());
+    scrollTo(300 * 28);
+    expect(document.activeElement).toBe(button);
+    expect(rows().length).toBeLessThan(60);
+    // The rows in view are where they were without it.
+    expect(topOf(row("step 300.")) - topOf(row("step 299."))).toBe(28);
+    expect(topOf(row("step 300."))).toBe(HEAD + 300 * 28 - pane().scrollTop);
+  });
+
+  it.each([
+    ["", true],
+    [" in a window in the background", false],
+  ])("gives the focus back to an opened step far down%s", async (_, active) => {
+    const open = `${T1}:step 300.`;
+    // A browser scrolls to what gets the focus after it told about the focus, which it only does in the active window.
+    const focus = HTMLElement.prototype.focus;
+    const silence = (e: Event) => active || e.stopImmediatePropagation();
+    window.addEventListener("focusin", silence, true);
+    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement) {
+      focus.call(this);
+      pane().scrollTop += Math.max(0, topOf(this.closest('[role="listitem"]')!) + 28 - PANE);
+    });
+    const focusRef = { current: `${T1}:step 300.` };
+    mount({ steps: many, open, focusRef });
+    const button = row("step 300.").querySelector("button");
+    expect(document.activeElement).toBe(button);
+    // Drawn again before the browser has told about the scrolling.
+    act(() => update({ inFlight: true }));
+    expect(document.activeElement).toBe(button);
+    expect(topOf(row("step 300."))).toBeLessThan(PANE);
+    expect(focusRef.current).toBeNull();
+    scrollTo(pane().scrollTop);
+    expect(document.activeElement).toBe(button);
+    expect(rows().length).toBeLessThan(60);
+    window.removeEventListener("focusin", silence, true);
+  });
 
   it("only draws the rows in view", async () => {
     mount({ steps: many });

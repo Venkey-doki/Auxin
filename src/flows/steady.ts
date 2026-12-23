@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 
 /**
  * Keeps what the reader is on where it is on screen while rows come in or grow above it: what's
@@ -6,9 +6,10 @@ import { useEffect, useLayoutEffect, useRef } from "react";
  * of its own, and Chromium's picks another element.
  *
  * `box` scrolls, and has one child with everything in it. A sticky header in there stays in place by
- * itself. `onSettled` hears after each change how far down the rows above pushed.
+ * itself. `heldRef` has what is kept in place; it has to stay in the page for that. `onSettled`
+ * hears after each change how far down the rows above pushed.
  */
-export function useSteady(box: HTMLElement | null, onSettled: (pushed: number) => void) {
+export function useSteady(box: HTMLElement | null, heldRef: RefObject<Element | null>, onSettled: (pushed: number) => void) {
   const settled = useRef(onSettled);
   useLayoutEffect(() => {
     settled.current = onSettled;
@@ -17,22 +18,24 @@ export function useSteady(box: HTMLElement | null, onSettled: (pushed: number) =
   useEffect(() => {
     const content = box?.firstElementChild as HTMLElement | null | undefined;
     if (!box || !content) return;
-    // A pointer that only rests here while rows come in isn't on any of them, so it counts once it moves.
+    // A pointer that only rests here while rows come in isn't on any of them, so it counts once it moves or scrolls.
     let pointer: { x: number; y: number } | null = null;
-    let held: Element | undefined;
     let place = 0;
     /** Its place in the content, which scrolling doesn't change. */
     const placeOf = (el: Element) => el.getBoundingClientRect().top + box.scrollTop;
     const isRow = (el: Element | null | undefined) => !!el && content.contains(el) && el !== content && !el.closest("header");
+    /** What's further down doesn't count: keeping that in place would move what's in view. */
+    const isBelow = (el: Element) => el.getBoundingClientRect().top >= box.getBoundingClientRect().bottom;
     const hold = () => {
       const at = pointer && document.elementFromPoint(pointer.x, pointer.y);
       // An icon or a text may be replaced; the row it's in stays.
       const under = at?.closest('button, [role="listitem"]') ?? at;
-      held = [under, document.activeElement, content.querySelector('[aria-expanded="true"]')].find(isRow) ?? undefined;
+      const held = [under, document.activeElement, content.querySelector('[aria-expanded="true"]')].find((el) => isRow(el) && !isBelow(el!));
+      heldRef.current = held ?? null;
       if (held) place = placeOf(held);
     };
     const settle = () => {
-      const pushed = held?.isConnected ? placeOf(held) - place : 0;
+      const pushed = heldRef.current?.isConnected ? placeOf(heldRef.current) - place : 0;
       if (pushed) {
         const top = box.scrollTop + pushed;
         // A short journey has no room to scroll, so make some.
@@ -44,32 +47,35 @@ export function useSteady(box: HTMLElement | null, onSettled: (pushed: number) =
       changes.takeRecords();
       settled.current(pushed);
     };
-    const move = (e: PointerEvent) => {
+    const move = (e: MouseEvent) => {
       pointer = { x: e.clientX, y: e.clientY };
       hold();
     };
     const leave = () => {
       pointer = null;
       hold();
-      if (!held) content.style.minHeight = "";
+      if (!heldRef.current) content.style.minHeight = "";
     };
 
-    // Runs after React's changes and before they're painted.
+    // Runs after React's changes and before they're painted. A text counts too: a longer one can wrap.
     const changes = new MutationObserver(settle);
     box.style.setProperty("overflow-anchor", "none");
-    changes.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
+    changes.observe(content, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["style"] });
     box.addEventListener("pointermove", move);
+    box.addEventListener("wheel", move, { passive: true });
     box.addEventListener("pointerleave", leave);
     box.addEventListener("focusin", hold);
     box.addEventListener("scroll", hold);
     return () => {
       changes.disconnect();
+      heldRef.current = null;
       box.style.removeProperty("overflow-anchor");
       content.style.minHeight = "";
       box.removeEventListener("pointermove", move);
+      box.removeEventListener("wheel", move);
       box.removeEventListener("pointerleave", leave);
       box.removeEventListener("focusin", hold);
       box.removeEventListener("scroll", hold);
     };
-  }, [box]);
+  }, [box, heldRef]);
 }

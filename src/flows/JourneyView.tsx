@@ -2,9 +2,9 @@
  * A request's journey as it happens (docs/flows-spec.md §5.0): a row per step in plain words, under
  * the step that led to it, with its spans and what its service logged meanwhile one click away.
  */
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowUp, Check, ChevronRight, Ellipsis } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { StatusMark, useNow } from "../components/status";
 import { cx } from "../components/ui";
 import { formatClock, formatUptime, SERVICE_COLORS } from "../lib/util";
@@ -34,14 +34,22 @@ export interface JourneyViewProps {
   /** The opened step, by a key that `onOpen` gave. */
   open: string | null;
   onOpen: (key: string | null) => void;
+  /** Has the step that had the focus when its journey went away, for the next one to give it back. */
+  focusRef?: RefObject<string | null>;
 }
 
 /** Row heights, known ahead so that rows never jump as they scroll into view. */
 const ROW = 28;
 const FAILED_ROW = 46;
+/** The key of the row that something is in. */
+const keyAt = (el: Element | null) => el?.closest<HTMLElement>("[data-key]")?.dataset.key ?? null;
 
-export function JourneyView({ title, steps, state, inFlight = false, note, scroller, open, onOpen }: JourneyViewProps) {
-  const [known, setKnown] = useState(() => ({ steps, keys: rowKeys(steps, new Set(), open), added: [] as string[] }));
+export function JourneyView({ title, steps, state, inFlight = false, note, scroller, open, onOpen, focusRef }: JourneyViewProps) {
+  const [known, setKnown] = useState(() => {
+    // A late span may have taken over the step that had the focus, see rowKeys.
+    const before = new Set(focusRef?.current ? [focusRef.current] : []);
+    return { steps, keys: rowKeys(steps, before, open), added: [] as string[] };
+  });
   let rows = known;
   if (steps !== known.steps) {
     const before = new Set(known.keys);
@@ -50,6 +58,7 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
     setKnown(rows);
   }
   const { keys } = rows;
+  const held = useRef<Element>(null);
 
   // Its functions can't be memoised by the React Compiler, which this app doesn't use.
   // eslint-disable-next-line react-hooks/incompatible-library
@@ -60,20 +69,29 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
     estimateSize: (i) => (steps[i].state === "error" ? FAILED_ROW : ROW),
     // The header above the rows covers as much as it takes, so their place needs no correction.
     overscan: 10,
+    // Two rows stay in the page out of view too. Many steps at once can push away the one that is held
+    // in place, and then there'd be nothing to scroll back to. The other has the focus, or is to get it.
+    rangeExtractor: (range) => {
+      const kept = [keyAt(held.current), keyAt(document.activeElement) ?? focusRef?.current].map((key) => keys.indexOf(key ?? ""));
+      return [...new Set([...defaultRangeExtractor(range), ...kept.filter((i) => i >= 0)])].sort((a, b) => a - b);
+    },
   });
   const drawn = virt.getVirtualItems();
 
   // Steps that came in out of sight, because the row being read was held in place.
   const [missed, setMissed] = useState<string[]>([]);
-  const above = keys.slice(0, virt.range?.startIndex ?? 0).filter((k) => missed.includes(k)).length;
+  // The list rounds heights, so with less than a pixel in view a row counts as out of view.
+  const isAbove = (index: number, scrollTop: number) => virt.measurementsCache[index]?.end < scrollTop + 1;
+  const first = virt.range?.startIndex ?? 0;
+  const above = keys.slice(0, isAbove(first, virt.scrollOffset ?? 0) ? first + 1 : first).filter((k) => missed.includes(k)).length;
   const arrived = useRef<string[]>([]);
   useLayoutEffect(() => {
     // useSteady keeps rows in place; two at it would each correct the other.
     virt.shouldAdjustScrollPositionOnItemSizeChange = () => false;
     arrived.current = rows.added;
   }, [virt, rows]);
-  useSteady(scroller, (pushed) => {
-    const hidden = arrived.current.filter((k) => virt.measurementsCache[keys.indexOf(k)]?.end <= scroller!.scrollTop);
+  useSteady(scroller, held, (pushed) => {
+    const hidden = arrived.current.filter((k) => isAbove(keys.indexOf(k), scroller!.scrollTop));
     arrived.current = [];
     if (pushed > 0 && hidden.length) setMissed((m) => [...m, ...hidden]);
   });
@@ -83,14 +101,30 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
     return () => scroller?.removeEventListener("scroll", seen);
   }, [scroller]);
 
+  // The journey moves to another pane when the response comes. The focus moves with it.
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const row = focusRef?.current && [...list.current!.children].find((r) => keyAt(r) === focusRef.current);
+    if (!row) return;
+    focusRef.current = null;
+    if (document.activeElement === document.body) row.querySelector("button")?.focus();
+  });
+  useLayoutEffect(() => {
+    const rowsEl = list.current!;
+    return () => {
+      if (focusRef && rowsEl.contains(document.activeElement)) focusRef.current = keyAt(document.activeElement);
+    };
+  }, [focusRef]);
+
   const live = state === "live";
   // One that was over when it opened has nothing to announce.
   const [followed] = useState(live);
   return (
     <section aria-label="Journey" className="border-b border-line">
       <header className="sticky top-0 z-10 border-b border-line bg-bg">
-        <div className="flex h-8 items-center gap-3 px-4">
-          <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg-2">{title}</span>
+        {/* What doesn't fit beside the title goes on a line of its own. */}
+        <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-1">
+          <span className="min-w-0 flex-auto truncate font-mono text-xs text-fg-2">{title}</span>
           {above > 0 && (
             <button
               onClick={() => scroller?.scrollTo({ top: 0 })}
@@ -104,10 +138,21 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
         {note && <p className="px-4 pb-2 text-sm text-warm">{note}</p>}
         {followed && <Announcer text={spoken(steps, state, note)} />}
       </header>
+      {!steps.length && <p className="px-4 py-2 text-sm text-fg-3">{noSteps(state)}</p>}
       {/* In normal flow between two paddings, so an opened row moves the ones below it at once. */}
-      <div role="list" style={{ paddingTop: drawn[0]?.start ?? 0, paddingBottom: virt.getTotalSize() - (drawn[drawn.length - 1]?.end ?? 0) }}>
-        {drawn.map(({ key, index }) => (
-          <div key={key} role="listitem" aria-setsize={steps.length} aria-posinset={index + 1} data-index={index} ref={virt.measureElement}>
+      <div ref={list} role="list" style={{ paddingTop: drawn[0]?.start ?? 0, paddingBottom: virt.getTotalSize() - (drawn[drawn.length - 1]?.end ?? 0) }}>
+        {drawn.map(({ key, index, start }, i) => (
+          <div
+            key={key}
+            role="listitem"
+            aria-setsize={steps.length}
+            aria-posinset={index + 1}
+            data-index={index}
+            data-key={key}
+            // Only a row that is kept out of view is apart from the others.
+            style={{ marginTop: i ? start - drawn[i - 1].end : 0 }}
+            ref={virt.measureElement}
+          >
             <Row
               step={steps[index]}
               under={steps[index].kind === "agent" ? stepsUnder(steps, index) : NONE}
@@ -140,12 +185,15 @@ function rowKeys(steps: JourneyStep[], before: Set<string>, open: string | null)
 
 const isUnread = (s: JourneyStep) => s.kind === "wait" && s.state === "running";
 
+/** All spans so far can be another request's work, say of a worker that read this one's message meanwhile. */
+const noSteps = (state?: JourneyState) => (state === "live" ? "No steps of this request yet." : "No steps of this request.");
+
 /** From the first step to the end of the last one that ended. */
 const tookMs = (steps: JourneyStep[]) => Math.max(...steps.map((s) => s.endMs ?? s.startMs)) - steps[0].startMs;
 const took = (ms: number) => (ms < 1 ? "<1ms" : formatMs(Math.round(ms)));
 /** How long it took. It isn't called finished while a message still lies unread. */
 const outcome = (steps: JourneyStep[], state?: JourneyState) =>
-  `${state === "done" && !steps.some((s) => s.state === "running") ? "Finished in " : ""}${took(tookMs(steps))}`;
+  steps.length ? `${state === "done" && !steps.some((s) => s.state === "running") ? "Finished in " : ""}${took(tookMs(steps))}` : "";
 /** A step that failed may have been tried again since, so this says nothing about the request. */
 const failures = (steps: JourneyStep[]) => {
   const n = steps.filter((s) => s.state === "error").length;
@@ -157,15 +205,21 @@ function Progress({ steps, state, inFlight }: { steps: JourneyStep[]; state?: Jo
   const usage = usageOf(steps);
   const working = inFlight || steps.some((s) => s.state === "running" && !isUnread(s));
   return (
-    <span className="flex flex-none items-center gap-1.5 text-sm text-fg-3">
+    <span className="flex min-w-0 items-center gap-1.5 text-sm text-fg-3">
       {state === "live" && <StatusMark status="starting" size={10} className="text-warm" />}
       <span title={state === "live" ? "Collecting steps until this request's work goes quiet" : undefined}>
         {state === "live" && working ? (
           <>
-            Still running · <Elapsed since={steps[0].startMs} />
+            Still running
+            {steps.length > 0 && (
+              <>
+                {" · "}
+                <Elapsed since={steps[0].startMs} />
+              </>
+            )}
           </>
         ) : state === "live" ? (
-          `Still listening · ${outcome(steps)} so far`
+          `Still listening${steps.length ? ` · ${outcome(steps)} so far` : ""}`
         ) : (
           outcome(steps, state)
         )}
@@ -187,6 +241,7 @@ function Elapsed({ since }: { since: number }) {
 }
 
 function spoken(steps: JourneyStep[], state: JourneyState | undefined, note: string | undefined): string {
+  if (!steps.length) return note ?? noSteps(state);
   const count = `${steps.length} ${steps.length > 1 ? "steps" : "step"}`;
   if (state !== "live") return [note ?? outcome(steps, state), count, failures(steps)].filter(Boolean).join(", ");
   const last = steps.reduce((a, b) => (b.startMs >= a.startMs ? b : a));
@@ -274,7 +329,8 @@ function Row({ step, under, repeated, live, open, onToggle }: RowProps) {
           </span>
         )}
       </span>
-      <span className="text-right font-mono text-xs leading-[18px] text-fg-3 tabular-nums">
+      {/* A fixed height, because two fonts on one line would make the row higher. */}
+      <span className="h-[18px] text-right font-mono text-xs leading-[18px] text-fg-3 tabular-nums">
         {tokens && (
           <span className="mr-3 font-sans" title={step.kind === "agent" ? USAGE_HELP : undefined}>
             {tokens}
