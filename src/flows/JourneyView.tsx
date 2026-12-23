@@ -1,6 +1,7 @@
 /**
  * A request's journey as it happens (docs/flows-spec.md §5.0): a row per step in plain words, under
  * the step that led to it, with its spans and what its service logged meanwhile one click away.
+ * Once it's over, a note stands where the trail ends although the work went on (gaps.ts).
  */
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowUp, Check, ChevronRight, Ellipsis } from "lucide-react";
@@ -12,6 +13,7 @@ import { getLogs, useLogTick } from "../state/logs";
 import { selectServices, serviceForSpan, useStore } from "../state/store";
 import { tokenCounts } from "./ai";
 import { AiDetail, rowText, tokensIn, USAGE_HELP, usageOf } from "./AiDetail";
+import { GapNote, useGaps } from "./GapNote";
 import type { JourneyStep } from "./journey";
 import { formatMs } from "./parts";
 import { SpanWaterfall } from "./SpanWaterfall";
@@ -41,6 +43,8 @@ export interface JourneyViewProps {
 /** Row heights, known ahead so that rows never jump as they scroll into view. */
 const ROW = 28;
 const FAILED_ROW = 46;
+/** A sentence on two lines. It can take more, and its lines do once they're opened. */
+const GAP = 46;
 /** The key of the row that something is in. */
 const keyAt = (el: Element | null) => el?.closest<HTMLElement>("[data-key]")?.dataset.key ?? null;
 
@@ -58,6 +62,10 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
     setKnown(rows);
   }
   const { keys } = rows;
+  const gaps = useGaps(steps, state);
+  const gapsAt = (i: number) => gaps.filter((g) => g.afterStepId === steps[i].id);
+  // Kept here, because a row that scrolls out of view leaves the page.
+  const [openGap, setOpenGap] = useState<string | null>(null);
   const held = useRef<Element>(null);
   // The step to go to: the one that had the focus when its journey went away, else the one that was open already.
   // That journey can also have been an earlier request's, which has none of these steps.
@@ -70,7 +78,7 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
     count: steps.length,
     getScrollElement: () => scroller,
     getItemKey: useCallback((i: number) => keys[i], [keys]),
-    estimateSize: (i) => (steps[i].state === "error" ? FAILED_ROW : ROW),
+    estimateSize: (i) => (steps[i].state === "error" ? FAILED_ROW : ROW) + gapsAt(i).length * GAP,
     // The header above the rows covers as much as it takes, so their place needs no correction.
     overscan: 10,
     // Two rows stay in the page out of view too. Many steps at once can push away the one that is held
@@ -184,6 +192,16 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
               open={open === key}
               onToggle={() => onOpen(open === key ? null : (key as string))}
             />
+            {gapsAt(index).map((gap) => (
+              <GapNote
+                key={gap.text}
+                gap={gap}
+                className={COLUMNS}
+                indent={indentOf(steps[index])}
+                open={openGap === `${key} ${gap.text}`}
+                onToggle={() => setOpenGap((was) => (was === `${key} ${gap.text}` ? null : `${key} ${gap.text}`))}
+              />
+            ))}
           </div>
         ))}
       </div>
@@ -306,6 +324,9 @@ const NONE: JourneyStep[] = [];
 
 const INDENT = 12;
 const MAX_INDENT = 8 * INDENT;
+const indentOf = (s: JourneyStep) => Math.min(s.depth * INDENT, MAX_INDENT);
+/** Mark, service, text, time, arrow. */
+const COLUMNS = "grid w-full grid-cols-[14px_minmax(0,104px)_minmax(0,1fr)_auto_12px] items-start gap-2 px-4 py-[5px] text-left text-sm leading-[18px]";
 
 interface RowProps {
   step: JourneyStep;
@@ -338,7 +359,7 @@ function Row({ step, under, repeated, live, open, onToggle }: RowProps) {
           </>
         )}
       </span>
-      <span className="min-w-0" style={{ paddingLeft: Math.min(step.depth * INDENT, MAX_INDENT) }}>
+      <span className="min-w-0" style={{ paddingLeft: indentOf(step) }}>
         <span className="flex items-baseline gap-2">
           <span className={cx("min-w-0", !open && "truncate", pause ? (running ? "text-warm" : "text-fg-3") : "text-fg")} title={text}>
             {text}
@@ -363,11 +384,10 @@ function Row({ step, under, repeated, live, open, onToggle }: RowProps) {
       </span>
     </>
   );
-  const layout = "grid w-full grid-cols-[14px_minmax(0,104px)_minmax(0,1fr)_auto_12px] items-start gap-2 px-4 py-[5px] text-left text-sm leading-[18px]";
-  if (pause) return <div className={layout}>{line}</div>;
+  if (pause) return <div className={COLUMNS}>{line}</div>;
   return (
     <>
-      <button className={cx(layout, "-outline-offset-2 hover:bg-surface-2", open && "bg-surface-2")} onClick={onToggle} aria-expanded={open}>
+      <button className={cx(COLUMNS, "-outline-offset-2 hover:bg-surface-2", open && "bg-surface-2")} onClick={onToggle} aria-expanded={open}>
         {line}
         <ChevronRight className={cx("mt-[3px] size-3 text-fg-3 transition-transform", open && "rotate-90")} aria-hidden />
       </button>

@@ -1,0 +1,55 @@
+[
+  {
+    "traceId": "dc61797a28c252c1b8678f483eace05f",
+    "spanId": "a8632b3c1bd8c447",
+    "parentSpanId": "b1e3d24221e3ba01",
+    "name": "POST",
+    "kind": "server",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-http",
+    "startMs": 1798047846351.0,
+    "durationMs": 18.366042,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["http.request.method", "POST"],
+      ["url.scheme", "http"],
+      ["server.address", "127.0.0.1"],
+      ["network.peer.address", "127.0.0.1"],
+      ["network.peer.port", "49945"],
+      ["network.protocol.version", "1.1"],
+      ["user_agent.original", "node"],
+      ["url.path", "/bullmq"],
+      ["client.address", "127.0.0.1"],
+      ["server.port", "49880"],
+      ["http.response.status_code", "200"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "dc61797a28c252c1b8678f483eace05f",
+    "spanId": "1034917396cc5f7f",
+    "parentSpanId": "a8632b3c1bd8c447",
+    "name": "evalsha",
+    "kind": "client",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798047846352.0,
+    "durationMs": 16.681,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "evalsha"],
+      [
+        "db.query.text",
+        "evalsha 5ab432e88830d573e2fa33392ffbd4ad25a9b100 9 bull:emails:wait bull:emails:paused bull:emails:meta bull:emails:id bull:emails:completed bull:emails:delayed bull:emails:active bull:emails:events bull:emails:marker ��bull:emails:��welcome�Bz*@\f��\u0000������ {\"id\":42,\"to\":\"ann@example.com\"} �\u0000\u0001�attempts\u0000"
+      ],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "49874"]
+    ],
+    "links": [],
+    "events": []
+  }
+]

@@ -2499,4 +2499,23 @@ pub(crate) mod tests {
         let recent = state.recent(10);
         assert_eq!(recent.iter().map(|t| (t.trace_id.as_str(), t.root_name.as_str())).collect::<Vec<_>>(), [(trace, "GET /orders")], "{recent:?}");
     }
+
+    /// The receiver for fixtures/journey/capture.mjs. It says its port, then answers each line it reads:
+    /// a trace id with the spans of that request, and `recent` with the latest traces, both as the app gets them.
+    #[test]
+    #[ignore]
+    fn receiver_for_captures() {
+        use std::io::IsTerminal as _;
+        let stdin = std::io::stdin();
+        if stdin.is_terminal() {
+            return; // Run by hand, there is nobody to ask.
+        }
+        let (state, port) = start(&[0]);
+        println!("receiver {}", port.unwrap());
+        for line in stdin.lines() {
+            let line = line.unwrap();
+            let answer = if line == "recent" { serde_json::to_string(&state.recent(1000)) } else { serde_json::to_string(&state.spans_for(&[line])) };
+            println!("answer {}", answer.unwrap());
+        }
+    }
 }

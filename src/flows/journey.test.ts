@@ -841,6 +841,28 @@ describe("journey shape", () => {
       expect(texts(buildJourney(spans, [T1]))).toEqual(['api: sent a message to "emails" (BullMQ)']);
   });
 
+  it("what an application asks of BullMQ is a step, with the Redis command it took", () => {
+    const steps = buildJourney(
+      [
+        span({ name: "POST", kind: "server", spanId: "http", durationMs: 9, attributes: { "http.request.method": "POST", "http.route": "/pause" } }),
+        span({
+          name: "pause emails",
+          kind: "internal",
+          parentSpanId: "http",
+          spanId: "pause",
+          durationMs: 5,
+          attributes: { "bullmq.queue.name": "emails", "bullmq.queue.operation": "pause" },
+        }),
+        span({ ...ioredis("evalsha 1f2e3d 7"), parentSpanId: "pause", startMs: 1 }),
+      ],
+      [T1],
+    );
+    expect(steps.map((s) => [s.text, s.spans.length])).toEqual([
+      ["received POST /pause", 1],
+      ["called BullMQ (pause)", 2],
+    ]);
+  });
+
   it("a call shorter than a millisecond still takes in how it was made", () => {
     // Node takes start times from a clock of whole milliseconds and durations from an exact one, so
     // what ran inside a call at 100.9 ms that took 0.6 ms can seem to start after it.

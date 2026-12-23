@@ -24,6 +24,8 @@ npm run dev          # the UI only, in a browser, with a fake backend (src/dev/m
 | `cargo test --manifest-path cli/Cargo.toml` | Command line tool tests |
 | `npm run test:coverage` / `npm run coverage:rust` / `npm run coverage:cli` | Tests with coverage (see below) |
 
+`src/flows/fixtures/queues` holds what real queue libraries send. `node fixtures/journey/capture.mjs` records it again, for example to try newer versions; it needs Docker and `uv`.
+
 The git hooks run these for you:
 
 - **pre-commit:** formats the files you're committing and re-stages them.

@@ -1,0 +1,76 @@
+[
+  {
+    "traceId": "5d4aae7f7bf81932a340e866b9c78c46",
+    "spanId": "60705419c67be832",
+    "parentSpanId": "bb5cc118cbcd5a5c",
+    "name": "POST",
+    "kind": "server",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-http",
+    "startMs": 1798047846369.0,
+    "durationMs": 8.231791,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["http.request.method", "POST"],
+      ["url.scheme", "http"],
+      ["server.address", "127.0.0.1"],
+      ["network.peer.address", "127.0.0.1"],
+      ["network.peer.port", "49947"],
+      ["network.protocol.version", "1.1"],
+      ["user_agent.original", "node"],
+      ["url.path", "/bullmq-otel-queue-only"],
+      ["client.address", "127.0.0.1"],
+      ["server.port", "49880"],
+      ["http.response.status_code", "200"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "5d4aae7f7bf81932a340e866b9c78c46",
+    "spanId": "4973298f74f78307",
+    "parentSpanId": "60705419c67be832",
+    "name": "add emails-half-traced.welcome",
+    "kind": "producer",
+    "service": "api",
+    "scope": "bullmq",
+    "startMs": 1798047846373.0,
+    "durationMs": 3.928417,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["bullmq.queue.name", "emails-half-traced"],
+      ["bullmq.queue.operation", "add"],
+      ["bullmq.job.name", "welcome"],
+      ["bullmq.job.id", "1"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "5d4aae7f7bf81932a340e866b9c78c46",
+    "spanId": "c92877ece0598a1b",
+    "parentSpanId": "4973298f74f78307",
+    "name": "evalsha",
+    "kind": "client",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798047846374.0,
+    "durationMs": 3.081625,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "evalsha"],
+      [
+        "db.query.text",
+        "evalsha 5ab432e88830d573e2fa33392ffbd4ad25a9b100 9 bull:emails-half-traced:wait bull:emails-half-traced:paused bull:emails-half-traced:meta bull:emails-half-traced:id bull:emails-half-traced:completed bull:emails-half-traced:delayed bull:emails-half-traced:active bull:emails-half-traced:events bull:emails-half-traced:marker ��bull:emails-half-traced:��welcome�Bz*@\f�P\u0000������ {\"id\":42,\"to\":\"ann@example.com\"} �\u0000\u0002�attempts\u0000�tm�I{\"traceparent\":\"00-5d4aae7f7bf81932a340e866b9c78c46-4973298f74f78307-01\"}"
+      ],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "49874"]
+    ],
+    "links": [],
+    "events": []
+  }
+]

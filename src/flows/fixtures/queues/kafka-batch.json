@@ -1,0 +1,121 @@
+[
+  {
+    "traceId": "12a543e0b3d2d0fe548ae464ad0e83eb",
+    "spanId": "97a56a44b69fc4b1",
+    "parentSpanId": "e1af44d484cdb13b",
+    "name": "POST",
+    "kind": "server",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-http",
+    "startMs": 1798047846338.0,
+    "durationMs": 36.787667,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["http.request.method", "POST"],
+      ["url.scheme", "http"],
+      ["server.address", "127.0.0.1"],
+      ["network.peer.address", "127.0.0.1"],
+      ["network.peer.port", "49942"],
+      ["network.protocol.version", "1.1"],
+      ["user_agent.original", "node"],
+      ["url.path", "/kafka-batch"],
+      ["client.address", "127.0.0.1"],
+      ["server.port", "49880"],
+      ["http.response.status_code", "200"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "12a543e0b3d2d0fe548ae464ad0e83eb",
+    "spanId": "886cf3b19ae165cd",
+    "parentSpanId": "97a56a44b69fc4b1",
+    "name": "send emails-batch",
+    "kind": "producer",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-kafkajs",
+    "startMs": 1798047846338.0,
+    "durationMs": 36.522041,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["messaging.system", "kafka"],
+      ["messaging.destination.name", "emails-batch"],
+      ["messaging.operation.name", "send"],
+      ["messaging.operation.type", "send"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "c249fa3db1d7002cc2ebdbf0c1dd313c",
+    "spanId": "157805ccd914492e",
+    "parentSpanId": "5205b01557230ec9",
+    "name": "set",
+    "kind": "client",
+    "service": "worker",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798047846379.0,
+    "durationMs": 2.183459,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "set"],
+      ["db.query.text", "set done:42 [1 other arguments]"],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "49874"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "c249fa3db1d7002cc2ebdbf0c1dd313c",
+    "spanId": "5205b01557230ec9",
+    "parentSpanId": null,
+    "name": "poll emails-batch",
+    "kind": "client",
+    "service": "worker",
+    "scope": "@opentelemetry/instrumentation-kafkajs",
+    "startMs": 1798047846379.0,
+    "durationMs": 2.615542,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["messaging.batch.message_count", "1"],
+      ["messaging.destination.partition.id", "0"],
+      ["messaging.system", "kafka"],
+      ["messaging.destination.name", "emails-batch"],
+      ["messaging.operation.type", "receive"],
+      ["messaging.operation.name", "poll"],
+      ["messaging.kafka.cluster.id", "redpanda.e6b4af85-9493-43ac-acf3-2522be992064"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "c249fa3db1d7002cc2ebdbf0c1dd313c",
+    "spanId": "09c71f48f533cc8e",
+    "parentSpanId": "5205b01557230ec9",
+    "name": "process emails-batch",
+    "kind": "consumer",
+    "service": "worker",
+    "scope": "@opentelemetry/instrumentation-kafkajs",
+    "startMs": 1798047846379.0,
+    "durationMs": 2.49175,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["messaging.destination.partition.id", "0"],
+      ["messaging.system", "kafka"],
+      ["messaging.destination.name", "emails-batch"],
+      ["messaging.operation.type", "process"],
+      ["messaging.operation.name", "process"],
+      ["messaging.kafka.offset", "0"],
+      ["messaging.kafka.cluster.id", "redpanda.e6b4af85-9493-43ac-acf3-2522be992064"]
+    ],
+    "links": [{ "traceId": "12a543e0b3d2d0fe548ae464ad0e83eb", "spanId": "886cf3b19ae165cd" }],
+    "events": []
+  }
+]

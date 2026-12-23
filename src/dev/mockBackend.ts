@@ -409,7 +409,7 @@ const call = (service: string, from: number, to: number, method: string, route: 
   then: [{ ...answers[0], kind: "server", name: `${method} ${route}`, from: from + 3, to: to - 2, attributes: http(method, route), then: answers.slice(1) }],
 });
 
-/** Ordering goes through Postgres, Redis and a queue; the worker takes a few seconds after the answer. */
+/** Ordering goes through Postgres, Redis and a queue; the worker takes a few seconds after the answer. The Redis list is where its trail ends. */
 const placeOrder = (rid: string): Work => ({
   service: "api-gateway",
   kind: "server",
@@ -424,6 +424,7 @@ const placeOrder = (rid: string): Work => ({
     ]),
     postgres("api-gateway", 50, 61, "INSERT INTO orders (item, quantity) VALUES ($1, $2)"),
     redis("api-gateway", 66, "SET order:8f2c1e [1 other arguments]"),
+    redis("api-gateway", 69, "LPUSH receipt-jobs [1 other arguments]"),
     send("api-gateway", 72, "invoices", [
       {
         service: "billing-worker",
