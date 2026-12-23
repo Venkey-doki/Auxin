@@ -24,6 +24,8 @@ export interface Known {
   kinds?: Record<string, string>;
   /** The running services that a call to this target reaches, or that use this queue. */
   servicesAt?: (target: JourneyTarget) => string[];
+  /** The services that run outside Auxin. */
+  outside?: string[];
   /** Spans that take an item from a Redis list, from traces of their own. */
   taken?: Span[];
 }
@@ -36,7 +38,11 @@ const endOf = (s: Span) => s.startMs + s.durationMs;
 const CLOCK_MS = 1;
 
 /** `health` has what the Traces screen knows of each service (`traceHealth`). */
-export function findGaps(steps: JourneyStep[], health: Record<string, string>, { kinds = {}, servicesAt = () => [], taken = [] }: Known = {}): Gap[] {
+export function findGaps(
+  steps: JourneyStep[],
+  health: Record<string, string>,
+  { kinds = {}, servicesAt = () => [], outside = [], taken = [] }: Known = {},
+): Gap[] {
   const byId = new Map(steps.map((s) => [s.id, s]));
   const spans = steps.flatMap((s) => s.spans);
   const spanById = new Map(spans.map((s) => [`${s.traceId}:${s.spanId}`, s]));
@@ -51,6 +57,11 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
   /** The library that made a span says more than the kind of a service that a Makefile starts. */
   const languageOf = (s: Span): Language | undefined =>
     s.scope?.startsWith("@opentelemetry/") ? "node" : s.scope?.startsWith("opentelemetry.") ? "python" : asLanguage(kinds[s.service]);
+
+  const addOtel = (name: string): string | undefined => {
+    const language = asLanguage(kinds[name]);
+    return language && (outside.includes(name) ? OTEL_OUTSIDE : OTEL)[language];
+  };
 
   /**
    * Whether work came of what `added` put in Redis. Its trace was passed on by hand, so the work hangs
@@ -143,7 +154,7 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
     return {
       reason: "unread",
       text: `${listed(silent)} ${use} ${QUEUES[tech] ?? "this queue"} too and ${send} no traces to Auxin. If ${one} picked this up, that isn't shown.`,
-      snippet: silent.length === 1 && health[silent[0]] === "none" ? addOtel(kinds[silent[0]]) : undefined,
+      snippet: silent.length === 1 && health[silent[0]] === "none" ? addOtel(silent[0]) : undefined,
     };
   }
 
@@ -154,7 +165,7 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
     const name = servicesAt(step.target)[0];
     const why = WHY[health[name]]?.(name);
     if (!why) return;
-    const snippet = health[name] === "none" ? addOtel(kinds[name]) : undefined;
+    const snippet = health[name] === "none" ? addOtel(name) : undefined;
     let hint = "";
     if (health[name] === "off" || health[name] === "elsewhere") hint = " The switch is in the service's settings.";
     else if (health[name] === "none" && !snippet) hint = " If it has an SDK, turn on the switch in its settings.";
@@ -249,6 +260,12 @@ import { context, propagation } from "@opentelemetry/api";
 const trace = { traceparent: message.MessageAttributes?.traceparent?.StringValue };
 await context.with(propagation.extract(context.active(), trace), () => handleMessage(message));`;
 
+const INSTALL: Record<Language, string> = {
+  node: "npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node @opentelemetry/instrumentation",
+  python: `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
+opentelemetry-bootstrap -a install`,
+};
+
 /** Without it Auxin goes on as before: it looks for OpenTelemetry only when it scans the folder, and only in files such as requirements.txt. */
 const SWITCH = `# and turn on "Send OpenTelemetry traces to Auxin", then start it again`;
 
@@ -260,7 +277,7 @@ const SWITCH = `# and turn on "Send OpenTelemetry traces to Auxin", then start i
  * to send the last spans, which are lost when the program exits at once.
  */
 const OTEL: Record<Language, string> = {
-  node: `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node @opentelemetry/instrumentation
+  node: `${INSTALL.node}
 # then, in the service's settings in Auxin, add this variable
 NODE_OPTIONS=--require @opentelemetry/auto-instrumentations-node/register
 # with "type": "module" in package.json, or .mjs files, also put this at its end, after a space
@@ -268,8 +285,7 @@ NODE_OPTIONS=--require @opentelemetry/auto-instrumentations-node/register
 # also add this line to its code, or Stop takes 5 s. Leave it out if the code already exits on SIGTERM
 process.once("SIGTERM", () => setTimeout(process.exit, 1000));
 ${SWITCH}`,
-  python: `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
-opentelemetry-bootstrap -a install
+  python: `${INSTALL.python}
 # then, in the service's settings in Auxin, put this before its start command
 opentelemetry-instrument
 # add this variable, or its log loses the lines of Flask and Celery
@@ -277,10 +293,24 @@ OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
 ${SWITCH}`,
 };
 
-function addOtel(kind: string | undefined): string | undefined {
-  const language = asLanguage(kind);
-  return language && OTEL[language];
-}
+/**
+ * The same for a service that `auxin run` starts in a terminal. It runs the command typed there, and gets only the
+ * variables for tracing from Auxin (`outsideEnv`). Ctrl-C ends it at once, so it doesn't need the line for SIGTERM.
+ */
+const OTEL_OUTSIDE: Record<Language, string> = {
+  node: `${INSTALL.node}
+# then, in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
+# and start it again in its terminal, with this before "auxin run"
+NODE_OPTIONS="--require @opentelemetry/auto-instrumentations-node/register"
+# with "type": "module" in package.json, or .mjs files, also put this before the last quote, after a space
+--experimental-loader=@opentelemetry/instrumentation/hook.mjs`,
+  python: `${INSTALL.python}
+# then, in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
+# and add this variable, or its log loses the lines of Flask and Celery
+OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
+# then start it again in its terminal, with this before its command, after "auxin run --"
+opentelemetry-instrument`,
+};
 
 /** Why a service's part isn't shown, by its health. None for one whose traces do come. */
 const WHY: Record<string, (name: string) => string> = {

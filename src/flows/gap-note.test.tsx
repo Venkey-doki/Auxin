@@ -12,7 +12,7 @@ import type { Span, TraceSummary } from "../lib/api";
 import type { DetectedService } from "../lib/types";
 import { emptyTopology, type Discovery } from "../map/model";
 import { useMap } from "../map/store";
-import { useStore } from "../state/store";
+import { startedOutside, useStore } from "../state/store";
 import { buildJourney, type JourneyStep } from "./journey";
 import { JourneyView } from "./JourneyView";
 import { useFlows } from "./store";
@@ -217,6 +217,15 @@ describe("a service without OpenTelemetry", () => {
     expect(host.querySelector("pre")!.textContent).toContain("opentelemetry-bootstrap -a install");
     // Without it the installed libraries have nowhere to send to.
     expect(host.querySelector("pre")!.textContent).toContain('turn on "Send OpenTelemetry traces to Auxin"');
+  });
+
+  it("gets lines for its own terminal when it runs outside Auxin", async () => {
+    useStore.setState({ runtime: onlyApi });
+    startedOutside("/w/mailer", 4242, "python app.py");
+    await act(async () => useStore.setState((s) => ({ runtime: { ...s.runtime, "/w/mailer": { ...s.runtime["/w/mailer"], port: 4003 } } })));
+    await render(call("localhost"), "done");
+    await press("How to show it");
+    expect(host.querySelector("pre")!.textContent).toMatch(/after "auxin run --"\nopentelemetry-instrument$/);
   });
 
   it("isn't named when another server or no running service of this workspace is at that address", async () => {
