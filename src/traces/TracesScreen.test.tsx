@@ -462,7 +462,7 @@ describe("recent traces", () => {
       expect(notes()).toEqual([]);
       expect(text()).not.toContain("Finished");
       await pass(1500);
-      expect(notes()).toEqual([expect.stringContaining("A Redis list carries no trace.")]);
+      expect(notes()).toEqual([expect.stringContaining(" carries no trace.")]);
       expect(text()).toContain("Finished in 10ms");
     });
 

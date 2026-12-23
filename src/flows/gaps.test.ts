@@ -69,7 +69,7 @@ describe("Redis lists", () => {
     expect(more).toEqual([]);
     expect(gap).toMatchObject({ reason: "redis-list", under: "added an item to jobs in redis" });
     // The name is a hint, and the lines may be there already without any work to show for it.
-    expect(gap.text).toBe("A Redis list carries no trace. If a worker takes this item, its work shows only when your code passes the trace on.");
+    expect(gap.text).toBe('The Redis list "jobs" carries no trace. If a worker takes this item, its work shows only when your code passes the trace on.');
     expect(gap.snippet).toBe(
       `// where the job is added
 import { context, propagation } from "@opentelemetry/api";
@@ -108,6 +108,14 @@ finally:
   it("keeps the command and the list, in the words of the library", () => {
     expect(gapsIn("redis-list-node-redis")[0].snippet).toContain('await redis.lPush("node-redis-jobs", ');
     expect(gapsOf([command("rpush email-queue [1 other arguments]")])[0].snippet).toContain('await redis.rpush("email-queue", ');
+  });
+
+  it("names each list, because many commands can be one step", () => {
+    const commands = ["SET a", "LPUSH invoice-jobs", "LPUSH mail-jobs", "LPUSH mail-jobs", "DEL a", "EXPIRE a"].map((c) => command(`${c} [1 other arguments]`));
+    const steps = buildJourney(commands, [T1]);
+    expect(steps.map((s) => s.count)).toEqual([6]);
+    const gaps = findGaps(steps, {});
+    expect(gaps.map((g) => /list (\S+) carries/.exec(g.text)?.[1])).toEqual(['"invoice-jobs"', '"mail-jobs"']);
   });
 
   it("gives each side the lines of its own language", () => {
@@ -361,7 +369,7 @@ describe("BullMQ without its telemetry option", () => {
     const [gap, ...more] = gapsIn("bullmq");
     expect(more).toEqual([]);
     expect(gap).toMatchObject({ reason: "bullmq", under: "used redis (EVALSHA)" });
-    expect(gap.text).toBe("BullMQ passes the trace on only with its telemetry option, so what the worker does isn't shown.");
+    expect(gap.text).toBe('BullMQ passes the trace on only with its telemetry option, so what the worker of "emails" does isn\'t shown.');
     expect(gap.snippet).toBe(
       `// npm install bullmq-otel
 import { BullMQOtel } from "bullmq-otel";

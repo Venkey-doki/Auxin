@@ -214,6 +214,23 @@ const span = (p: Partial<Omit<Span, "attributes">> & { attributes: Record<string
   attributes: Object.entries(p.attributes),
 });
 
+it("two notes under one step open one by one, also when they read the same", async () => {
+  // Python's library keeps the lists to itself, so only the lines differ.
+  const commands = ["SET ? ?", "LPUSH ? ?", "RPUSH ? ?", "DEL ?", "EXPIRE ? ?"].map((text, i) =>
+    span({ spanId: `${i}`.repeat(16), scope: "opentelemetry.instrumentation.redis", attributes: { "db.system": "redis", "db.statement": text } }),
+  );
+  receiver.otelRecent.mockResolvedValue(summaries);
+  receiver.otelSpans.mockResolvedValue([
+    span({ traceId: "b".repeat(32), service: "mailer", attributes: { "db.system": "redis", "db.statement": "BRPOP ? ?" } }),
+  ]);
+  await render(buildJourney(commands, [T1]), "done");
+  expect(notes()).toHaveLength(2);
+  await press("How to show it");
+  const opened = [...host.querySelectorAll('[role="note"] button')].map((b) => b.getAttribute("aria-expanded")).filter(Boolean);
+  expect(opened).toEqual(["true", "false"]);
+  expect(host.querySelectorAll("pre")).toHaveLength(1);
+});
+
 describe("a service without OpenTelemetry", () => {
   const call = (server: string, port = "4003") =>
     buildJourney(

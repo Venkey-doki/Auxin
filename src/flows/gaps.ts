@@ -103,11 +103,12 @@ export function findGaps(
     const pops = taken.filter((t) => hasTaken(t, push, key));
     if ((!pops.length && (!isQueueName(key) || isCut(key))) || isContinued(push, pops)) return;
     const [adds, handles] = [languageOf(push), languageOf(pops[0] ?? push)];
+    const list = key ? `The Redis list ${JSON.stringify(key)}` : "A Redis list";
     return {
       reason: "redis-list",
       text: pops.length
-        ? "A Redis list carries no trace, so what a worker does with this item isn't shown."
-        : "A Redis list carries no trace. If a worker takes this item, its work shows only when your code passes the trace on.",
+        ? `${list} carries no trace, so what a worker does with this item isn't shown.`
+        : `${list} carries no trace. If a worker takes this item, its work shows only when your code passes the trace on.`,
       snippet: adds && handles && `${ADD[adds](methodOf(command, push), key ?? "jobs")}\n\n${HANDLE[handles]}`,
     };
   }
@@ -117,7 +118,7 @@ export function findGaps(
     if (!queue || isContinued(add)) return;
     return {
       reason: "bullmq",
-      text: "BullMQ passes the trace on only with its telemetry option, so what the worker does isn't shown.",
+      text: `BullMQ passes the trace on only with its telemetry option, so what the worker of ${JSON.stringify(queue)} does isn't shown.`,
       snippet: BULLMQ(["Queue", "Worker"], queue),
     };
   }

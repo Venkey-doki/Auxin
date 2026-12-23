@@ -192,16 +192,20 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
               open={open === key}
               onToggle={() => onOpen(open === key ? null : (key as string))}
             />
-            {gapsAt(index).map((gap) => (
-              <GapNote
-                key={gap.text}
-                gap={gap}
-                className={COLUMNS}
-                indent={indentOf(steps[index])}
-                open={openGap === `${key} ${gap.text}`}
-                onToggle={() => setOpenGap((was) => (was === `${key} ${gap.text}` ? null : `${key} ${gap.text}`))}
-              />
-            ))}
+            {gapsAt(index).map((gap) => {
+              // Two under one step can read the same, but then their lines differ.
+              const id = `${key} ${gap.text} ${gap.snippet}`;
+              return (
+                <GapNote
+                  key={id}
+                  gap={gap}
+                  className={COLUMNS}
+                  indent={indentOf(steps[index])}
+                  open={openGap === id}
+                  onToggle={() => setOpenGap((was) => (was === id ? null : id))}
+                />
+              );
+            })}
           </div>
         ))}
       </div>
