@@ -25,6 +25,14 @@ export interface DetectedService {
   otelScheduleDelay?: string | null;
   /** `OTEL_SERVICE_NAME` from its own `.env`. */
   otelServiceName?: string | null;
+  /** Its dependencies include the Langfuse SDK. */
+  langfuse?: boolean;
+  /** That is the JavaScript SDK, not the Python one. */
+  langfuseJs?: boolean;
+  /** It has a Langfuse key of its own, in its `.env` or your shell. */
+  langfuseKeys?: boolean;
+  /** The Langfuse addresses from the same places, each with its variable. */
+  langfuseUrls?: [string, string][];
 }
 
 /** How to tell that a service a group just started is ready for the ones after it. */
@@ -54,6 +62,8 @@ export interface ServiceOverride {
   otel?: boolean;
   /** When a group start counts it as ready (defaults to automatic). */
   ready?: ReadyRule;
+  /** Receive its Langfuse SDK's traces in Auxin, or pass them on to its own Langfuse as well (absent = off). */
+  langfuse?: "receive" | "proxy";
 }
 
 export interface ManualService {
@@ -134,6 +144,14 @@ export interface Service {
   spanName: string;
   /** Started with its trace exporter pointed at Auxin. */
   sendTraces: boolean;
+  /**
+   * Its Langfuse SDK, if it has one. `receive`: started with the SDK pointed at Auxin. `own`: it has
+   * settings of its own (`.env`, your shell or its variables here), so Auxin leaves it alone. `proxy`:
+   * it has settings of its own, and Auxin shows its traces while passing everything on.
+   */
+  langfuse?: "off" | "receive" | "own" | "proxy";
+  /** Where its own settings send its traces, with no login in it. Undefined if that isn't a web address. */
+  langfuseUrl?: string;
 }
 
 export interface Runtime {

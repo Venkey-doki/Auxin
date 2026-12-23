@@ -37,7 +37,20 @@ pub struct DetectedService {
     pub otel_schedule_delay: Option<String>,
     /// `OTEL_SERVICE_NAME` from its own `.env`; its spans carry this name.
     pub otel_service_name: Option<String>,
+    /// Depends on the Langfuse SDK.
+    pub langfuse: bool,
+    /// That is the JavaScript SDK, which prefers other address variables than the Python one.
+    pub langfuse_js: bool,
+    /// It has a Langfuse key of its own, so Auxin leaves its Langfuse setup alone.
+    /// Only whether one exists: the value never leaves this file.
+    pub langfuse_keys: bool,
+    /// The Langfuse addresses in its own settings, each with its variable: which one the SDK uses
+    /// also depends on the variables set in Auxin.
+    pub langfuse_urls: Vec<(String, String)>,
 }
+
+const LANGFUSE_KEYS: &[&str] = &["LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"];
+const LANGFUSE_URLS: &[&str] = &["LANGFUSE_BASE_URL", "LANGFUSE_HOST", "LANGFUSE_BASEURL"];
 
 const SKIP_DIRS: &[&str] =
     &["node_modules", "dist", "build", "target", "coverage", "__pycache__", "venv", ".venv", "env", "vendor", "out", "tmp", "logs", "results", "data"];
@@ -140,6 +153,7 @@ fn detect(dir: &Path) -> Option<DetectedService> {
 
     let kind = b.kind?;
     let default_command = b.suggestions.first().map(|s| s.command.clone());
+    let langfuse_js = has_node_dep(dir, |n| n == "langfuse" || n.starts_with("@langfuse/"));
     let path = dir.to_string_lossy().into_owned();
     Some(DetectedService {
         id: path.clone(),
@@ -155,25 +169,67 @@ fn detect(dir: &Path) -> Option<DetectedService> {
         otel_endpoint: ["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"].iter().any(|k| env_var(dir, k).is_some()),
         otel_schedule_delay: env_var(dir, "OTEL_BSP_SCHEDULE_DELAY"),
         otel_service_name: env_var(dir, "OTEL_SERVICE_NAME"),
+        langfuse: langfuse_js || manifest_mentions(dir, |name| is_python_manifest(name).then_some("langfuse")),
+        langfuse_js,
+        langfuse_keys: LANGFUSE_KEYS.iter().any(|k| langfuse_var(dir, k, langfuse_js).is_some()),
+        langfuse_urls: langfuse_urls(|k| langfuse_var(dir, k, langfuse_js)),
     })
+}
+
+/// Adds the Langfuse settings a service inherits from the login shell. `shell` is asked only
+/// when a service uses the SDK, because reading the shell's variables can take seconds.
+pub fn add_shell_langfuse<'a>(found: &mut [DetectedService], shell: impl Fn() -> &'a [(String, String)]) {
+    for s in found.iter_mut().filter(|s| s.langfuse) {
+        let var = |key: &str| shell().iter().find(|(k, v)| k == key && !v.is_empty()).map(|(_, v)| v.clone());
+        s.langfuse_keys |= LANGFUSE_KEYS.iter().any(|k| var(k).is_some());
+        // Traces are passed on to one of these, so they have to be what the SDK would see itself:
+        // .env loaders leave a variable that the shell has already set alone.
+        s.langfuse_urls = langfuse_urls(|k| var(k).or_else(|| langfuse_var(Path::new(&s.path), k, s.langfuse_js)));
+    }
+}
+
+/// A Langfuse setting from the `.env` files the service loads. Unlike JavaScript's loaders, Python's
+/// `load_dotenv()` goes up from the service's folder to the nearest `.env`, often a monorepo's root.
+fn langfuse_var(dir: &Path, key: &str, js: bool) -> Option<String> {
+    let own = env_var(dir, key);
+    if js || own.is_some() {
+        return own;
+    }
+    let nearest = dir.ancestors().map(|d| d.join(".env")).find(|f| f.is_file())?;
+    file_var(&nearest, key)
+}
+
+fn langfuse_urls(var: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    LANGFUSE_URLS.iter().filter_map(|k| Some((k.to_string(), var(k)?))).collect()
 }
 
 /// Looks for an OpenTelemetry dependency in the folder's own manifests (not subfolders).
 fn uses_otel(dir: &Path) -> bool {
-    let node = read(&dir.join("package.json")).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_some_and(|pkg| {
-        ["dependencies", "devDependencies"].iter().filter_map(|k| pkg.get(k)?.as_object()).any(|d| d.keys().any(|n| n.starts_with("@opentelemetry/")))
-    });
-    node || fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let needle = match name.as_str() {
-            "pyproject.toml" | "Pipfile" | "setup.py" => "opentelemetry",
-            n if n.starts_with("requirements") && n.ends_with(".txt") => "opentelemetry",
-            "go.mod" => "go.opentelemetry.io",
-            "pom.xml" | "build.gradle" | "build.gradle.kts" => "io.opentelemetry",
-            n if n.ends_with(".csproj") => "opentelemetry",
-            _ => return false,
-        };
-        read(&e.path()).is_some_and(|t| t.to_lowercase().contains(needle))
+    has_node_dep(dir, |n| n.starts_with("@opentelemetry/"))
+        || manifest_mentions(dir, |name| match name {
+            n if is_python_manifest(n) => Some("opentelemetry"),
+            "go.mod" => Some("go.opentelemetry.io"),
+            "pom.xml" | "build.gradle" | "build.gradle.kts" => Some("io.opentelemetry"),
+            n if n.ends_with(".csproj") => Some("opentelemetry"),
+            _ => None,
+        })
+}
+
+fn has_node_dep(dir: &Path, wanted: impl Fn(&str) -> bool) -> bool {
+    read(&dir.join("package.json"))
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .is_some_and(|pkg| ["dependencies", "devDependencies"].iter().filter_map(|k| pkg.get(k)?.as_object()).any(|d| d.keys().any(|n| wanted(n))))
+}
+
+fn is_python_manifest(name: &str) -> bool {
+    matches!(name, "pyproject.toml" | "Pipfile" | "setup.py") || (name.starts_with("requirements") && name.ends_with(".txt"))
+}
+
+/// Whether a file directly in `dir` contains the lowercase text `needle` gives for its name.
+fn manifest_mentions(dir: &Path, needle: impl Fn(&str) -> Option<&'static str>) -> bool {
+    fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        let Some(text) = needle(&e.file_name().to_string_lossy()) else { return false };
+        read(&e.path()).is_some_and(|t| t.to_lowercase().contains(text))
     })
 }
 
@@ -369,48 +425,39 @@ fn find_venv(dir: &Path) -> Option<PathBuf> {
     fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.is_dir() && is_venv(p))
 }
 
+/// The service's own env files, most specific first.
+const ENV_FILES: [&str; 3] = [".env.local", ".env.development", ".env"];
+
 /// A non-empty `KEY=value` from the service's own env files, most specific file first.
 fn env_var(dir: &Path, key: &str) -> Option<String> {
-    for f in [".env.local", ".env.development", ".env"] {
-        let Some(text) = read(&dir.join(f)) else { continue };
-        for line in text.lines() {
-            let line = line.trim().trim_start_matches("export ");
-            if let Some(v) = line.strip_prefix(key).and_then(|r| r.strip_prefix('=')) {
-                let v = env_value(v);
-                if !v.is_empty() {
-                    return Some(v.to_string());
-                }
-            }
-        }
-    }
-    None
+    ENV_FILES.iter().find_map(|f| file_var(&dir.join(f), key))
 }
 
-/// The value as an env loader reads it: without its quotes and without the comment after it.
-fn env_value(raw: &str) -> &str {
-    let v = raw.trim();
-    if let Some(q @ ('"' | '\'')) = v.chars().next()
-        && let Some((quoted, _)) = v[1..].split_once(q)
+fn file_var(file: &Path, key: &str) -> Option<String> {
+    let text = read(file)?;
+    // Loaders keep the last of two.
+    let value = text.lines().rev().find_map(|l| env_value(l, key))?;
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+/// The value if `line` sets `key`, read as `.env` loaders do: there may be spaces around the `=`,
+/// quotes around the value and a comment after it.
+fn env_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let line = line.trim().trim_start_matches("export ").trim_start();
+    let value = line.strip_prefix(key)?.trim_start().strip_prefix('=')?.trim_start();
+    if let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\''))
+        && let Some((quoted, _)) = value[1..].split_once(quote)
     {
-        return quoted;
+        return Some(quoted);
     }
-    let comment = v.match_indices('#').map(|(i, _)| i).find(|&i| v[..i].chars().next_back().is_none_or(char::is_whitespace));
-    v[..comment.unwrap_or(v.len())].trim().trim_matches('"').trim_matches('\'')
+    let mut before_hash = value.match_indices('#').map(|(i, _)| &value[..i]);
+    let end = before_hash.find(|v| v.is_empty() || v.ends_with(char::is_whitespace)).unwrap_or(value);
+    // A quote that never closes is dropped.
+    Some(end.trim_end().trim_start_matches(['"', '\'']))
 }
 
 fn port_from_env_file(dir: &Path) -> Option<u16> {
-    for f in [".env.local", ".env.development", ".env"] {
-        let Some(text) = read(&dir.join(f)) else { continue };
-        for line in text.lines() {
-            let line = line.trim().trim_start_matches("export ");
-            if let Some(v) = line.strip_prefix("PORT=")
-                && let Ok(port) = v.trim().trim_matches('"').trim_matches('\'').parse()
-            {
-                return Some(port);
-            }
-        }
-    }
-    None
+    ENV_FILES.iter().find_map(|f| read(&dir.join(f))?.lines().rev().find_map(|l| env_value(l, "PORT")?.parse().ok()))
 }
 
 #[cfg(test)]
@@ -501,5 +548,191 @@ mod tests {
         let otel: Vec<(String, bool)> = scan(dir.path()).into_iter().map(|s| (s.name, s.otel)).collect();
         let expect = [("api", true), ("billing", true), ("nested", false), ("orders", true), ("pay", true), ("plain", false), ("web", true)];
         assert_eq!(otel, expect.map(|(n, o)| (n.to_string(), o)));
+    }
+
+    fn scan_files(files: &[(&str, &str)]) -> Vec<DetectedService> {
+        scan(workspace(files).path())
+    }
+
+    /// A temporary folder with these files in it.
+    fn workspace(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            let p = dir.path().join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn detects_the_langfuse_sdk() {
+        let found = scan_files(&[
+            ("agent/package.json", r#"{"scripts":{"dev":"node ."},"dependencies":{"@langfuse/otel":"^6"}}"#),
+            ("chat/package.json", r#"{"scripts":{"dev":"node ."},"devDependencies":{"langfuse":"^3"}}"#),
+            ("plain/package.json", r#"{"scripts":{"dev":"node ."},"dependencies":{"langfuse-lookalike":"1"},"description":"no langfuse here"}"#),
+            ("planner/requirements.txt", "fastapi\nLangfuse[openai]>=3\n"),
+            ("rag/pyproject.toml", "[project]\ndependencies = [\"langfuse>=4\"]\n"),
+            // Its kind is "procfile", which doesn't say the language.
+            ("web/Procfile", "web: node .\n"),
+            ("web/package.json", r#"{"dependencies":{"@langfuse/otel":"^6"}}"#),
+            ("worker/requirements.txt", "fastapi\n"),
+        ]);
+        let langfuse: Vec<(&str, bool, bool)> = found.iter().map(|s| (s.name.as_str(), s.langfuse, s.langfuse_js)).collect();
+        assert_eq!(
+            langfuse,
+            [
+                ("agent", true, true),
+                ("chat", true, true),
+                ("plain", false, false),
+                ("planner", true, false),
+                ("rag", true, false),
+                ("web", true, true),
+                ("worker", false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn notices_a_services_own_langfuse_settings_without_exposing_its_keys() {
+        const SDK: &str = "langfuse>=3\n";
+        let found = scan_files(&[
+            ("both/requirements.txt", SDK),
+            (
+                "both/.env",
+                "LANGFUSE_HOST=http://old.example\nLANGFUSE_BASE_URL=\"http://langfuse.example\"\nLANGFUSE_PUBLIC_KEY=pk-1\nLANGFUSE_SECRET_KEY=sk-1\n",
+            ),
+            // Half a pair is still theirs: a placeholder must not be mixed into it.
+            ("half/requirements.txt", SDK),
+            ("half/.env.local", "export LANGFUSE_SECRET_KEY='sk-1'\n"),
+            // A template that was never filled in has no keys.
+            ("template/requirements.txt", SDK),
+            ("template/.env", "LANGFUSE_PUBLIC_KEY=\nLANGFUSE_SECRET_KEY=\"\"\n# LANGFUSE_SECRET_KEY=sk-1\nLANGFUSE_HOST=http://localhost:3000\n"),
+        ]);
+        let url = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let own: Vec<_> = found.iter().map(|s| (s.name.as_str(), s.langfuse_keys, &s.langfuse_urls[..])).collect();
+        assert_eq!(
+            own,
+            [
+                ("both", true, &[url("LANGFUSE_BASE_URL", "http://langfuse.example"), url("LANGFUSE_HOST", "http://old.example")][..]),
+                ("half", true, &[]),
+                ("template", false, &[url("LANGFUSE_HOST", "http://localhost:3000")]),
+            ]
+        );
+        let sent = serde_json::to_string(&found).unwrap();
+        assert!(!sent.contains("pk-1") && !sent.contains("sk-1"), "{sent}");
+    }
+
+    /// The .env blocks from Langfuse's own docs, and other ways of writing one that dotenv, Node and
+    /// python-dotenv all read the same.
+    #[test]
+    fn reads_env_files_as_their_loaders_do() {
+        let dir = workspace(&[
+            (
+                ".env",
+                r#"LANGFUSE_SECRET_KEY = "sk-lf-1"
+LANGFUSE_PUBLIC_KEY="pk-lf-1" # from the project's settings
+LANGFUSE_BASE_URL = "https://us.cloud.langfuse.com" # US region
+LANGFUSE_HOST=http://localhost:3000	# local
+export   OTEL_SERVICE_NAME = 'team #1' # quoted
+TWICE=first
+TWICE=second
+CLEARED=first
+CLEARED=
+COMMENT_ONLY= # your key here
+QUOTED_EMPTY = "" # your key here
+HASH_INSIDE=a#b
+KEY_LONGER = 1
+PORT = 4000 # local
+"#,
+            ),
+            (".env.local", "CLEARED=\nPORT=\n"),
+        ]);
+        let var = |key: &str| env_var(dir.path(), key);
+        let some = |v: &str| Some(v.to_string());
+        assert_eq!(var("LANGFUSE_SECRET_KEY"), some("sk-lf-1"));
+        assert_eq!(var("LANGFUSE_PUBLIC_KEY"), some("pk-lf-1"));
+        assert_eq!(var("LANGFUSE_BASE_URL"), some("https://us.cloud.langfuse.com"));
+        assert_eq!(var("LANGFUSE_HOST"), some("http://localhost:3000"));
+        assert_eq!(var("OTEL_SERVICE_NAME"), some("team #1"));
+        assert_eq!(var("TWICE"), some("second"));
+        // The one they differ on: dotenv and Node end the value at any #, python-dotenv only after a space.
+        assert_eq!(var("HASH_INSIDE"), some("a#b"));
+        for unset in ["CLEARED", "COMMENT_ONLY", "QUOTED_EMPTY", "KEY", "MISSING"] {
+            assert_eq!(var(unset), None, "{unset}");
+        }
+        assert_eq!(port_from_env_file(dir.path()), Some(4000));
+    }
+
+    #[test]
+    fn langfuse_settings_in_the_shell_count_as_the_services_own() {
+        let dir = workspace(&[
+            ("agent/requirements.txt", "langfuse>=3\n"),
+            ("own/requirements.txt", "langfuse>=3\n"),
+            ("own/.env", "LANGFUSE_HOST=http://own.example\n"),
+            ("plain/requirements.txt", "fastapi\n"),
+            ("preferred/requirements.txt", "langfuse>=3\n"),
+            ("preferred/.env", "LANGFUSE_BASE_URL=http://preferred.example\n"),
+        ]);
+        let var = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let with = |shell: &[(String, String)]| {
+            let mut found = scan(dir.path());
+            add_shell_langfuse(&mut found, || shell);
+            found.into_iter().map(|s| (s.name, s.langfuse_keys, s.langfuse_urls)).collect::<Vec<_>>()
+        };
+        let row = |name: &str, keys: bool, urls: &[(&str, &str)]| (name.to_string(), keys, urls.iter().map(|(k, v)| var(k, v)).collect::<Vec<_>>());
+
+        assert_eq!(
+            with(&[var("LANGFUSE_PUBLIC_KEY", "pk-1"), var("LANGFUSE_HOST", "http://shell.example")]),
+            [
+                row("agent", true, &[("LANGFUSE_HOST", "http://shell.example")]),
+                // Both set LANGFUSE_HOST: .env loaders keep the shell's.
+                row("own", true, &[("LANGFUSE_HOST", "http://shell.example")]),
+                row("plain", false, &[]),
+                // Different variables: the SDK sees both.
+                row("preferred", true, &[("LANGFUSE_BASE_URL", "http://preferred.example"), ("LANGFUSE_HOST", "http://shell.example")]),
+            ]
+        );
+        assert_eq!(with(&[var("LANGFUSE_PUBLIC_KEY", ""), var("PATH", "/bin")])[0], row("agent", false, &[]));
+    }
+
+    /// Which files count was checked with python-dotenv 1.2 and dotenv 18.
+    #[test]
+    fn finds_the_langfuse_settings_load_dotenv_would_take_from_a_folder_above() {
+        const SDK: &str = "langfuse>=3\n";
+        let dir = workspace(&[
+            (".env", "LANGFUSE_PUBLIC_KEY=pk-1\nLANGFUSE_SECRET_KEY=sk-1\nLANGFUSE_HOST=http://mine.example\n"),
+            // load_dotenv() reads only .env.
+            (".env.local", "LANGFUSE_BASE_URL=http://not-read.example\n"),
+            ("agent/requirements.txt", SDK),
+            ("team/deep/requirements.txt", SDK),
+            ("team/deep/.env.local", "PORT=4000\n"),
+            // The search ends at the first .env, whatever is in it.
+            ("own/requirements.txt", SDK),
+            ("own/.env", "PORT=4001\n"),
+            // JavaScript's loaders look only in the service's folder.
+            ("web/package.json", r#"{"dependencies":{"@langfuse/otel":"^6"}}"#),
+        ]);
+        let var = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let with = |root: &str, shell: &[(String, String)]| {
+            let mut found = scan(&dir.path().join(root));
+            add_shell_langfuse(&mut found, || shell);
+            found.into_iter().map(|s| (s.name, s.langfuse_keys, s.langfuse_urls)).collect::<Vec<_>>()
+        };
+        let row = |name: &str, keys: bool, urls: &[(&str, &str)]| (name.to_string(), keys, urls.iter().map(|(k, v)| var(k, v)).collect::<Vec<_>>());
+        let mine = [("LANGFUSE_HOST", "http://mine.example")];
+
+        assert_eq!(with("", &[]), [row("agent", true, &mine), row("deep", true, &mine), row("own", false, &[]), row("web", false, &[])]);
+        // A folder added on its own is still part of the same project.
+        assert_eq!(with("agent", &[]), [row("agent", true, &mine)]);
+        assert_eq!(with("agent", &[var("LANGFUSE_HOST", "http://shell.example")]), [row("agent", true, &[("LANGFUSE_HOST", "http://shell.example")])]);
+    }
+
+    /// Reading the login shell's variables can take seconds, so other workspaces must not wait for it.
+    #[test]
+    fn does_not_ask_the_shell_unless_a_service_uses_langfuse() {
+        let mut found = scan_files(&[("api/requirements.txt", "fastapi\n")]);
+        add_shell_langfuse(&mut found, || panic!("asked the shell"));
+        assert_eq!(found.len(), 1);
     }
 }

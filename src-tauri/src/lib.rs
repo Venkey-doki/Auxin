@@ -1,6 +1,7 @@
 mod conns;
 mod deps;
 mod http;
+mod langfuse_proxy;
 mod netpolicy;
 mod otel;
 mod process;
@@ -79,19 +80,25 @@ async fn sample_connections(groups: Vec<(String, u32)>, port_owner: std::collect
     tauri::async_runtime::spawn_blocking(move || conns::sample_connections(&groups, &port_owner)).await.unwrap_or_default()
 }
 
+fn scan_folder(path: &std::path::Path) -> Vec<scan::DetectedService> {
+    let mut found = scan::scan(path);
+    scan::add_shell_langfuse(&mut found, || process::shell_env());
+    found
+}
+
 #[tauri::command]
 async fn scan_workspace(root: String) -> Result<Vec<scan::DetectedService>, String> {
     let path = PathBuf::from(&root);
     if !path.is_dir() {
         return Err(format!("Folder not found: {root}"));
     }
-    tauri::async_runtime::spawn_blocking(move || scan::scan(&path)).await.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || scan_folder(&path)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn inspect_folder(path: String) -> Option<scan::DetectedService> {
     let path = PathBuf::from(path);
-    tauri::async_runtime::spawn_blocking(move || scan::scan(&path).into_iter().find(|s| std::path::Path::new(&s.path) == path)).await.ok().flatten()
+    tauri::async_runtime::spawn_blocking(move || scan_folder(&path).into_iter().find(|s| std::path::Path::new(&s.path) == path)).await.ok().flatten()
 }
 
 #[tauri::command]
@@ -113,6 +120,12 @@ fn send_input(manager: State<'_, Arc<Manager>>, id: String, text: String) -> Res
 #[tauri::command]
 fn running_services(manager: State<'_, Arc<Manager>>) -> Vec<(String, u32)> {
     manager.running()
+}
+
+/// The local port that passes a service's requests on to its own Langfuse and shows the traces among them.
+#[tauri::command]
+async fn langfuse_proxy(proxies: State<'_, langfuse_proxy::Proxies>, otel: State<'_, Arc<otel::OtelState>>, upstream: String) -> Result<u16, String> {
+    proxies.port_for(&upstream, otel.inner())
 }
 
 #[tauri::command]
@@ -207,6 +220,7 @@ pub fn run() {
             app.manage(workspace_files::FileWatch::default());
             let traces = Arc::new(otel::OtelState::default());
             app.manage(traces.clone());
+            app.manage(langfuse_proxy::Proxies::default());
             tauri::async_runtime::spawn(otel::run(traces));
             Ok(())
         })
@@ -233,6 +247,7 @@ pub fn run() {
             auxin_read,
             discover_topology,
             sample_connections,
+            langfuse_proxy,
             otel_status,
             otel_spans
         ])

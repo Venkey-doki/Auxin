@@ -92,8 +92,9 @@ pub struct Status {
     pub spans: usize,
 }
 
+/// The store, and a lock that lets one batch in at a time.
 #[derive(Default)]
-pub struct OtelState(Mutex<Store>);
+pub struct OtelState(Mutex<Store>, Mutex<()>);
 
 #[derive(Default)]
 struct Store {
@@ -123,6 +124,23 @@ impl Span {
 impl OtelState {
     pub fn status(&self) -> Status {
         self.0.lock().unwrap().status.clone()
+    }
+
+    /// Adds only the spans that aren't stored yet. A service can send one twice: to both of Auxin's
+    /// addresses, possibly at the same moment, or again after an error.
+    pub(crate) fn insert_new(&self, mut spans: Vec<Span>) {
+        let _one_at_a_time = self.1.lock().unwrap();
+        {
+            let g = self.0.lock().unwrap();
+            spans.retain(|s| !g.traces.get(&s.trace_id).is_some_and(|t| t.iter().any(|known| known.span_id == s.span_id)));
+        }
+        self.insert(spans);
+    }
+
+    /// Keeps anyone from reading or adding spans until the result is dropped.
+    #[cfg(test)]
+    pub(crate) fn hold(&self) -> impl Drop + '_ {
+        self.0.lock().unwrap()
     }
 
     fn insert(&self, spans: Vec<Span>) {
@@ -247,7 +265,7 @@ async fn handle(state: Arc<OtelState>, req: Request<Incoming>) -> Result<Respons
         (&Method::POST, "/v1/traces" | LANGFUSE_TRACES | "/v1/metrics" | "/v1/logs") if !otlp => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         (&Method::POST, "/v1/traces" | LANGFUSE_TRACES) => match receive(req, json).await {
             Ok(spans) => {
-                state.insert(spans);
+                state.insert_new(spans);
                 StatusCode::OK
             }
             Err(code) => code,
@@ -268,12 +286,21 @@ async fn receive(req: Request<Incoming>, json: bool) -> Result<Vec<Span>, Status
     }
     let gzip = req.headers().get(header::CONTENT_ENCODING).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
     let body = match Limited::new(req.into_body(), MAX_BODY).collect().await {
-        Ok(b) => b.to_bytes().to_vec(),
+        Ok(b) => b.to_bytes(),
         Err(e) if e.is::<LengthLimitError>() => return Err(StatusCode::PAYLOAD_TOO_LARGE),
         Err(_) => return Err(StatusCode::BAD_REQUEST),
     };
-    let body = if gzip { gunzip(&body)? } else { body };
-    let req = if json { serde_json::from_slice(&body).ok() } else { ExportTraceServiceRequest::decode(&body[..]).ok() };
+    decode(&body, json, gzip)
+}
+
+/// The spans in the body of an export request.
+pub(crate) fn decode(body: &[u8], json: bool, gzip: bool) -> Result<Vec<Span>, StatusCode> {
+    if body.len() > MAX_BODY {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let unzipped = if gzip { Some(gunzip(body)?) } else { None };
+    let body = unzipped.as_deref().unwrap_or(body);
+    let req = if json { serde_json::from_slice(body).ok() } else { ExportTraceServiceRequest::decode(body).ok() };
     req.map(flatten).ok_or(StatusCode::BAD_REQUEST)
 }
 
@@ -799,14 +826,17 @@ mod tests {
         let protobuf = ("content-type", "application/x-protobuf");
         assert_eq!(post(port, PATH, &[protobuf, ("authorization", "Basic cGs6c2s=")], sample().encode_to_vec()), (200, vec![]));
         assert_eq!(state.spans_for(&[T1.into()]).len(), 5);
+        assert_eq!(state.status().spans, 6);
+        // A fresh receiver, because one that has these spans already stores them only once.
+        let (from_json, json_port) = start(&[0]);
         let json = serde_json::to_vec(&sample()).unwrap();
-        assert_eq!(post(port, PATH, &[("content-type", "application/json")], json), (200, b"{}".to_vec()));
-        assert_eq!(state.status().spans, 12);
+        assert_eq!(post(json_port.unwrap(), PATH, &[("content-type", "application/json")], json), (200, b"{}".to_vec()));
+        assert_eq!(from_json.status().spans, 6);
 
         assert_eq!(post(port, PATH, &[protobuf], vec![0xff, 0xff, 0xff]).0, 400);
         assert_eq!(post(port, PATH, &[("content-type", "text/plain")], vec![]).0, 415);
         assert_eq!(post(port, PATH, &[protobuf, ("origin", "https://evil.example")], vec![]).0, 403);
-        assert_eq!(state.status().spans, 12);
+        assert_eq!(state.status().spans, 6);
     }
 
     #[test]
@@ -952,6 +982,49 @@ mod tests {
         assert_eq!(state.status().spans, MAX_SPANS);
         check(&state);
         assert!(state.0.lock().unwrap().linked_from.is_empty());
+    }
+
+    /// A service with two exporters sends each span to two of Auxin's addresses, in any order or at once.
+    #[test]
+    fn a_span_received_twice_is_stored_once() {
+        let (state, port) = start(&[0]);
+        let span = |id: &str| format!(r#"{{"traceId":"{T1}","spanId":"{id}","name":"{id}"}}"#);
+        let export = |spans: &str| format!(r#"{{"resourceSpans":[{{"scopeSpans":[{{"spans":[{spans}]}}]}}]}}"#);
+        let (one, two) = (span("aaaaaaaaaaaaaaaa"), span("bbbbbbbbbbbbbbbb"));
+
+        // As the pass-through does.
+        state.insert_new(decode(export(&one).as_bytes(), true, false).unwrap());
+        let json = [("content-type", "application/json")];
+        assert_eq!(post(port.unwrap(), "/v1/traces", &json, export(&format!("{one},{two}")).into_bytes()).0, 200);
+        assert_eq!(names(&state.spans_for(&[T1.into()])), ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]);
+        assert_eq!(state.status().spans, 2);
+    }
+
+    #[test]
+    fn a_span_received_twice_at_the_same_moment_is_stored_once() {
+        let state = OtelState::default();
+        let together = std::sync::Barrier::new(4);
+        let batches: Vec<Vec<Span>> = (0..300u32)
+            .map(|trace| {
+                let spans = (0..100u64)
+                    .map(|i| PSpan { trace_id: [trace.to_be_bytes(); 4].concat(), span_id: i.to_be_bytes().to_vec(), ..Default::default() })
+                    .collect();
+                let scope_spans = vec![ScopeSpans { spans, ..Default::default() }];
+                flatten(ExportTraceServiceRequest { resource_spans: vec![ResourceSpans { scope_spans, ..Default::default() }] })
+            })
+            .collect();
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for batch in &batches {
+                        let batch = batch.clone();
+                        together.wait();
+                        state.insert_new(batch);
+                    }
+                });
+            }
+        });
+        assert_eq!(state.status().spans, 300 * 100);
     }
 
     /// Two services instrumented by the real OpenTelemetry Node SDK (fixtures/otel, `npm ci` there first)

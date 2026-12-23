@@ -14,7 +14,7 @@ built, and what has to happen before the repo is opened. Settled 2026-10-26.
 | Downloads | GitHub Releases, built by CI. Never committed, never hosted on Vercel. |
 | macOS signing | No Apple Developer account. Builds are ad-hoc signed; the site explains the one-time "Open Anyway" step and offers a terminal install that avoids it. |
 | Windows signing | Unsigned at first (SmartScreen shows "Run anyway"). Apply to SignPath Foundation for free open-source signing later. |
-| User data | Stays on the user's machine. Auxin makes no network calls of its own. |
+| User data | Stays on the user's machine. Auxin makes no network calls of its own. One switch per service, off by default, has Auxin pass on what that service already sends to its own Langfuse (below). |
 | Flow schema | Shipped inside each project (`.auxin/schema/`), not hosted anywhere. |
 | Updates | No automatic update checks in the first release. Possibly an opt-in check later. |
 
@@ -46,6 +46,13 @@ Nothing Auxin stores leaves the computer:
 - In memory only: OpenTelemetry spans, cleared when the app quits.
 
 The landing page should say this plainly: Auxin never phones home.
+
+One feature sends data out, and only when switched on for a service: *Also show this
+service's Langfuse traces in Auxin*. The service's requests to its own Langfuse then pass
+through Auxin, which forwards them unchanged to that address and nowhere else, with the
+service's own keys. Auxin adds no requests of its own and stores neither the keys nor the
+traces on disk. The switch names the address. Anything that says "no network calls" has to
+stay true with this in mind: Auxin makes none *of its own*.
 
 ## Flow schema, local
 
