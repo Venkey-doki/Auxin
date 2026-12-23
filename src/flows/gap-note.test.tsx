@@ -230,6 +230,13 @@ describe("a service without OpenTelemetry", () => {
     expect(host.querySelector("pre")!.textContent).toContain('turn on "Send OpenTelemetry traces to Auxin"');
   });
 
+  it("that runs outside Auxin has lines for its own terminal", async () => {
+    useStore.setState({ runtime: { ...onlyApi, "/w/mailer": { status: "running", external: true, port: 4003 } } });
+    await render(call("localhost"), "done");
+    await press("How to show it");
+    expect(host.querySelector("pre")!.textContent).toContain("auxin run -- opentelemetry-instrument");
+  });
+
   it("isn't named when another server or no running service of this workspace is at that address", async () => {
     await render(call("mailer.example.com"), "done");
     expect(notes()).toEqual([]);
