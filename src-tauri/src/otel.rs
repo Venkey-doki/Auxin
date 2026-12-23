@@ -380,7 +380,7 @@ impl OtelState {
     pub fn spans_for(&self, trace_ids: &[String]) -> Vec<Span> {
         let wanted: Vec<String> = trace_ids.iter().map(|t| t.to_lowercase()).collect();
         let g = self.0.lock().unwrap();
-        let (ids, _) = g.related(wanted.iter().map(String::as_str).collect(), MAX_TRACES);
+        let ids = Paths::new(&g).shown(wanted.iter().map(String::as_str).collect(), MAX_TRACES);
         let left_out: HashSet<&str> = ids.iter().flat_map(|id| g.readers(id)).filter(|id| !ids.contains(id)).collect();
         let read = left_out.iter().flat_map(|&id| &g.traces[id]).flat_map(|s| &s.links);
         let read: HashSet<(&str, &str)> = read.map(|l| (l.trace_id.as_str(), l.span_id.as_str())).collect();
@@ -390,11 +390,12 @@ impl OtelState {
         out
     }
 
-    /// Stays the same for as long as `spans_for` has nothing new to say about these traces.
+    /// Stays the same for as long as `spans_for` has nothing new to say about these traces. That it leaves one out from
+    /// now on doesn't count, as the window keeps what it has.
     pub fn revision(&self, trace_ids: &[String]) -> u64 {
         let wanted: Vec<String> = trace_ids.iter().map(|t| t.to_lowercase()).collect();
         let g = self.0.lock().unwrap();
-        g.related(wanted.iter().map(String::as_str).collect(), MAX_TRACES).1
+        g.last_change(&Paths::new(&g).shown(wanted.iter().map(String::as_str).collect(), MAX_TRACES))
     }
 
     /// The `limit` traces received last, newest start first. A trace that opening another one
@@ -412,10 +413,8 @@ impl OtelState {
                 continue;
             }
             let line = paths.origin(id);
-            let mut ids: HashSet<&str> = g.led_to(&HashSet::from([line]), |id| paths.readers(id).to_vec()).into_iter().collect();
-            // One level back, as opening it shows. Not what it read a reply from, which can have a line of its own.
-            ids.extend(paths.senders(line));
-            out.push(g.summary(line, &ids, g.last_change(&ids)));
+            let ids = paths.shown(HashSet::from([line]), usize::MAX);
+            out.push(g.summary(line, &ids));
             shown.extend(ids);
         }
         out.sort_by(|a, b| b.start_ms.total_cmp(&a.start_ms));
@@ -427,8 +426,8 @@ impl OtelState {
     pub fn trace(&self, id: &str) -> Option<OneTrace> {
         let g = self.0.lock().unwrap();
         let (id, _) = g.traces.get_key_value(id)?;
-        let (ids, revision) = g.related(HashSet::from([id.as_str()]), usize::MAX);
-        Some(OneTrace { summary: g.summary(id, &ids, revision), line: Paths::new(&g).origin(id).into() })
+        let mut paths = Paths::new(&g);
+        Some(OneTrace { summary: g.summary(id, &paths.shown(HashSet::from([id.as_str()]), usize::MAX)), line: paths.origin(id).into() })
     }
 
     /// When each service's last spans arrived, by the name in its spans.
@@ -447,48 +446,8 @@ impl Store {
     }
 
     /// The number of the last change to any of these traces.
-    fn last_change<'a>(&self, ids: impl IntoIterator<Item = &'a &'a str>) -> u64 {
-        ids.into_iter().filter_map(|&id| self.changes.last.get(id)).max().copied().unwrap_or(0)
-    }
-
-    /// `wanted` and the traces their messages led to, `max` in all, and one level back. Also a number that changes when one
-    /// of them does, or which ones they are: a trace joins or leaves the others through a change to one that is or was there.
-    fn related<'a>(&'a self, wanted: HashSet<&'a str>, max: usize) -> (HashSet<&'a str>, u64) {
-        let mut ids = self.led_to(&wanted, |id| self.readers(id).collect());
-        // Another request can have read the reply to a message of its own that the same worker read. It isn't work of this
-        // one. Looked for without `wanted`, or a worker that replied to it could be taken for a request that it answered.
-        let replies = self.replies(ids.iter().copied().filter(|id| !wanted.contains(id)));
-        let mut revision = 0;
-        if !replies.is_empty() {
-            // Also of those that are left out now: a change to one of them can be why.
-            revision = self.last_change(&ids);
-            ids = self.led_to(&wanted, |id| self.readers(id).filter(|&r| !replies.contains(&(id, r))).collect());
-        }
-        if ids.len() > max {
-            // Failed ones first, as they are what one looks for. Then the nearest and earliest, so that
-            // every read shows the same ones.
-            ids.sort_by_cached_key(|id| !wanted.contains(id) && !self.failed(id));
-            ids.truncate(max.max(wanted.len()));
-        }
-        // Back from the wanted traces only: a batch reader's other senders are other requests.
-        ids.extend(wanted.iter().flat_map(|id| self.senders(id)));
-        revision = revision.max(self.last_change(&ids));
-        (ids.into_iter().collect(), revision)
-    }
-
-    /// `wanted` and the traces their messages led to, the nearest and earliest first. `readers` says what one led to.
-    fn led_to<'a>(&'a self, wanted: &HashSet<&'a str>, mut readers: impl FnMut(&'a str) -> Vec<&'a str>) -> Vec<&'a str> {
-        let mut found = wanted.clone();
-        let mut ids: Vec<&str> = wanted.iter().copied().collect();
-        let mut level = 0;
-        for _ in 0..MAX_LEVELS {
-            let from = ids[level..].iter().flat_map(|id| readers(id));
-            let mut next: Vec<(f64, &str)> = from.filter(|&id| found.insert(id)).map(|id| (self.started(id), id)).collect();
-            next.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-            level = ids.len();
-            ids.extend(next.into_iter().map(|(_, id)| id));
-        }
-        ids
+    fn last_change(&self, ids: &HashSet<&str>) -> u64 {
+        ids.iter().filter_map(|&id| self.changes.last.get(id)).max().copied().unwrap_or(0)
     }
 
     /// The messages this trace read from other stored ones. If one of those was dropped and then went on, what was read
@@ -506,53 +465,6 @@ impl Store {
     /// The stored traces that read messages of this one.
     fn readers(&self, id: &str) -> impl Iterator<Item = &str> {
         self.linked_from.get(id).into_iter().flatten().map(String::as_str)
-    }
-
-    /// The replies among these traces: who sent one, and who read it. A request that asks others and reads their replies
-    /// links to them just as they link to it, so what tells them apart is who sent the first message.
-    fn replies<'a>(&'a self, ids: impl Iterator<Item = &'a str>) -> HashSet<(&'a str, &'a str)> {
-        let mut replies = HashSet::new();
-        for traces in self.loops(ids) {
-            let in_loop = |id: &'a str| self.read_by(id).filter(|l| traces.contains(l.trace_id.as_str())).collect();
-            let links: HashMap<&str, Vec<&Link>> = traces.iter().map(|&id| (id, in_loop(id))).collect();
-            let message = |l: &'a Link| (l.trace_id.as_str(), l.span_id.as_str());
-            let read: HashSet<(&str, &str)> = links.values().flatten().map(|l| message(l)).collect();
-            // When each message was sent, at the earliest and at the latest. That is when its span began, but a span that
-            // reads messages too can have begun long before, to wait for one.
-            let mut sent: HashMap<(&str, &str), (f64, f64)> = HashMap::new();
-            for s in traces.iter().flat_map(|&id| &self.traces[id]).filter(|s| read.contains(&(s.trace_id.as_str(), s.span_id.as_str()))) {
-                sent.insert((&s.trace_id, &s.span_id), (s.start_ms, if s.links.is_empty() { s.start_ms } else { f64::INFINITY }));
-            }
-            let sent = |message: &(&str, &str)| sent.get(message).copied().unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
-            let mut asked: HashMap<&str, (f64, f64)> = traces.iter().map(|&id| (id, (f64::INFINITY, f64::INFINITY))).collect();
-            for m in &read {
-                let Some(first) = asked.get_mut(m.0) else { continue };
-                *first = (first.0.min(sent(m).0), first.1.min(sent(m).1));
-            }
-            // One that began with a call isn't a worker. Only looked at if the times don't say.
-            let called: LazyCell<HashSet<&str>, _> = LazyCell::new(|| traces.iter().copied().filter(|id| self.root(id).kind == "server").collect());
-            let is_reply = |id: &str, l: &'a Link| {
-                let (asked, answered) = (asked[id], sent(&message(l)));
-                // Node gives whole milliseconds, so less than one apart is no order.
-                if asked.1 + 1.0 <= answered.0 {
-                    true
-                } else if answered.1 + 1.0 <= asked.0 {
-                    false
-                } else {
-                    called.contains(id) && !called.contains(l.trace_id.as_str())
-                }
-            };
-            let mut requests: Vec<&str> = links.iter().filter(|(id, links)| links.iter().all(|l| is_reply(id, l))).map(|(&id, _)| id).collect();
-            // Nothing says who asked, but if nothing else led to them, one of them did. Least likely is one that began by
-            // reading a message.
-            if requests.is_empty() && traces.iter().all(|id| self.senders(id).all(|s| traces.contains(s))) {
-                let reads = |id: &str| self.root(id).kind == "consumer";
-                let order = |a: &&str, b: &&str| reads(a).cmp(&reads(b)).then(self.root(a).start_ms.total_cmp(&self.root(b).start_ms)).then(a.cmp(b));
-                requests.extend(traces.iter().copied().min_by(order));
-            }
-            replies.extend(requests.into_iter().flat_map(|id| links[id].iter().map(move |l| (l.trace_id.as_str(), id))));
-        }
-        replies
     }
 
     /// The groups among `ids` whose traces all led to each other.
@@ -598,7 +510,7 @@ impl Store {
     }
 
     /// Sums up the stored trace `id` and the traces `related` to it.
-    fn summary(&self, id: &str, related: &HashSet<&str>, revision: u64) -> TraceSummary {
+    fn summary(&self, id: &str, related: &HashSet<&str>) -> TraceSummary {
         let root = self.root(id);
         let (mut spans, mut running, mut end, mut error) = (0, 0, root.start_ms, false);
         for s in related.iter().filter_map(|&id| self.traces.get(id)).flatten() {
@@ -616,7 +528,7 @@ impl Store {
             spans,
             running,
             error,
-            revision,
+            revision: self.last_change(related),
         }
     }
 }
@@ -627,12 +539,15 @@ struct Paths<'a> {
     store: &'a Store,
     /// Trace id → the traces that it led to.
     readers: HashMap<&'a str, Vec<&'a str>>,
+    /// Who sent a reply, and who read it.
     replies: HashSet<(&'a str, &'a str)>,
+    /// For each loop of messages that nothing else led to and where nothing says who asked, the trace that stands for it.
+    firsts: HashSet<&'a str>,
 }
 
 impl<'a> Paths<'a> {
     fn new(store: &'a Store) -> Self {
-        Self { store, readers: HashMap::new(), replies: HashSet::new() }
+        Self { store, readers: HashMap::new(), replies: HashSet::new(), firsts: HashSet::new() }
     }
 
     fn look_at(&mut self, id: &'a str) {
@@ -645,10 +560,57 @@ impl<'a> Paths<'a> {
             }
         }
         // All of a loop is here, or was before: each of its traces led to the others.
-        self.replies.extend(self.store.replies(new.iter().copied()));
+        for traces in self.store.loops(new.iter().copied()) {
+            self.find_replies(&traces);
+        }
         for id in new {
             self.readers.entry(id).and_modify(|readers| readers.retain(|r| !self.replies.contains(&(id, *r))));
         }
+    }
+
+    /// A request that asks others and reads their replies links to them just as they link to it, so what tells them apart
+    /// is who sent the first message. `traces` all led to each other.
+    fn find_replies(&mut self, traces: &HashSet<&'a str>) {
+        let store = self.store;
+        let in_loop = |id: &'a str| store.read_by(id).filter(|l| traces.contains(l.trace_id.as_str())).collect();
+        let links: HashMap<&str, Vec<&Link>> = traces.iter().map(|&id| (id, in_loop(id))).collect();
+        let message = |l: &'a Link| (l.trace_id.as_str(), l.span_id.as_str());
+        let read: HashSet<(&str, &str)> = links.values().flatten().map(|l| message(l)).collect();
+        // When each message was sent, at the earliest and at the latest. That is when its span began, but a span that
+        // reads messages too can have begun long before, to wait for one.
+        let mut sent: HashMap<(&str, &str), (f64, f64)> = HashMap::new();
+        for s in traces.iter().flat_map(|&id| &store.traces[id]).filter(|s| read.contains(&(s.trace_id.as_str(), s.span_id.as_str()))) {
+            sent.insert((&s.trace_id, &s.span_id), (s.start_ms, if s.links.is_empty() { s.start_ms } else { f64::INFINITY }));
+        }
+        let sent = |message: &(&str, &str)| sent.get(message).copied().unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+        let mut asked: HashMap<&str, (f64, f64)> = traces.iter().map(|&id| (id, (f64::INFINITY, f64::INFINITY))).collect();
+        for m in &read {
+            let Some(first) = asked.get_mut(m.0) else { continue };
+            *first = (first.0.min(sent(m).0), first.1.min(sent(m).1));
+        }
+        // Only looked at if the times don't say.
+        let roots: LazyCell<HashMap<&str, &Span>, _> = LazyCell::new(|| traces.iter().map(|&id| (id, store.root(id))).collect());
+        // One that began with a call isn't a worker.
+        let called = |id: &str| roots[id].kind == "server";
+        let is_reply = |id: &str, l: &'a Link| {
+            let (asked, answered) = (asked[id], sent(&message(l)));
+            // Node gives whole milliseconds, so less than one apart is no order.
+            if asked.1 + 1.0 <= answered.0 {
+                true
+            } else if answered.1 + 1.0 <= asked.0 {
+                false
+            } else {
+                called(id) && !called(&l.trace_id)
+            }
+        };
+        let requests: Vec<&str> = links.iter().filter(|(id, links)| links.iter().all(|l| is_reply(id, l))).map(|(&id, _)| id).collect();
+        if requests.is_empty() && traces.iter().all(|id| store.senders(id).all(|s| traces.contains(s))) {
+            // Least likely to have asked is one that began by reading a message.
+            let reads = |id: &str| roots[id].kind == "consumer";
+            let order = |a: &&str, b: &&str| reads(a).cmp(&reads(b)).then(roots[a].start_ms.total_cmp(&roots[b].start_ms)).then(a.cmp(b));
+            self.firsts.extend(traces.iter().copied().min_by(order));
+        }
+        self.replies.extend(requests.into_iter().flat_map(|id| links[id].iter().map(move |l| (l.trace_id.as_str(), id))));
     }
 
     fn readers(&mut self, id: &'a str) -> &[&'a str] {
@@ -661,12 +623,36 @@ impl<'a> Paths<'a> {
         self.store.senders(id).filter(|s| !self.replies.contains(&(*s, id))).collect()
     }
 
-    /// The trace that led to this one, as far up as `related` follows links down: the nearest that nothing led to.
+    /// `wanted` and the traces their messages led to, `max` in all, and one level back.
+    fn shown(&mut self, wanted: HashSet<&'a str>, max: usize) -> HashSet<&'a str> {
+        let store = self.store;
+        let mut found = wanted.clone();
+        let mut ids: Vec<&str> = wanted.iter().copied().collect();
+        let mut level = 0;
+        for _ in 0..MAX_LEVELS {
+            let from = ids[level..].iter().flat_map(|id| self.readers(id).to_vec());
+            let mut next: Vec<(f64, &str)> = from.filter(|&id| found.insert(id)).map(|id| (store.started(id), id)).collect();
+            next.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+            level = ids.len();
+            ids.extend(next.into_iter().map(|(_, id)| id));
+        }
+        if ids.len() > max {
+            // Failed ones first, as they are what one looks for. Then the nearest and earliest, so that
+            // every read shows the same ones.
+            ids.sort_by_cached_key(|id| !wanted.contains(id) && !store.failed(id));
+            ids.truncate(max.max(wanted.len()));
+        }
+        // Back from the wanted traces only: a batch reader's other senders are other requests.
+        ids.extend(wanted.iter().flat_map(|id| self.senders(id)));
+        ids.into_iter().collect()
+    }
+
+    /// The trace that led to this one, as far up as `shown` follows links down: the nearest that nothing led to.
     fn origin(&mut self, id: &'a str) -> &'a str {
         let mut found = HashSet::from([id]);
         let mut level = vec![id];
         for _ in 0..MAX_LEVELS {
-            if let Some(top) = level.iter().find(|t| self.senders(t).is_empty()) {
+            if let Some(top) = level.iter().find(|t| self.senders(t).is_empty() || self.firsts.contains(*t)) {
                 return top;
             }
             level = level.into_iter().flat_map(|t| self.senders(t)).filter(|&t| found.insert(t)).collect();
@@ -1636,6 +1622,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_line_says_what_opening_it_shows() {
+        // Request 1 asks worker 2, which asks service 4. That one is busy with a request of its own, and tells 1 of it.
+        let state = OtelState::default();
+        let call = |trace: usize, start_ms: f64| Span { kind: "server", ..step(trace, 1, start_ms, &[]) };
+        let failed = Span { status: "error", ..step(4, 2, 108.0, &[(2, 1)]) };
+        state.insert(vec![call(1, 102.0), step(2, 1, 104.0, &[(1, 1)]), call(4, 106.0), failed, step(1, 2, 111.0, &[(4, 1)])]);
+        let lines: Vec<_> = state.recent(10).into_iter().map(|t| (t.trace_id, t.spans, t.error)).collect();
+        assert_eq!(lines, [(tid(4), 2, true), (tid(1), 3, false)]);
+        assert_eq!((traces_for(&state, 4), traces_for(&state, 1)), (vec![4, 4], vec![1, 2, 1]));
+    }
+
+    #[test]
     fn a_worker_that_was_dropped_and_goes_on_starts_anew() {
         // Worker 1 lives in one trace. It asked helper 2, which told mailer 3.
         let state = OtelState::default();
@@ -1669,10 +1667,16 @@ pub(crate) mod tests {
                 let links = (0..any(3)).map(|_| Link { trace_id: tid(1 + any(traces)), span_id: format!("{:016x}", any(2)) }).collect();
                 // No two begin at the same time, or the first to arrive would name the trace.
                 let start_ms = (any(40) * 100 + i) as f64 / 10.0;
-                spans.push(Span { span_id: format!("{:016x}", i % 2), kind: KINDS[1 + any(5)], start_ms, links, ..linked(1 + i / 2, &[]) });
+                let status = STATUSES[any(3)];
+                spans.push(Span { span_id: format!("{:016x}", i % 2), kind: KINDS[1 + any(5)], start_ms, status, links, ..linked(1 + i / 2, &[]) });
             }
             let lines = |state: &OtelState, spans: &[Span]| {
                 let list = state.recent(100);
+                for t in &list {
+                    let opened = state.spans_for(std::slice::from_ref(&t.trace_id));
+                    let shows = (opened.len(), opened.iter().any(|s| s.status == "error"), state.revision(std::slice::from_ref(&t.trace_id)));
+                    assert_eq!((t.spans, t.error, t.revision), shows, "{case}: {t:?} {spans:?}");
+                }
                 let stored: HashSet<String> = state.0.lock().unwrap().order.iter().cloned().collect();
                 let shown: HashSet<String> = list.iter().flat_map(|t| state.spans_for(std::slice::from_ref(&t.trace_id))).map(|s| s.trace_id).collect();
                 assert_eq!(shown, stored, "{case}: {list:?} {spans:?}");
@@ -1712,7 +1716,8 @@ pub(crate) mod tests {
         // Many requests are answered by one worker, or it hands each on to another one that answers.
         let one_answers_many = all.iter().map(|&t| server(t, &[1])).chain([linked(1, &all)]).collect();
         let others_answer = all.iter().flat_map(|&t| [server(t, &[t + N]), linked(t + N, &[1])]).chain([linked(1, &all)]).collect();
-        let shapes: [(Vec<Span>, usize, usize, usize); 3] = [(one_asks_many, 1, 1, N + 1), (one_answers_many, 2, 100, 2), (others_answer, 2, 100, MAX_TRACES)];
+        let shapes: [(Vec<Span>, usize, usize, usize); 3] =
+            [(one_asks_many, 1, 1, MAX_TRACES), (one_answers_many, 2, 100, 2), (others_answer, 2, 100, MAX_TRACES)];
         for (i, (spans, asked, lines, shown)) in shapes.into_iter().enumerate() {
             let state = OtelState::default();
             state.insert(spans);
@@ -1724,6 +1729,22 @@ pub(crate) mod tests {
             // A fraction of it, but this also runs on busy machines.
             assert!(begun.elapsed() < Duration::from_secs(3), "shape {i} took {:?}", begun.elapsed());
         }
+    }
+
+    #[test]
+    fn thousands_of_quick_answers_dont_make_reading_slow() {
+        // Worker 1 answers so soon that the times don't say who asked, and nothing began with a call.
+        let one = |i: usize| {
+            let at = i as f64 * 10.0;
+            [step(i, 1, at, &[]), step(1, i, at + 0.2, &[(i, 1)]), step(i, 2, at + 0.4, &[(1, i)])]
+        };
+        let state = OtelState::default();
+        state.insert((2..8000).flat_map(one).collect());
+        let begun = std::time::Instant::now();
+        assert_eq!(state.recent(100).iter().map(|t| (t.trace_id.clone(), t.spans)).collect::<Vec<_>>(), [(tid(2), 3 * 7998)]);
+        assert_eq!(state.trace(&tid(3000)).unwrap().line, tid(2));
+        // A fraction of it, but this also runs on busy machines.
+        assert!(begun.elapsed() < Duration::from_secs(3), "{:?}", begun.elapsed());
     }
 
     #[test]
@@ -2380,22 +2401,6 @@ pub(crate) mod tests {
             state.insert_new(vec![more]);
             assert!(is_new(&state) && !is_new(&state), "in a trace further on, and in the one it came from");
         }
-    }
-
-    #[test]
-    fn a_request_that_turns_out_to_be_another_one_is_something_new() {
-        // Worker 3 reads messages of 1 and 2 in one go, and 2 reads its reply. All of it is too quick to say who asked.
-        let state = OtelState::default();
-        let asks = [step(2, 2, 101.0, &[]), step(2, 3, 102.0, &[(3, 2)]), step(1, 1, 100.0, &[])];
-        state.insert_new([&asks[..], &[step(3, 1, 101.2, &[(1, 1), (2, 2)]), step(3, 2, 101.5, &[])]].concat());
-        let revisions = || (state.revision(&[tid(1)]), state.trace(&tid(1)).unwrap().summary.revision);
-        assert!(traces_for(&state, 1).contains(&2));
-        let before = revisions();
-        // The call that 2 began with ends last.
-        state.insert_new(vec![Span { kind: "server", ..step(2, 1, 100.5, &[]) }]);
-        assert!(!traces_for(&state, 1).contains(&2));
-        let now = revisions();
-        assert!(before.0 != now.0 && before.1 != now.1, "{before:?} {now:?}");
     }
 
     /// The number of a process that can't exist: systems give out far smaller ones.

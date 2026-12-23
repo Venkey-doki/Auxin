@@ -71,7 +71,8 @@ const version = (s: Span) =>
 
 /**
  * `spans` with what a read brought, by start time; the same list when no span is new or
- * replaced. The order of a read means nothing, and spans the receiver has dropped since are kept.
+ * replaced. The order of a read means nothing, and spans the receiver has dropped since are kept. So are those it has
+ * found to be another request's: it can't be told which of the two happened.
  */
 export function mergeSpans(spans: Span[], read: Span[]): Span[] {
   const known = new Map(spans.map((s) => [spanKey(s.traceId, s.spanId), s]));
