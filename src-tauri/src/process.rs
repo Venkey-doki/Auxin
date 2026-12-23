@@ -481,6 +481,7 @@ pub fn read_shell_env() -> Vec<(String, String)> {
 mod tests {
     use super::*;
     use crate::otel::decode_starts;
+    use std::collections::BTreeSet;
     use std::sync::Mutex as StdMutex;
     use tauri::Listener;
 
@@ -704,36 +705,48 @@ mod tests {
         assert!(lines.lock().unwrap().iter().any(|(text, stream)| stream == "system" && text.starts_with("Its steps won't show while they run this time: ")));
     }
 
-    /// Starts a service with the helper, asks it for its job of 1.5 s, and checks that the job shows while it
-    /// runs. The request makes these spans and no others.
-    fn job_shows_while_it_runs(spec: StartSpec, spans: &[&str]) {
-        let (_dir, manager, otel, port, lines) = with_receiver();
-        let name = spec.id.clone();
+    const REGISTER: &str = "--require @opentelemetry/auto-instrumentations-node/register";
+    const JOB: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+
+    /// Starts a service that sends its spans to this receiver, and gives the address it listens on.
+    fn start_traced(manager: &Manager<tauri::test::MockRuntime>, port: u16, lines: &StdMutex<Vec<(String, String)>>, spec: StartSpec) -> String {
         let receiver = format!("http://127.0.0.1:{port}");
         let env = [
             ("OTEL_EXPORTER_OTLP_ENDPOINT", receiver.as_str()),
             ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
-            ("OTEL_SERVICE_NAME", &name),
+            ("OTEL_SERVICE_NAME", &spec.id),
             ("OTEL_BSP_SCHEDULE_DELAY", "200"),
             ("OTEL_METRICS_EXPORTER", "none"),
             ("OTEL_LOGS_EXPORTER", "none"),
         ];
-        let env = env.map(|(k, v)| (k.to_string(), v.to_string())).into_iter().chain(spec.env).collect();
-        manager.start(StartSpec { env, live_helper: true, ..spec }).unwrap();
+        let env = env.map(|(k, v)| (k.to_string(), v.to_string())).into_iter().chain(spec.env.clone()).collect();
+        manager.start(StartSpec { env, ..spec }).unwrap();
         let address = || {
             let lines = lines.lock().unwrap();
             let after = |text: &str| ["ready ", "running on http://"].iter().find_map(|start| Some(text.split_once(start)?.1.split(' ').next()?.to_string()));
             lines.iter().find_map(|(text, _)| after(text))
         };
         wait_until("server", || address().is_some_and(|a| std::net::TcpStream::connect(a).is_ok()));
+        address().unwrap()
+    }
 
-        let trace = ["4bf92f3577b34da6a3ce929d0e0e4736".to_string()];
-        let (url, header) = (format!("http://{}/job", address().unwrap()), format!("00-{}-00f067aa0ba902b7-01", trace[0]));
+    /// Asks for the job of 1.5 s, in the trace `JOB`, and gives the status of the answer.
+    fn ask_for_job(address: &str) -> u16 {
+        let (url, header) = (format!("http://{address}/job"), format!("00-{JOB}-00f067aa0ba902b7-01"));
+        tauri::async_runtime::block_on(async { reqwest::Client::new().get(url).header("traceparent", header).send().await.unwrap().status().as_u16() })
+    }
+
+    /// Starts a service with the helper, asks it for its job, and checks that the job shows while it runs. The
+    /// request makes these spans and no others.
+    fn job_shows_while_it_runs(spec: StartSpec, spans: &[&str]) {
+        let (_dir, manager, otel, port, lines) = with_receiver();
+        let name = spec.id.clone();
+        let address = start_traced(&manager, port, &lines, StartSpec { live_helper: true, ..spec });
+
+        let trace = [JOB.to_string()];
         let before = otel.status().spans;
         let sent = Instant::now();
-        let answer = thread::spawn(move || {
-            tauri::async_runtime::block_on(async { reqwest::Client::new().get(url).header("traceparent", header).send().await.unwrap().status().as_u16() })
-        });
+        let answer = thread::spawn(move || ask_for_job(&address));
         let job = || otel.spans_for(&trace).into_iter().find(|s| s.name == "resize video");
         wait_until("open span", || job().is_some());
         let seen = sent.elapsed();
@@ -768,7 +781,6 @@ mod tests {
     #[test]
     #[ignore]
     fn real_node_sdk_says_when_a_job_begins() {
-        const REGISTER: &str = "--require @opentelemetry/auto-instrumentations-node/register";
         // An ES module, with the hook the SDK needs for those, and a CommonJS one whose own NODE_OPTIONS load
         // the SDK before the helper.
         let esm = format!("node --no-warnings --experimental-loader=@opentelemetry/instrumentation/hook.mjs {REGISTER} job.mjs");
@@ -776,6 +788,31 @@ mod tests {
             // The other detectors ask the network whether this is a cloud machine, and spans wait for the answer.
             let env = [("OTEL_NODE_RESOURCE_DETECTORS", "env"), ("NODE_OPTIONS", own)].map(|(k, v)| (k.to_string(), v.to_string())).to_vec();
             job_shows_while_it_runs(StartSpec { id: name.into(), command, cwd: fixture("otel"), env, ..Default::default() }, &["GET", "resize video"]);
+        }
+    }
+
+    /// Needs Node and `npm ci` in fixtures/otel. The SDK's `register` file sends the last spans on SIGTERM but keeps the
+    /// service running, so both files end with the line that Auxin shows for that (src/flows/gaps.ts).
+    #[test]
+    #[ignore]
+    fn real_node_sdk_sends_its_last_spans_on_stop() {
+        let esm = format!("node --no-warnings --experimental-loader=@opentelemetry/instrumentation/hook.mjs {REGISTER} job.mjs");
+        for (name, command) in [("esm", esm), ("cjs", format!("node {REGISTER} job.js"))] {
+            let (_dir, manager, otel, port, lines) = with_receiver();
+            // Without the stop, they would be sent after a minute.
+            let env = [("OTEL_NODE_RESOURCE_DETECTORS", "env"), ("OTEL_BSP_SCHEDULE_DELAY", "60000")].map(|(k, v)| (k.to_string(), v.to_string())).to_vec();
+            let address = start_traced(&manager, port, &lines, StartSpec { id: name.into(), command, cwd: fixture("otel"), env, ..Default::default() });
+            assert_eq!(ask_for_job(&address), 200);
+            let names = || otel.spans_for(&[JOB.to_string()]).into_iter().map(|s| s.name).collect::<BTreeSet<_>>();
+            assert!(names().is_empty());
+
+            let asked = Instant::now();
+            manager.stop(name).unwrap();
+            wait_until("stop", || manager.running().is_empty());
+            let took = asked.elapsed();
+            assert_eq!(names(), BTreeSet::from(["GET", "resize video"].map(String::from)), "{name}");
+            // It wasn't killed, which happens after 5 s.
+            assert!(took < Duration::from_secs(3), "{name}: stopped after {took:?}");
         }
     }
 

@@ -17,3 +17,6 @@ http
   .listen(0, "127.0.0.1", function () {
     console.log(`ready 127.0.0.1:${this.address().port}`);
   });
+
+// OpenTelemetry's `register` file sends the last spans on SIGTERM, but keeps this running.
+process.once("SIGTERM", () => setTimeout(process.exit, 1000));

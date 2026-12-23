@@ -255,6 +255,9 @@ const SWITCH = `# and turn on "Send OpenTelemetry traces to Auxin", then start i
 /**
  * In Node, ES modules need the loader hook: without it a server on `node:http` sends nothing. It isn't for every
  * service, since `tsx` then loses the spans of a CommonJS one. pnpm finds it only if its package is installed by name.
+ *
+ * `register` handles SIGTERM without ending the program, so Stop would have to kill it after 5 s. It needs a moment
+ * to send the last spans, which are lost when the program exits at once.
  */
 const OTEL: Record<Language, string> = {
   node: `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node @opentelemetry/instrumentation
@@ -262,6 +265,8 @@ const OTEL: Record<Language, string> = {
 NODE_OPTIONS=--require @opentelemetry/auto-instrumentations-node/register
 # with "type": "module" in package.json, or .mjs files, also put this at its end, after a space
 --experimental-loader=@opentelemetry/instrumentation/hook.mjs
+# also add this line to its code, or Stop takes 5 s. Leave it out if the code already exits on SIGTERM
+process.once("SIGTERM", () => setTimeout(process.exit, 1000));
 ${SWITCH}`,
   python: `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 opentelemetry-bootstrap -a install
