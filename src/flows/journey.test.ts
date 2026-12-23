@@ -830,6 +830,139 @@ describe("journey shape", () => {
     expect(steps[0].spans).toHaveLength(2);
   });
 
+  it("a call shorter than a millisecond still takes in how it was made", () => {
+    // Node takes start times from a clock of whole milliseconds and durations from an exact one, so
+    // what ran inside a call at 100.9 ms that took 0.6 ms can seem to start after it.
+    const inside = (outer: Part, inner: Part) =>
+      buildJourney([span({ ...outer, spanId: "outer", startMs: 100, durationMs: 0.6 }), span({ ...inner, parentSpanId: "outer", startMs: 101 })], [T1]);
+    const job = inside(
+      { name: "add emails", kind: "producer", attributes: { "bullmq.queue.name": "emails", "bullmq.job.name": "welcome" } },
+      ioredis("evalsha 1f2e3d 7"),
+    );
+    expect(job.map((s) => [s.text, s.spans.length])).toEqual([
+      ['sent a message to "emails" (BullMQ)', 2],
+      ["nobody has picked it up yet", 0],
+    ]);
+    const orm = { "db.system.name": "mongodb", "db.operation.name": "save", "db.collection.name": "users" };
+    const saved = inside({ attributes: orm }, { attributes: { ...orm, "db.operation.name": "insert" } });
+    expect(saved.map((s) => [s.text, s.spans.length])).toEqual([["saved in mongodb (save users)", 2]]);
+  });
+
+  it("what the application does when a gRPC call answers is its own work", () => {
+    const call = child({
+      spanId: "grpc",
+      startMs: 5,
+      durationMs: 9.4,
+      attributes: { "rpc.system": "grpc", "rpc.service": "users.Users", "rpc.method": "Get" },
+    });
+    // The library runs callbacks and stream handlers inside the call's span.
+    const callback = [
+      child({ ...httpClient("https://api.stripe.com/v1/charges"), parentSpanId: "grpc", startMs: 6 }),
+      child({ name: "price the cart", kind: "internal", parentSpanId: "grpc", startMs: 9 }),
+      child({ spanId: "next", parentSpanId: "grpc", startMs: 14, attributes: { "rpc.system": "grpc", "rpc.service": "tax.Tax", "rpc.method": "Get" } }),
+    ];
+    const shown = (spans: Span[]) => buildJourney([server, call, ...spans], [T1]).map((s) => [s.depth, s.service, s.text]);
+    expect(shown(callback)).toEqual([
+      [0, "user-service", "received POST /users"],
+      [1, "user-service", "called users.Users (Get)"],
+      [2, "user-service", "called api.stripe.com (POST)"],
+      [2, "user-service", "price the cart"],
+      [2, "user-service", "called tax.Tax (Get)"],
+    ]);
+    const grpcServer = span({
+      kind: "server",
+      service: "users",
+      parentSpanId: "grpc",
+      startMs: 7,
+      attributes: { "rpc.system": "grpc", "rpc.service": "users.Users", "rpc.method": "Get" },
+    });
+    expect(shown([callback[0], grpcServer])).toEqual([
+      [0, "user-service", "received POST /users"],
+      [1, "user-service", "called api.stripe.com (POST)"],
+      [1, "users", "received users.Users/Get"],
+    ]);
+    // Only the HTTP call's own target sends spans: the gRPC call must not turn into that.
+    const tax = [
+      child({ ...httpClient("http://localhost:4002/tax"), spanId: "http", parentSpanId: "grpc", startMs: 6 }),
+      span({ ...httpServer("/tax"), service: "billing", parentSpanId: "http", startMs: 7 }),
+    ];
+    expect(shown(tax).slice(1)).toEqual([
+      [1, "user-service", "called users.Users (Get)"],
+      [2, "billing", "received POST /tax"],
+    ]);
+  });
+
+  it("what the sender does when RabbitMQ confirms a message is neither part of sending nor reading it", () => {
+    const publish = child({
+      name: "publish emails",
+      kind: "producer",
+      spanId: "publish",
+      startMs: 5,
+      durationMs: 9.4,
+      attributes: { "messaging.system": "rabbitmq", "messaging.destination": "", "messaging.rabbitmq.routing_key": "emails" },
+    });
+    const confirmed = (startMs: number, p: Part) => child({ parentSpanId: "publish", startMs, ...p });
+    const shown = (spans: Span[]) => buildJourney([server, publish, ...spans], [T1]).map((s) => [s.depth, s.service, s.text, s.spans.length]);
+    const sent = [
+      [0, "user-service", "received POST /users", 1],
+      [1, "user-service", 'sent a message to "emails" (RabbitMQ)', 1],
+    ];
+    const unread = [2, "user-service", "nobody has picked it up yet", 0];
+
+    // In the callback, on the edge of a clock tick, and after the callback waited for something else.
+    for (const startMs of [8, 15, 36]) {
+      const update = confirmed(startMs, pg("UPDATE outbox SET sent = true"));
+      expect(shown([update])).toEqual([...sent, [2, "user-service", "saved in postgres (UPDATE outbox)", 1], unread]);
+      const call = confirmed(startMs, { ...httpClient("http://localhost:4001/audit"), spanId: "call", durationMs: 5 });
+      expect(shown([call])).toEqual([...sent, [2, "user-service", "called localhost:4001 (POST)", 1], unread]);
+      const answer = span({ ...httpServer("/audit"), service: "audit", parentSpanId: "call", startMs: startMs + 1 });
+      expect(shown([call, answer])).toEqual([...sent, [2, "audit", "received POST /audit", 2], unread]);
+      // The same with a client that isn't instrumented and passes the context on by hand.
+      expect(shown([{ ...answer, parentSpanId: "publish" }])).toEqual([...sent, [2, "audit", "received POST /audit", 1], unread]);
+    }
+
+    // A worker's own work with the message's context still means that it has the message.
+    const worker = { service: "email-worker", parentSpanId: "publish", startMs: 34.4 };
+    for (const p of [{ kind: "consumer" }, { name: "send the email", kind: "internal" }] as Part[]) {
+      const steps = buildJourney([server, publish, confirmed(8, pg("UPDATE outbox SET sent = true")), span({ ...p, ...worker })], [T1]);
+      expect(steps.slice(2).map((s) => [s.service, s.kind])).toEqual([
+        ["user-service", "database"],
+        ["user-service", "wait"],
+        ["email-worker", p.kind === "consumer" ? "picked-up" : "work"],
+      ]);
+    }
+  });
+
+  it("the queue's own server taking a message in isn't a reader", () => {
+    const localstack = (p: Part) => span({ service: "localstack", parentSpanId: "http", startMs: 22, ...p });
+    const steps = buildJourney(
+      [
+        server,
+        send,
+        child({ ...httpClient("http://localhost:4566/"), spanId: "http", parentSpanId: "send", startMs: 21, durationMs: 4 }),
+        localstack(httpServer("/")),
+        localstack({ name: "store the message", kind: "internal" }),
+      ],
+      [T1],
+    );
+    expect(steps.map((s) => [s.service, s.kind, s.state])).toEqual([
+      ["user-service", "received", "ok"],
+      ["user-service", "sent", "ok"],
+      ["localstack", "received", "ok"],
+      ["localstack", "work", "ok"],
+      ["user-service", "wait", "running"],
+    ]);
+  });
+
+  it("work that links to a message has read it, however soon it began", () => {
+    // A queue in the same process, with spans made by hand.
+    const work = span({ name: "send the email", kind: "internal", startMs: 0, links: [{ traceId: T1, spanId: "send1" }] });
+    expect(texts(buildJourney([span({ ...sqsSend, spanId: "send1", durationMs: 0.2 }), work], [T1]))).toEqual([
+      'api: sent a message to "emails" (SQS)',
+      "api: send the email",
+    ]);
+  });
+
   it("a call made through two instrumented libraries is still one stop", () => {
     const call = httpClient("http://localhost:4001/charge");
     const steps = buildJourney(
@@ -1025,6 +1158,25 @@ describe("journey shape", () => {
     ]);
   });
 
+  it("a worker's own journey says who sent its message and how long that waited", () => {
+    const steps = buildJourney(
+      [
+        span({ ...httpServer("/orders"), spanId: "order", durationMs: 9 }),
+        span({ ...kafka("send"), spanId: "send1", parentSpanId: "order", startMs: 1 }),
+        span({ ...kafka("process"), traceId: T2, service: "billing", spanId: "read", startMs: 50, links: [{ traceId: T1, spanId: "send1" }] }),
+        span({ ...pg("INSERT INTO invoices"), traceId: T2, service: "billing", parentSpanId: "read", startMs: 51 }),
+      ],
+      [T2],
+    );
+    expect(steps.map((s) => `${"  ".repeat(s.depth)}${s.service}: ${s.text}`)).toEqual([
+      "api: received POST /orders",
+      '  api: sent a message to "orders" (Kafka)',
+      '    api: waited 48 ms in "orders"',
+      '    billing: picked up a message from "orders" (Kafka)',
+      "      billing: saved in postgres (INSERT invoices)",
+    ]);
+  });
+
   it("reading the answer to this request's own message follows the work that sent it", () => {
     const worker = (p: Part) => span({ traceId: T2, service: "worker", ...p });
     const steps = buildJourney(
@@ -1207,9 +1359,9 @@ describe("AI steps", () => {
       [1, "sent a message to a phone (SNS)", 1],
     ];
     expect(during(chat())).toEqual([[0, "asked claude-sonnet (1,240 in · 310 out)", 2], ...sent]);
-    // A gRPC stream's handlers run inside its span.
+    // A gRPC stream's handlers run inside its span, and gRPC makes no HTTP span of its own.
     const stream: Part = { attributes: { "rpc.system": "grpc", "rpc.service": "chat.Chat", "rpc.method": "Stream" } };
-    expect(during(stream)).toEqual([[0, "called chat.Chat (Stream)", 2], ...sent]);
+    expect(during(stream)).toEqual([[0, "called chat.Chat (Stream)", 1], [1, "called models.example (POST)", 1], ...sent]);
     // Nor does it mean that somebody read the message being sent.
     expect(during(sqsSend)).toEqual([[0, 'sent a message to "emails" (SQS)', 2], ...sent, [1, "nobody has picked it up yet", 0]]);
   });

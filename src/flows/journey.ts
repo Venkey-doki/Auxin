@@ -301,12 +301,25 @@ const LAYER = /^((express|koa|hapi|connect|restify|router|nestjs|fastify)\.type|
 const isLayer = (n: Node) => n.span.attributes.some(([k]) => LAYER.test(k)) || /^(dns|tcp|tls|ipc|generic-pool)\./.test(n.span.name) || isAgentRound(n.read);
 
 /**
+ * Whether `n` began once `p` was over. Node's start times are whole milliseconds and its durations
+ * exact, so what ran inside `p` can seem to start up to a millisecond after it.
+ */
+const isAfter = (n: Node, p: Node) => n.span.startMs >= endOf(p.span) + 1;
+
+const linksTo = (n: Node, o: Node) => n.span.links.some((l) => l.traceId === o.span.traceId && l.spanId === o.span.spanId);
+
+/**
+ * gRPC, and RabbitMQ when it confirms a message, run the application's callbacks inside the call's
+ * span and never show how the call was made. So all that is under one is the application's own work.
+ */
+const runsCallbacks = (p: Node) => p.target?.tech === "grpc" || (p.kind === "sent" && p.target?.tech === "rabbitmq");
+
+/**
  * Whether `n` is how the call `p` was made (its HTTP request, the driver under an ORM, the
- * Redis command under a BullMQ job), not something it led to. A message's reader can be in the
- * same service with the sending span as its parent, but it starts after the sending ended.
+ * Redis command under a BullMQ job), not something it led to.
  */
 function isInside(n: Node, p: Node): boolean {
-  if (n.span.service !== p.span.service || n.span.startMs > endOf(p.span)) return false;
+  if (n.span.service !== p.span.service || isAfter(n, p) || linksTo(n, p) || runsCallbacks(p)) return false;
   // Asking a model is its request to the provider, or the same call told by a second library.
   // Whatever else happens meanwhile is the application's own work.
   if (p.kind === "model") return n.kind === "called" || n.ai?.role === p.ai?.role;
@@ -315,6 +328,17 @@ function isInside(n: Node, p: Node): boolean {
   if (!isCall) return false;
   if (n.kind === "called" || n.kind === "work") return true;
   return p.kind === "sent" ? n.kind === "cache" || n.kind === "database" || n.kind === "sent" : n.kind === p.kind && n.target?.tech === p.target?.tech;
+}
+
+/**
+ * Whether `n` shows that somebody picked up the message `o` sent. A consumer or a link says so. Other
+ * work with the message as its parent does too, unless it answered a call or the sender did it: while
+ * sending, or when the message was confirmed.
+ */
+function hasRead(n: Node, o: Node): boolean {
+  if (n.kind === "picked-up" || linksTo(n, o)) return true;
+  if (o.kind !== "sent" || n.kind === "received") return false;
+  return n.span.service !== o.span.service || (isAfter(n, o) && !runsCallbacks(o));
 }
 
 /** The node whose step `n` is part of, usually itself. */
@@ -436,13 +460,19 @@ export function buildJourney(spans: Span[], ownTraceIds: string[]): JourneyStep[
   const nodes = connect(spans, own);
   const parts = new Map<Node, Span[]>();
   const children = new Map<Node | undefined, Node[]>();
-  const answered = new Set<Node>();
+  /** Messages that somebody has picked up, and the steps that show it. */
+  const read = new Set<Node>();
+  const pickups = new Set<Node>();
   const add = <K, V>(map: Map<K, V[]>, key: K, value: V) => void (map.get(key)?.push(value) ?? map.set(key, [value]));
   for (const n of nodes) {
     const self = owner(n);
     add(parts, self, n.span);
     if (self === n) add(children, above(n), n);
-    for (const o of n.origins) if (!isInside(n, o)) answered.add(owner(o));
+    for (const o of n.origins) {
+      if (!hasRead(n, o)) continue;
+      read.add(owner(o));
+      pickups.add(self);
+    }
   }
 
   const steps: JourneyStep[] = [];
@@ -460,11 +490,11 @@ export function buildJourney(spans: Span[], ownTraceIds: string[]): JourneyStep[
       const step = toStep(node, parent, parts.get(node)!);
       const hidden = node.foreign || (next.hidden && !step.spans.some(isOwn));
       if (!hidden) {
-        const reader = parent?.kind === "sent" ? `${parent.id} ${step.service}` : null;
+        const reader = parent?.kind === "sent" && pickups.has(node) ? `${parent.id} ${step.service}` : null;
         if (parent && reader && !readers.has(reader)) steps.push(...waitBefore(step, parent));
         if (reader) readers.add(reader);
         steps.push(step);
-        if (step.kind === "sent" && step.state === "ok" && !answered.has(node)) unread.push(step);
+        if (step.kind === "sent" && step.state === "ok" && !read.has(node)) unread.push(step);
       }
       for (const child of [...(children.get(node) ?? [])].reverse()) todo.push({ node: child, parent: hidden ? null : step, hidden });
     }
