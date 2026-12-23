@@ -19,7 +19,7 @@ import { cancelStep, sendStep, type StepOutcome } from "./runner";
 import { rk, serviceIdFor, updateStep, useFlows, varSources } from "./store";
 import type { TraceLine } from "./trace";
 import { resolve, resolveHidingSecrets } from "./vars";
-import { hasUnreadMessages } from "./watch";
+import { hasUnreadMessages, ownSpans } from "./watch";
 
 /* ---------------- request | response ---------------- */
 
@@ -696,7 +696,8 @@ function SpansSoFar({ out }: { out: StepOutcome }) {
 function endedEarly(out: StepOutcome): string | undefined {
   if (out.journeyState === "stopped") return "Stopped listening early, so later spans may be missing.";
   if (out.journeyState !== "waiting") return undefined;
-  return `Stopped listening after 2 minutes. ${hasUnreadMessages(out.spans ?? []) ? "Nobody has picked up a message this request sent." : "Spans were still arriving."}`;
+  const unread = hasUnreadMessages(ownSpans(out.spans ?? [], out.traceId ?? ""));
+  return `Stopped listening after 2 minutes. ${unread ? "Nobody has picked up a message this request sent." : "Spans were still arriving."}`;
 }
 
 function TraceView({ out, injected }: { out: StepOutcome; injected: boolean }) {

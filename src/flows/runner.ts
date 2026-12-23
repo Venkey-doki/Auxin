@@ -16,7 +16,7 @@ import { allSteps, DEFAULT_NETWORK, mapSteps, parseFlow, serializeFlow, slugify,
 import { activeEnvName, rk, serviceIdFor, servicePorts, sliceOf, updateSlice, useFlows, varSources, writeTo } from "./store";
 import type { VarSources } from "./vars";
 import { computeTrace, correlationValues, isCorrelationValue, type Hop, type TraceResult, type TraceService } from "./trace";
-import { hasUnreadMessages, watchTrace, type JourneyState } from "./watch";
+import { hasUnreadMessages, ownSpans, watchTrace, type JourneyState } from "./watch";
 
 export type StepState = "queued" | "sending" | "polling" | "passed" | "failed" | "error" | "skipped" | "cancelled";
 
@@ -229,7 +229,7 @@ interface Follow {
   matched: Promise<void>;
   /** The request is over, with a response or without one. */
   responded: boolean;
-  /** Ended early: the step was sent again, newer requests needed the room, or the workspace was left. */
+  /** Not followed to the end: the step was sent again, newer requests needed the room, or its workspace wasn't open. */
   dropped: boolean;
   /** No more spans will be added. */
   ended: Promise<void>;
@@ -251,7 +251,12 @@ function followTrace(root: string, doc: FlowDoc, key: string, o: StepOutcome): F
   const id = `${root}\u0000${key}`;
   dropWatch(id);
   const { traceId } = o;
-  if (!traceId || !useStore.getState().otel?.port || get().root !== root) return f;
+  if (!traceId || !useStore.getState().otel?.port) return f;
+  if (get().root !== root) {
+    // Not followed, but its spans are read with its log lines if the workspace is open again by then.
+    f.dropped = true;
+    return f;
+  }
   if (watching.size >= MAX_WATCHES) dropWatch(watching.keys().next().value!);
   watching.set(id, f);
   const setState = (journeyState: JourneyState) => patchOutcome(root, key, o.reqId, { journeyState });
@@ -259,7 +264,7 @@ function followTrace(root: string, doc: FlowDoc, key: string, o: StepOutcome): F
   f.ended = watchTrace({
     fetch: () => api.otelSpans([traceId]),
     onSpans: (spans) => addSpans(f, root, doc, key, o, spans),
-    pending: hasUnreadMessages,
+    pending: (spans) => hasUnreadMessages(ownSpans(spans, traceId)),
     responded: () => f.responded,
     // Spans are matched to the services of the open workspace, so leaving it ends this for good.
     cancelled: () => (f.dropped ||= get().root !== root),
@@ -337,7 +342,7 @@ async function matchLogs(f: Follow, root: string, doc: FlowDoc, step: FlowStep, 
   f.trace = withSpanHops(trace, doc, f.spans);
   patchOutcome(root, key, o.reqId, { tracing: false, trace: f.trace });
   observe(root, doc, trace.traffic, "traffic", (from, to) => `Request ${o.requestId} was logged by ${from}, then by ${to}`);
-  // A watch that ended early may have missed spans sent since, so read once more.
+  // A trace that wasn't followed to the end may have more spans by now, so read once more.
   if (f.dropped && o.traceId) {
     const spans = await api.otelSpans([o.traceId]).catch(() => []);
     if (spans.length && get().root === root) addSpans(f, root, doc, key, o, spans);

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Span } from "../lib/api";
-import { hasUnreadMessages, WATCH, watchTrace, type WatchOptions } from "./watch";
+import { hasUnreadMessages, ownSpans, WATCH, watchTrace, type WatchOptions } from "./watch";
 
 const T1 = "a".repeat(32);
 const T2 = "b".repeat(32);
@@ -168,5 +168,22 @@ describe("hasUnreadMessages", () => {
 
   it("doesn't wait for a message whose sending failed", () => {
     expect(hasUnreadMessages([server, { ...sent, status: "error" }])).toBe(false);
+  });
+});
+
+describe("ownSpans", () => {
+  const ids = (spans: Span[]) => ownSpans(spans, T1).map((s) => s.spanId);
+  const link = (traceId: string, spanId: string) => ({ links: [{ traceId, spanId }] });
+
+  it("follows the request's messages through several queues, in whatever order the spans come", () => {
+    const T3 = "c".repeat(32);
+    const forwarded = span({ spanId: "forwarded", traceId: T2, kind: "producer" });
+    const last = span({ spanId: "last", traceId: T3, kind: "consumer", ...link(T2, "forwarded") });
+    expect(ids([last, forwarded, read, sent, server])).toEqual(["last", "forwarded", "read", "sent", "server"]);
+  });
+
+  it("leaves out the request whose message this one read, and work nobody linked to it", () => {
+    const drain = span({ spanId: "drain", kind: "consumer", ...link(T2, "orders") });
+    expect(ids([drain, span({ spanId: "orders", traceId: T2, kind: "producer" }), span({ spanId: "x", traceId: "d".repeat(32) })])).toEqual(["drain"]);
   });
 });

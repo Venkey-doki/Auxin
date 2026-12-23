@@ -118,6 +118,9 @@ describe("a response whose trace is still being collected", () => {
     expect(text()).toContain("Stopped listening after 2 minutes. Nobody has picked up a message this request sent.");
     show({ res, tracing: false, trace, journeyState: "waiting", spans: [span({ spanId: "tick" })] });
     expect(text()).toContain("Stopped listening after 2 minutes. Spans were still arriving.");
+    // Another request's message, which this one's trace only links back to.
+    show({ res, tracing: false, trace, journeyState: "waiting", spans: [span({ spanId: "tick" }), { ...sent, traceId: "b".repeat(32) }] });
+    expect(text()).toContain("Stopped listening after 2 minutes. Spans were still arriving.");
     show({ res, tracing: false, trace, journeyState: "stopped", spans: [sent] });
     expect(text()).toContain("Stopped listening early, so later spans may be missing.");
   });

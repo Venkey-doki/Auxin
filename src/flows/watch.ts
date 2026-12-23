@@ -80,6 +80,20 @@ function merge(known: Map<string, Span>, read: Span[]): boolean {
   return changed;
 }
 
+/**
+ * A request's own spans, and those of the work its messages led to. The receiver also returns
+ * traces the request itself links back to, and what else those sent isn't this request's work.
+ */
+export function ownSpans(spans: Span[], traceId: string): Span[] {
+  const own = new Set([traceId]);
+  // Spans come in any order, so this repeats until a pass finds no further trace.
+  for (let before = 0; before < own.size;) {
+    before = own.size;
+    for (const s of spans) if (s.links.some((l) => own.has(l.traceId))) own.add(s.traceId);
+  }
+  return spans.filter((s) => own.has(s.traceId));
+}
+
 /** Whether a message was sent that nobody has picked up: no consumer span is its child or links to it. */
 export function hasUnreadMessages(spans: Span[]): boolean {
   const read = new Set<string>();

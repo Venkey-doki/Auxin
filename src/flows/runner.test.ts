@@ -837,6 +837,43 @@ describe("following a request's trace", () => {
     expect(spanIds("a")).toBeUndefined();
   });
 
+  it("a request sent while its workspace was closed gets its spans if you are back in time", async () => {
+    http.handler = async () => {
+      await sleep(3000);
+      return res(200, {});
+    };
+    const doc = setup([step({ id: "a", url: "{{gw}}/slow" }), step({ id: "b", url: "{{gw}}/next" })], { services: SERVICES, graceMs: 100 });
+    http.disk = [[doc.path, serializeFlow(doc).text]];
+    const p = runFlow(doc.path);
+    await pass(1000);
+    await syncWorkspace("/other");
+    await pass(3000);
+    expect(http.sent).toHaveLength(2);
+    await syncWorkspace(ROOT);
+    add(span(out("b").traceId!, "server"));
+    await pass(3000);
+    await p;
+    expect(spanIds("b")).toEqual(["server"]);
+    expect(out("b").trace).toMatchObject({ source: "otel" });
+    // Measured, not the 12 ms the response took.
+    expect(records()[0].steps[1].hops).toEqual([{ alias: "gw", ms: 10, ok: true }]);
+  });
+
+  it("doesn't wait for a message that an earlier request sent", async () => {
+    const doc = setup([step({ id: "a", method: "POST", url: "{{gw}}/drain" })]);
+    await sendStep(doc.path, first(doc));
+    const own = out("a").traceId!;
+    const earlier = "e".repeat(32);
+    // The receiver also returns the trace this one links back to, but not who read its other message.
+    received[own] = [
+      span(earlier, "orders", { kind: "producer" }),
+      span(earlier, "emails", { kind: "producer" }),
+      span(own, "drain", { kind: "consumer", links: [{ traceId: earlier, spanId: "orders" }] }),
+    ];
+    await pass(7000);
+    expect(out("a").journeyState).toBe("done");
+  });
+
   it("follows at most 20 requests at once, and the oldest one still gets the spans of its grace period", async () => {
     const steps = Array.from({ length: 22 }, (_, i) => step({ id: `s${i}`, url: "{{gw}}/x" }));
     const doc = setup(steps, { services: SERVICES, graceMs: 1000 });
