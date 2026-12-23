@@ -208,7 +208,7 @@ impl Link {
 #[cfg(unix)]
 mod signals {
     use std::ffi::c_void;
-    use std::io::{PipeReader, Read, Result, pipe};
+    use std::io::{PipeReader, Read, Result, Write, pipe};
     use std::os::fd::IntoRawFd;
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Child, Command, Stdio};
@@ -311,27 +311,29 @@ mod signals {
     }
 
     /// Ends with the number of the signal it gets. Not simply by that signal: macOS writes a crash report for what
-    /// SIGQUIT ends. It waits for the end of a pipe that closes when this tool is gone, however that comes about.
-    const WITNESS: &str = r#"for s; do trap "exit $s" $s; done; exec 3<&0; echo; cat <&3 & wait"#;
+    /// SIGQUIT ends. Until then it answers each line it reads. It also ends when this tool is gone, however that comes
+    /// about, as there is nothing left to read then.
+    const WITNESS: &str = r#"for s; do trap "exit $s" $s; done; echo; while read -r _; do echo; done"#;
 
     fn witness() -> Option<Child> {
         let mut sh = Command::new("sh");
         sh.args(["-c", WITNESS, "sh"]).args(PASSED_ON.map(|number| number.to_string()));
         let mut sh = sh.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
         // It's no use before it says that it's ready.
-        sh.stdout.take()?.read_exact(&mut [0]).ok()?;
+        sh.stdout.as_mut()?.read_exact(&mut [0]).ok()?;
         Some(sh)
     }
 
-    /// The signal that is just ending the witness, if any. That takes a moment.
+    /// The signal that ended the witness, if any. It's asked, because on a busy machine it can take any time to end.
     fn end_of(witness: &mut Child) -> Option<i32> {
-        for _ in 0..40 {
-            if let Ok(Some(status)) = witness.try_wait() {
-                return status.code().or(status.signal());
-            }
-            thread::sleep(Duration::from_millis(5));
+        // The system may still be going round with the signal.
+        thread::sleep(Duration::from_millis(20));
+        let (Some(question), Some(answer)) = (&mut witness.stdin, &mut witness.stdout) else { return None };
+        if question.write_all(b"\n").and_then(|()| answer.read_exact(&mut [0])).is_ok() {
+            return None;
         }
-        None
+        let status = witness.wait().ok()?;
+        status.code().or(status.signal())
     }
 
     pub fn command_ended() {

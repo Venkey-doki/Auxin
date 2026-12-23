@@ -1002,8 +1002,11 @@ mod with_the_app {
     #[test]
     fn a_signal_sent_to_everything_in_the_terminal_reaches_the_command_once() {
         // `kill 0`, or a supervisor that stops all it has started: the command gets it without auxin's help.
+        // The shell next to the command gets it half a second late, as it can on a busy machine.
         const SCRIPT: &str = "alarm 20; my $signal = shift; my $run = fork; exec @ARGV unless $run; <STDIN>;
-            $SIG{$signal} = 'IGNORE'; kill $signal, 0; waitpid $run, 0; exit $? >> 8";
+            chomp(my $witness = `pgrep -P $run sh`); kill 'STOP', $witness or die 'no witness';
+            $SIG{$signal} = 'IGNORE'; kill $signal, 0; select undef, undef, undef, 0.5; kill 'CONT', $witness;
+            waitpid $run, 0; exit $? >> 8";
         for signal in ["INT", "QUIT", "TERM", "HUP"] {
             let app = watching(json!([]));
             let run = app.perl(&counts(signal));
