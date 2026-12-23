@@ -1544,6 +1544,44 @@ describe("ready: containers", () => {
     }
   });
 
+  it("compose: with a port rule, shows and remembers that port, not the one its log has inside the container", async () => {
+    const port = () => [useStore.getState().runtime.db.port, useStore.getState().config.workspaces[0].overrides.db.lastPort];
+    const hint = () => selectServices(useStore.getState()).find((s) => s.id === "db")!.portHint;
+    await each([...UNSURE, "podman compose up"], async (command) => {
+      expect(hint(), command).toBe(5433); // for flows, also while it's stopped
+      start();
+      await pass(100);
+      taken(3000); // some other service
+      print("db", "web-1  | Listening on http://0.0.0.0:3000");
+      await pass(100);
+      expect(port()[0], command).toBe(5433);
+      published("/w/db", 5433);
+      await pass(2_600);
+      expect(rust.started, command).toContain("api");
+      expect(port(), command).toEqual([5433, 5433]);
+    });
+    // Also when the rule is set only once that shows.
+    await each(UNSURE, async (command) => {
+      setOverride("db", { ready: undefined });
+      await startService("db");
+      print("db", "web-1  | Listening on http://0.0.0.0:3000");
+      published("/w/db", 5433);
+      await pass(2_600);
+      expect(port()[0], command).toBe(3000);
+      setOverride("db", { ready: on5433 });
+      await pass(100);
+      expect(port(), command).toEqual([5433, 5433]);
+    });
+    // And without a word in its log.
+    await each([...UNSURE, "podman compose up"], async (command) => {
+      start();
+      await pass(100);
+      published("/w/db", 5433);
+      await pass(2_600);
+      expect(port(), command).toEqual([5433, 5433]);
+    });
+  });
+
   it("a container that names the port it has inside doesn't keep another service off that port", async () => {
     const rules: (ReadyRule | undefined)[] = [undefined, { kind: "port", port: 3000 }];
     for (const ready of rules) {

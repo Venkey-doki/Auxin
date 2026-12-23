@@ -23,6 +23,7 @@ import {
   portFromCommand,
   publishedPorts,
   publishes,
+  ruledPort,
   whyNotUp,
   type Expected,
   type Look,
@@ -129,7 +130,7 @@ export function selectServices(s: State): Service[] {
         venv: d.venv,
         useVenv: o.useVenv ?? true,
         color: o.color ?? hashColor(d.id),
-        portHint: d.portHint ?? o.lastPort ?? likelyPort(o.command ?? d.defaultCommand ?? ""),
+        portHint: ruledPort(o.command ?? d.defaultCommand ?? "", o.ready) ?? d.portHint ?? o.lastPort ?? likelyPort(o.command ?? d.defaultCommand ?? ""),
         manual: ws.manual.some((m) => m.id === d.id),
         otel: d.otel === true,
         otelEndpoint: d.otelEndpoint === true,
@@ -147,8 +148,16 @@ export function selectServices(s: State): Service[] {
 /** The ports a service names in its log, as seen from this machine: a container only knows those inside it. */
 function announcedPorts(id: string, plain: string): number[] {
   const ports = detectPorts(plain);
-  const published = ports.length ? publishedPorts(serviceById(id)?.command ?? "") : null;
+  if (!ports.length) return ports;
+  const command = serviceById(id)?.command ?? "";
+  const ruled = ruledPort(command, readyRule(id));
+  if (ruled) return [ruled];
+  const published = publishedPorts(command);
   return published ? published.filter(([, inside]) => ports.includes(inside)).map(([outside]) => outside) : ports;
+}
+
+function readyRule(id: string): ReadyRule | undefined {
+  return activeWorkspace()?.overrides[id]?.ready;
 }
 
 export function serviceById(id: string): Service | undefined {
@@ -386,6 +395,8 @@ export function setOverride(id: string, patch: Partial<ServiceOverride>) {
   // Where it was last time says nothing about another command.
   const forget = patch.command !== undefined && patch.command !== serviceById(id)?.command && { lastPort: undefined };
   updateActiveWorkspace((w) => ({ ...w, overrides: { ...w.overrides, [id]: { ...w.overrides[id], ...forget, ...patch } } }));
+  // A port rule can say where a compose command really is.
+  if (patch.ready && isLive(get().runtime[id])) void checkShownPort(id);
 }
 
 /**
@@ -396,7 +407,8 @@ async function checkShownPort(id: string, ready = false) {
   const svc = serviceById(id);
   if (!svc) return;
   const run = latestRun.get(id);
-  const look = await lookAt(svc, { kind: "auto" });
+  const ruled = ruledPort(svc.command, readyRule(id));
+  const look = await lookAt(svc, ruled ? { kind: "port", port: ruled } : { kind: "auto" });
   const { told, last, open, own, certain, containers, outside } = look;
   const shown = get().runtime[id]?.port;
   const named = [...(run?.named ?? [])];

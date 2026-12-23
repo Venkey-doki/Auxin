@@ -1,6 +1,6 @@
 /** Which port a service uses: what its command says, and what it really has open. */
 import { api, type Containers, type Listening, type Published } from "../lib/api";
-import type { Service } from "../lib/types";
+import type { ReadyRule, Service } from "../lib/types";
 
 /* ---------- what a command says ---------- */
 
@@ -62,6 +62,11 @@ export function composeUp(cmd: string): ComposeUp | null {
     return { command: [program, ...args.slice(0, verb)], services: services.map((i) => args[i]), env, wrapped };
   }
   return null;
+}
+
+/** Where a compose command has its service, by its port rule. A container's log only names the port it has inside. */
+export function ruledPort(cmd: string, rule: ReadyRule | undefined): number | undefined {
+  return rule?.kind === "port" && composeUp(cmd) ? rule.port : undefined;
 }
 
 /** What `docker run -p` publishes. Null for other commands, and where the container's own ports are this machine's. */
