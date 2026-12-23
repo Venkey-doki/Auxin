@@ -66,7 +66,7 @@ export interface FlowRunState {
   startedAt: number;
   finishedAt?: number;
   env: string;
-  /** Set once the run's history file is written. */
+  /** When a run of this flow was last written to its history; not always this run. */
   historySavedAt?: number;
 }
 
@@ -585,8 +585,8 @@ export async function runFlow(path: string, opts: { replay?: RunRecord; env?: st
     branches,
     replay?.runId,
   );
-  const saved = () =>
-    updateSlice(root, (s) => (s.runs[path]?.runId === runId ? { runs: { ...s.runs, [path]: { ...s.runs[path], historySavedAt: Date.now() } } } : {}));
+  // The flow may be running again by now. The history panel must still hear of this run's file.
+  const saved = () => updateSlice(root, (s) => ({ runs: { ...s.runs, [path]: { ...s.runs[path], historySavedAt: Date.now() } } }));
   saved();
   // Spans that come later are added to the saved run as each request's journey ends.
   for (const st of rec.steps) {

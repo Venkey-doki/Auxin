@@ -915,6 +915,26 @@ describe("following a request's trace", () => {
     expect(files.size).toBe(30);
   });
 
+  it("the history panel hears of an older run's file while the flow runs again", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 100 });
+    const p = runFlow(doc.path);
+    await pass(50);
+    http.handler = async () => {
+      await sleep(5000);
+      return res(200, {});
+    };
+    // Started again within the grace period, so before the first run's file is written.
+    const again = runFlow(doc.path);
+    expect(records()).toHaveLength(0);
+    await pass(100);
+    await p;
+    expect(records()).toHaveLength(1);
+    expect(run()).toMatchObject({ status: "running", historySavedAt: expect.any(Number) });
+    expect(run().runId).not.toBe(records()[0].runId);
+    await pass(5000);
+    await again;
+  });
+
   it("a send made after a run doesn't change what the run's history says", async () => {
     const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 100 });
     const p = runFlow(doc.path);
