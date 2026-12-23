@@ -41,6 +41,14 @@ export function refusedPort(plain: string): number | undefined {
   return portsIn(plain, /['"], (\d{2,5})\b/g, PORT_WORD, PORT_URL).pop() ?? 0;
 }
 
+/**
+ * The ports a line says are taken, in whatever words: "Something is already running on port 3000". Only good for telling
+ * why a service has quit: one that runs on may just as well mean something it uses.
+ */
+export function takenPorts(plain: string): number[] {
+  return /\b(already|in use|taken)\b/i.test(plain) ? portsIn(plain, PORT_WORD, PORT_URL) : [];
+}
+
 export function formatUptime(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   if (s < 60) return `${s}s`;

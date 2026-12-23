@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { api, type OtelStatus } from "../lib/api";
 import type { Config, DetectedService, Group, GroupLayout, ReadyRule, Runtime, Service, ServiceOverride, View, Workspace } from "../lib/types";
-import { basename, detectPorts, hashColor, refusedPort, uid } from "../lib/util";
+import { basename, detectPorts, hashColor, refusedPort, takenPorts, uid } from "../lib/util";
 import { launchStages, normalizeStages, type LaunchResult } from "./launch";
 import { appendLogs, getLogs, systemLog, type LogEntry } from "./logs";
 import {
@@ -15,6 +15,7 @@ import {
   LAST_LINES_MS,
   likelyPort,
   lookAtPorts,
+  mayBeUp,
   movedPort,
   onItsWay,
   openPorts,
@@ -269,6 +270,7 @@ export async function boot() {
       if (run && !isFrom(run, e)) continue;
       const ready = overrides?.[e.id]?.ready;
       if (ready?.kind === "log" && run && printedIn(run, e, ready.text)) run.said = ready.text;
+      takenPorts(e.plain).forEach((port) => run?.taken.add(port));
       const refused = refusedPort(e.plain);
       if (refused != null) {
         // A debugger's port isn't missed: the service runs on without it.
@@ -382,19 +384,18 @@ async function checkShownPort(id: string, ready = false) {
   if (!svc) return;
   const run = latestRun.get(id);
   const look = await lookAt(svc, { kind: "auto" });
-  const { told, open, own, containers } = look;
+  const { told, open, own, certain, containers } = look;
   const shown = get().runtime[id]?.port;
   const named = [...(run?.named ?? [])];
   // A container's log names the port it has inside.
   const published = Object.values(containers ?? {}).flatMap(({ ports }) => ports?.find(([, inside]) => named.includes(inside))?.[0] ?? []);
   const candidates = [shown, ...published, ...named, movedPort(look), ...told].filter((p) => p != null);
-  // The one it was told to use comes first, even if it has only just said that it's about to open it. Not if
-  // another service is likely to be there: a folder's .env can be meant for both.
+  // A folder's .env can be meant for other services too. If it can't be told which of them has the port, the log has to say.
   const { runtime } = get();
-  const shared = selectServices(get())
-    .filter((s) => s.id !== id && isLive(runtime[s.id]))
-    .map(expectedPort);
-  const main = candidates.find((p) => told.includes(p) && !shared.includes(p) && (own.includes(p) || (named.includes(p) && !open.includes(p))));
+  const others = selectServices(get()).filter((s) => s.id !== id && isLive(runtime[s.id]));
+  const isIts = (p: number) => certain || named.includes(p) || !others.some((s) => expectedPort(s) === p);
+  // The one it was told to use comes first, even if it has only just said that it's about to open it.
+  const main = told.find((p) => (own.includes(p) ? isIts(p) : named.includes(p) && !open.includes(p)));
   const port = main ?? candidates.find((p) => own.includes(p)) ?? shown;
   if (!port) return;
   if (port !== shown) set((s) => ({ runtime: { ...s.runtime, [id]: { ...s.runtime[id], port } } }));
@@ -461,6 +462,7 @@ interface Run {
   /** What its log says about ports: see `Expected`. */
   named: Set<number>;
   refused: Map<number, boolean>;
+  taken: Set<number>;
   /** Whether the port shown for it is known to be its own. */
   found?: boolean;
   /** Whether `lookAgain` has it. */
@@ -475,7 +477,7 @@ const latestRun = new Map<string, Run>();
 /** What was logged up to now belongs to an earlier run. */
 function beginRun(id: string): Run {
   const lines = getLogs(id);
-  const run: Run = { seq: lines[lines.length - 1]?.seq ?? 0, ts: Date.now(), named: new Set(), refused: new Map() };
+  const run: Run = { seq: lines[lines.length - 1]?.seq ?? 0, ts: Date.now(), named: new Set(), refused: new Map(), taken: new Set() };
   latestRun.set(id, run);
   return run;
 }
@@ -947,6 +949,7 @@ async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal): Pr
     }
 
     if (rule.kind !== "delay" && Date.now() - began >= READY_LIMIT_MS) {
+      if (look && r.status === "running" && mayBeUp(look)) return null;
       let what = rule.kind === "log" ? `Waiting for its log to say "${rule.text}".` : "Waiting for it to finish.";
       if (look) what = lacked != null ? `${await look.inUse(lacked)}.` : whyNotUp(look);
       return `${name} didn't become ready in ${READY_LIMIT_MS / 1000} s. ${what}`;
@@ -958,7 +961,7 @@ async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal): Pr
 /** Sees which of the ports a service may be on are open, and which it listens on itself. */
 async function lookAt(svc: Service, rule: ReadyRule): Promise<Look> {
   const expected = expectedPorts(svc, rule);
-  const { told, named, last, refused } = expected;
+  const { told, named, last, refused, taken } = expected;
   const pids = Object.values(get().runtime).flatMap((r) => (isLive(r) && r.pid ? [r.pid] : []));
   const [containers, { open, listening }] = await Promise.all([containersOf(svc), lookAtPorts([...told, ...named, ...last], pids)]);
   const { runtime } = get();
@@ -982,13 +985,13 @@ async function lookAt(svc: Service, rule: ReadyRule): Promise<Look> {
   // all there is to go by is that a port is open and no other service has it.
   const finished = runtime[svc.id]?.status === "exited";
   const before = finished ? latestRun.get(svc.id)?.before : undefined;
-  // An error that doesn't say which port the system refused is about its own, unless its log names that one.
-  const lost = (p: number) => refused.get(p) === false || (refused.has(0) && told.includes(p) && !named.includes(p));
+  // If no error says which port the system refused, it's the one the service was told to use, unless its log names that.
+  const vague = refused.size === 1 && refused.has(0);
+  const lost = (p: number) => taken.includes(p) || refused.get(p) === false || (vague && told.includes(p) && !named.includes(p));
   const likely = [...told, ...named.filter((p) => !before?.has(p))].filter((p) => open.includes(p) && !holder(p) && !lost(p));
-  const own = containers
-    ? Object.values(containers).flatMap(({ ports }) => ports?.map(([outside]) => outside) ?? likely)
-    : ((finished ? null : portsOf(svc.id)) ?? likely);
-  return { ...expected, open, own, containers, wanted: composeUp(svc.command)?.services ?? [], inUse };
+  const seen = finished ? null : portsOf(svc.id);
+  const own = containers ? Object.values(containers).flatMap(({ ports }) => ports?.map(([outside]) => outside) ?? likely) : (seen ?? likely);
+  return { ...expected, open, own, certain: seen !== null, containers, wanted: composeUp(svc.command)?.services ?? [], inUse };
 }
 
 let tick: Promise<unknown> | undefined;
@@ -1012,7 +1015,7 @@ function nextLook(id: string, signal: AbortSignal): Promise<void> {
 
 /** Where a service will be listening, as far as its rule goes by that. */
 function expectedPorts(svc: Service, rule: ReadyRule): Expected {
-  const none: Expected = { told: [], named: [], last: [], refused: new Map() };
+  const none: Expected = { told: [], named: [], last: [], refused: new Map(), taken: [] };
   if (rule.kind === "port") return { ...none, told: [rule.port] };
   // Docker is asked which ports a compose project has; its log only knows the ones inside.
   if (rule.kind !== "auto" || composeUp(svc.command)) return none;
@@ -1028,6 +1031,7 @@ function expectedPorts(svc: Service, rule: ReadyRule): Expected {
     // One that has finished may have been started to do something else this time.
     last: status === "exited" ? [] : list(activeWorkspace()?.overrides[svc.id]?.lastPort),
     refused: run?.refused ?? none.refused,
+    taken: status === "exited" ? [...(run?.taken ?? [])] : [],
   };
 }
 

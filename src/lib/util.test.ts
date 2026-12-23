@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectPorts, refusedPort } from "./util";
+import { detectPorts, refusedPort, takenPorts } from "./util";
 
 describe("detectPorts", () => {
   it("finds the port a server announces", () => {
@@ -54,5 +54,20 @@ describe("refusedPort", () => {
       ["Seeding users: that email address is already in use, skipping", undefined],
     ];
     for (const [line, port] of lines) expect(refusedPort(line), line).toBe(port);
+  });
+});
+
+describe("takenPorts", () => {
+  it("goes by the words that tools have in common", () => {
+    const lines: [string, number[]][] = [
+      ["Something is already running on port 3000.", [3000]],
+      ["Port 4200 is already in use. Use '--port' to specify a different port.", [4200]],
+      ["port 3000 is taken, giving up", [3000]],
+      ["bind: address already in use :::8080", [8080]],
+      ["wait-for-it.sh: localhost:5432 is available after 0 seconds", []],
+      ["Schema server at http://localhost:8080 is ready", []],
+      ["Migrations have already been applied", []],
+    ];
+    for (const [line, ports] of lines) expect(takenPorts(line), line).toEqual(ports);
   });
 });

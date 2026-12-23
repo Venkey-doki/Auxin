@@ -116,6 +116,8 @@ export interface Expected {
   last: number[];
   /** What the system wouldn't give it, by its log, and whether that has named it since. 0 if it doesn't say which port. */
   refused: Map<number, boolean>;
+  /** For one that has finished: what is taken, by its log. */
+  taken: number[];
 }
 
 /** Staying up this long is enough when there's nothing better to go by. */
@@ -129,8 +131,10 @@ const ELSEWHERE_MS = 10_000;
 export interface Look extends Expected {
   /** Ports that accept connections, whoever is behind them. */
   open: number[];
-  /** What the service itself listens on. */
+  /** What the service itself listens on, or is taken to when that can't be told. */
   own: number[];
+  /** Whether `own` is what the system says. */
+  certain: boolean;
   /** For one that starts a compose file: its containers, if Docker can say. */
   containers: Containers | null | undefined;
   /** The services of that file that its command names. */
@@ -174,10 +178,20 @@ export function movedPort(look: Look): number | undefined {
 }
 
 /** The port that keeps a service from being up, because someone else has it. 0 if it's not known which. */
-export function lackedPort({ told, named, last, refused, open, own }: Look): number | undefined {
+export function lackedPort({ told, named, last, refused, taken, open, own }: Look): number | undefined {
   if (refused.size) return told.find((p) => refused.has(p)) ?? [...refused.keys()].find(Boolean) ?? told[0] ?? 0;
-  const expected = [told, named].find((ports) => ports.length) ?? last;
+  // Once it has named another port, it no longer wants the one it had last time.
+  const expected = [told, taken].find((ports) => ports.length) ?? (named.length ? [] : last);
   return expected.find((p) => open.includes(p) && !own.includes(p));
+}
+
+/**
+ * Whether a service that has been running all this time may well be up: nothing told it which port to use, so all that
+ * speaks against it is a guess, from its log or from last time. Not if it's plain that it couldn't have a port.
+ */
+export function mayBeUp(look: Look): boolean {
+  if (look.told.length || look.containers) return false;
+  return !look.certain || look.own.length > 0 || lackedPort(look) === undefined;
 }
 
 /** Why a service isn't up yet, if it isn't for a port that someone else has. */

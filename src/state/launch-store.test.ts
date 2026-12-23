@@ -411,11 +411,15 @@ describe("ready: by the ports a service really listens on", () => {
 
     emit("web", "stopped");
     await twoStages({}, { lastPort: { web: 3000 } });
-    const several = start();
+    rust.started = [];
+    start();
     await pass(100);
     opens("web", 3001, 3002);
-    await pass(60_300);
-    expect(several.result).toMatchObject({ why: "web didn't become ready in 60 s. Waiting for port 3000. It listens on port 3001, 3002." });
+    await pass(59_000);
+    expect(rust.started).toEqual(["web"]);
+    // Port 3000 was only a guess, and it has been up all this time.
+    await pass(1_300);
+    expect(rust.started).toEqual(["web", "api"]);
   });
 
   it("one that announces another port than it was told to use is waited for a little longer, the first time", async () => {
@@ -642,6 +646,8 @@ describe("ready: when it can't be told what a service listens on", () => {
     const logs: [string, number | null, string[], number][] = [
       ["its metrics couldn't get theirs", 3000, [refused(9464), "Listening on http://localhost:3000"], 3000],
       ["the same, without a word about its own", 3000, [refused(9464)], 3000],
+      ["the same, and Node prints the whole error", 3000, [`metrics failed ${refused(9464)}`, "  code: 'EADDRINUSE',", "  port: 9464"], 3000],
+      ["the same, the code first", 3000, ["metrics: EADDRINUSE", refused(9464)], 3000],
       ["the same, and the error doesn't say which", 3000, ["OSError: [Errno 98] Address already in use", "Uvicorn running on http://0.0.0.0:3000"], 3000],
       ["it moved on", 3000, [refused(3000), "Listening on http://localhost:3001"], 3001],
       ["it moved on, and wasn't told where to be", null, [refused(3000), "Listening on http://localhost:3001"], 3001],
@@ -766,6 +772,40 @@ describe("the port shown for a running service", () => {
         expect([shown("web"), remembered("web")], first).toEqual([5173, 5173]);
         ["web", "api"].forEach((id) => emit(id, "stopped"));
       }
+    }
+  });
+
+  it("is the one it was told to use once it's there, also when another service is told the same", async () => {
+    // Copies of one .env, and the worker listens on nothing. Where that can't be told, the log has to say who is there.
+    for (const [unseen, lines] of [
+      [new Set<string>(), []],
+      [new Set<string>(), ["API listening on :8081"]],
+      [true, ["API listening on :8081"]],
+    ] as const) {
+      useStore.setState({ runtime: {} });
+      rust.ports.clear();
+      const services = [service("web", { portHint: 8081 }), service("worker", { portHint: 8081 }), service("api")];
+      await setup(services, { stages: [["web"], ["api"]] });
+      updateGroup("g", { serviceIds: ["web", "api"] });
+      rust.unseen = unseen === true || new Set(unseen);
+      await startService("worker");
+      for (let i = 0; i < 3; i++) {
+        rust.started = [];
+        start();
+        await pass(100);
+        opens("web", 9090);
+        print("web", "Metrics server listening on :9090");
+        await pass(2_900);
+        expect(rust.started, `start ${i}`).toEqual(["web"]);
+        opens("web", 8081);
+        lines.forEach((line) => print("web", line));
+        await pass(2_500);
+        expect(rust.started, `start ${i}`).toEqual(["web", "api"]);
+        expect([shown("web"), remembered("web")]).toEqual([8081, 8081]);
+        stopAll(["web", "api"]);
+        ["web", "api"].forEach((id) => emit(id, "stopped"));
+      }
+      emit("worker", "stopped");
     }
   });
 
@@ -1657,6 +1697,40 @@ describe("when a service doesn't become ready", () => {
     }
   });
 
+  it("one that quit without an error because its port is taken isn't up already, but a daemon that was there before is", async () => {
+    const quits = ["Something is already running on port 3000.", "Port 3000 is in use, giving up"];
+    for (const [line, up] of [...quits.map((quit) => [quit, false] as const), ["Containers are up", true] as const]) {
+      useStore.setState({ runtime: {} });
+      rust.started = [];
+      await setup([service("web", { portHint: 3000 }), service("api")], { stages: [["web"], ["api"]] });
+      taken(3000);
+      await startService("web");
+      print("web", line);
+      emit("web", "exited", 0);
+      clearLogs(["web"]); // that says nothing about the service
+      const run = start();
+      await pass(4_600);
+      const failed = { status: "failed", serviceId: "web", why: "Port 3000 is already in use by another program", notStarted: ["api"] };
+      expect(run.result, line).toEqual(up ? { status: "ready" } : failed);
+      expect(rust.started, line).toEqual(up ? ["web", "api"] : ["web"]);
+    }
+  });
+
+  it("a job that names what it waited for has done its work, and does it again the next time", async () => {
+    taken(5432, 8080);
+    await setup([service("migrate"), service("api")], { stages: [["migrate"], ["api"]] });
+    for (let i = 1; i <= 2; i++) {
+      const run = start();
+      await begun("migrate", i);
+      print("migrate", "wait-for-it.sh: localhost:5432 is available after 0 seconds");
+      print("migrate", "Schema server at http://localhost:8080 is ready");
+      emit("migrate", "exited", 0);
+      await pass(2_900);
+      expect(run.result).toEqual({ status: "ready" });
+      emit("api", "stopped");
+    }
+  });
+
   it("a taken port of the run before says nothing about this one", async () => {
     await setup([service("web")]);
     await startService("web");
@@ -1698,6 +1772,30 @@ describe("when a service doesn't become ready", () => {
       await pass(1_300);
       expect(run.result).toEqual({ status: "failed", serviceId: "orders", why, notStarted: [] });
       expect(toasts()).toEqual([["Couldn't start all of Shop", why]]);
+    }
+  });
+
+  it("doesn't fail one that stays up over what its log or its last time make us expect", async () => {
+    const cases: [string, Parameters<typeof setup>[1], () => void, number][] = [
+      ["a worker names what it can't reach yet", {}, () => print("orders", "Worker started, polling localhost:7233"), 0],
+      ["it has a second server that we know nothing about", { lastPort: { orders: 3000 } }, () => opens("orders", 3001, 3002), 0],
+      ["it was a server last time", { lastPort: { orders: 3000 } }, () => undefined, 0],
+      ["it does without its metrics", {}, () => (print("orders", "Error: listen EADDRINUSE: address already in use :::9464"), opens("orders", 3001, 3002)), 0],
+    ];
+    for (const [what, opts, act] of cases) {
+      useStore.setState({ runtime: {}, toasts: [] });
+      rust.started = [];
+      rust.ports.clear();
+      await setup([service("orders"), service("api")], { stages: [["orders"], ["api"]], ...opts });
+      const run = start();
+      await pass(100);
+      act();
+      await pass(58_000);
+      expect(rust.started, what).toEqual(["orders"]);
+      await pass(4_500);
+      expect(rust.started, what).toEqual(["orders", "api"]);
+      expect(run.result, what).toEqual({ status: "ready" });
+      ["orders", "api"].forEach((id) => emit(id, "stopped"));
     }
   });
 
