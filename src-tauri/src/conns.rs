@@ -298,7 +298,7 @@ fn remote_port(name: &str) -> Option<u16> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn groups() -> Vec<(String, u32)> {
@@ -569,6 +569,18 @@ mod tests {
         assert_eq!(parse_proc_net(linux), [8080, 5432]);
     }
 
+    /// Whether a port closes once its listener is gone. That can take a moment: a program that another test is just
+    /// starting has a copy of all that is open here, and another test may have the same port at another address.
+    pub(crate) fn closes(is_open: impl Fn() -> bool) -> bool {
+        for _ in 0..500 {
+            if !is_open() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
     #[test]
     fn an_open_port_is_listed_for_as_long_as_it_is_open() {
         for host in ["127.0.0.1:0", "[::1]:0"] {
@@ -577,13 +589,13 @@ mod tests {
             let port = listener.local_addr().unwrap().port();
             assert!(open_ports().contains(&port), "{host}");
             drop(listener);
-            assert!(!open_ports().contains(&port), "{host}");
+            assert!(closes(|| open_ports().contains(&port)), "{host}");
         }
     }
 
     /// Real processes: which one has a port has to come from the system.
     #[cfg(unix)]
-    mod real {
+    pub(crate) mod real {
         use super::*;
         use std::os::unix::process::CommandExt;
         use std::process::{Child, Command, Stdio};
@@ -608,7 +620,7 @@ mod tests {
             std::thread::sleep(Duration::from_secs(20));
         }
 
-        fn serve(port: u16, env: &[(&str, &str)]) -> Command {
+        pub(crate) fn serve(port: u16, env: &[(&str, &str)]) -> Command {
             let mut c = Command::new(std::env::current_exe().unwrap());
             c.args(["conns::tests::real::server", "--exact"]).env("AUXIN_TEST_PORT", port.to_string()).envs(env.iter().copied());
             c.stdout(Stdio::null()).stderr(Stdio::null());
@@ -616,13 +628,13 @@ mod tests {
         }
 
         /// A process group, as the services have, that ends with the test.
-        struct Service(Child);
+        pub(crate) struct Service(Child);
 
         impl Service {
-            fn start(command: &mut Command) -> Self {
+            pub(crate) fn start(command: &mut Command) -> Self {
                 Self(command.process_group(0).spawn().unwrap())
             }
-            fn group(&self) -> u32 {
+            pub(crate) fn group(&self) -> u32 {
                 self.0.id()
             }
         }
@@ -639,12 +651,19 @@ mod tests {
             }
         }
 
-        fn free_port() -> u16 {
+        pub(crate) fn free_port() -> u16 {
             std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
         }
 
+        /// One below those the system gives out. macOS does that in order, so a server that moves on from such a port
+        /// would take the one another test has just been given.
+        fn free_port_with_free_ones_after_it() -> u16 {
+            let first = 20_000 + (std::process::id() % 10_000) as u16;
+            (first..).find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok()).unwrap()
+        }
+
         /// What the service listens on, as soon as that's something.
-        fn soon(service: &Service) -> Vec<u16> {
+        pub(crate) fn soon(service: &Service) -> Vec<u16> {
             let until = Instant::now() + Duration::from_secs(10);
             while Instant::now() < until {
                 if let Some(ports) = ports(service).filter(|p| !p.is_empty()) {
@@ -661,7 +680,7 @@ mod tests {
 
         #[test]
         fn two_servers_that_want_the_same_port() {
-            let port = free_port();
+            let port = free_port_with_free_ones_after_it();
             let first = Service::start(&mut serve(port, &[]));
             assert_eq!(soon(&first), [port]);
             let stuck = Service::start(&mut serve(port, &[]));

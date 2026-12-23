@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 
@@ -287,9 +287,16 @@ async fn a_second_app_does_not_take_over_until_the_first_is_gone() {
 
     first.running.abort();
     let _ = (&mut first.running).await;
-    let mut client = connect(&second.address).await;
-    client.ask("1", "status").await;
-    second.request().await;
+    // A program that another test is just starting has a copy of the first app's socket for a moment. A client that
+    // gets through to that one is hung up on, and tries again.
+    loop {
+        let mut client = connect(&second.address).await;
+        let _ = client.0.write_all(b"{\"v\":1,\"id\":\"1\",\"cmd\":\"status\"}\n").await;
+        tokio::select! {
+            _ = second.request() => break,
+            answer = client.0.read_u8() => assert!(answer.is_err(), "the second app answers by itself"),
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -303,7 +310,10 @@ mod unix {
         let dir = tempfile::tempdir().unwrap();
         let address = dir.path().join("s");
         drop(UnixListener::bind(&address).unwrap());
-        assert!(try_connect(&address).await.is_err());
+        // Until no program that another test is just starting has a copy of it.
+        while try_connect(&address).await.is_ok() {
+            sleep(Duration::from_millis(10)).await;
+        }
 
         let mut app = App::at(dir, address);
         let mut client = connect(&app.address).await;

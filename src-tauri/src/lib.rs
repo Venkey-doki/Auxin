@@ -453,19 +453,27 @@ mod tests {
             let port = listener.local_addr().unwrap().port();
             assert!(tauri::async_runtime::block_on(check_port(port)), "{host} is listening");
             drop(listener);
-            assert!(!tauri::async_runtime::block_on(check_port(port)), "{host} is closed");
+            assert!(conns::tests::closes(|| tauri::async_runtime::block_on(check_port(port))), "{host} is closed");
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_service_is_on_the_ports_its_own_process_listens_on() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let me = std::process::id();
-        let ports = tauri::async_runtime::block_on(listening_ports(vec![me])).remove(&me).unwrap();
-        // Windows has no lsof to ask.
-        assert_eq!(ports.map(|p| p.contains(&port)), cfg!(unix).then_some(true));
+        use conns::tests::real::{Service, free_port, serve, soon};
+        let port = free_port();
+        // Not this test's own process: whatever other tests start is part of that.
+        let service = Service::start(&mut serve(port, &[]));
+        assert_eq!(soon(&service), [port]);
+        let ports = tauri::async_runtime::block_on(listening_ports(vec![service.group()]));
+        assert_eq!(ports, std::collections::HashMap::from([(service.group(), Some(vec![port]))]));
         assert!(tauri::async_runtime::block_on(open_ports()).contains(&port));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_ports_of_a_service_are_not_known_on_windows() {
+        assert_eq!(tauri::async_runtime::block_on(listening_ports(vec![1])), std::collections::HashMap::from([(1, None)]));
     }
 
     #[test]
