@@ -10,6 +10,8 @@ import { cx } from "../components/ui";
 import { formatClock, formatUptime, SERVICE_COLORS } from "../lib/util";
 import { getLogs, useLogTick } from "../state/logs";
 import { selectServices, serviceForSpan, useStore } from "../state/store";
+import { tokenCounts } from "./ai";
+import { AiDetail, rowText, tokensIn, USAGE_HELP, usageOf } from "./AiDetail";
 import type { JourneyStep } from "./journey";
 import { formatMs } from "./parts";
 import { SpanWaterfall } from "./SpanWaterfall";
@@ -108,6 +110,7 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
           <div key={key} role="listitem" aria-setsize={steps.length} aria-posinset={index + 1} data-index={index} ref={virt.measureElement}>
             <Row
               step={steps[index]}
+              under={steps[index].kind === "agent" ? stepsUnder(steps, index) : NONE}
               repeated={steps[index - 1]?.service === steps[index].service}
               live={live}
               open={open === key}
@@ -151,6 +154,7 @@ const failures = (steps: JourneyStep[]) => {
 
 function Progress({ steps, state, inFlight }: { steps: JourneyStep[]; state?: JourneyState; inFlight: boolean }) {
   const failed = failures(steps);
+  const usage = usageOf(steps);
   const working = inFlight || steps.some((s) => s.state === "running" && !isUnread(s));
   return (
     <span className="flex flex-none items-center gap-1.5 text-sm text-fg-3">
@@ -165,6 +169,7 @@ function Progress({ steps, state, inFlight }: { steps: JourneyStep[]; state?: Jo
         ) : (
           outcome(steps, state)
         )}
+        {usage && <span title={USAGE_HELP}> · {usage}</span>}
         {failed && (
           <>
             {" · "}
@@ -214,15 +219,34 @@ function Announcer({ text }: { text: string }) {
 /** A message can lie unread far below the step that sent it, so it says which queue it's in. */
 const textOf = (s: JourneyStep) => (isUnread(s) && s.target ? `"${s.target.label}": ${s.text}` : s.text);
 
+/** What a step led to: the steps after it, until one that isn't deeper. */
+function stepsUnder(steps: JourneyStep[], index: number): JourneyStep[] {
+  const end = steps.findIndex((s, i) => i > index && s.depth <= steps[index].depth);
+  return steps.slice(index + 1, end < 0 ? undefined : end);
+}
+const NONE: JourneyStep[] = [];
+
 const INDENT = 12;
 const MAX_INDENT = 8 * INDENT;
 
-function Row({ step, repeated, live, open, onToggle }: { step: JourneyStep; repeated: boolean; live: boolean; open: boolean; onToggle: () => void }) {
+interface RowProps {
+  step: JourneyStep;
+  /** What an agent did. Empty for other steps. */
+  under: JourneyStep[];
+  repeated: boolean;
+  live: boolean;
+  open: boolean;
+  onToggle: () => void;
+}
+
+function Row({ step, under, repeated, live, open, onToggle }: RowProps) {
   const service = serviceForSpan(useStore(selectServices), step.service);
   const failed = step.state === "error";
   const running = step.state === "running";
   const pause = step.kind === "wait";
   const name = service?.name ?? step.service;
+  const text = step.ai ? rowText(step, step.ai) : textOf(step);
+  const tokens = step.kind === "agent" ? tokensIn(under) : step.kind === "model" && step.ai ? tokenCounts(step.ai) : "";
   const line = (
     <>
       <Mark step={step} live={live} />
@@ -238,8 +262,8 @@ function Row({ step, repeated, live, open, onToggle }: { step: JourneyStep; repe
       </span>
       <span className="min-w-0" style={{ paddingLeft: Math.min(step.depth * INDENT, MAX_INDENT) }}>
         <span className="flex items-baseline gap-2">
-          <span className={cx("min-w-0", !open && "truncate", pause ? (running ? "text-warm" : "text-fg-3") : "text-fg")} title={textOf(step)}>
-            {textOf(step)}
+          <span className={cx("min-w-0", !open && "truncate", pause ? (running ? "text-warm" : "text-fg-3") : "text-fg")} title={text}>
+            {text}
           </span>
           {step.count > 1 && <span className="flex-none font-mono text-xs text-fg-3">× {step.count.toLocaleString("en-US")}</span>}
           {running && !pause && <span className={cx("flex-none", live ? "text-warm" : "text-fg-3")}>{live ? "working on it…" : "not finished"}</span>}
@@ -251,6 +275,11 @@ function Row({ step, repeated, live, open, onToggle }: { step: JourneyStep; repe
         )}
       </span>
       <span className="text-right font-mono text-xs leading-[18px] text-fg-3 tabular-nums">
+        {tokens && (
+          <span className="mr-3 font-sans" title={step.kind === "agent" ? USAGE_HELP : undefined}>
+            {tokens}
+          </span>
+        )}
         {step.endMs === null ? live && <Elapsed since={step.startMs} /> : !pause && took(step.endMs - step.startMs)}
       </span>
     </>
@@ -263,7 +292,7 @@ function Row({ step, repeated, live, open, onToggle }: { step: JourneyStep; repe
         {line}
         <ChevronRight className={cx("mt-[3px] size-3 text-fg-3 transition-transform", open && "rotate-90")} aria-hidden />
       </button>
-      {open && <Details step={step} />}
+      {open && <Details step={step} under={under} />}
     </>
   );
 }
@@ -289,7 +318,7 @@ const MAX_LINES = 200;
 const AROUND_MS = 50;
 
 /** The spans behind a step, and what its service logged while it ran. */
-function Details({ step }: { step: JourneyStep }) {
+function Details({ step, under }: Pick<RowProps, "step" | "under">) {
   const service = serviceForSpan(useStore(selectServices), step.service);
   const started = useStore((s) => !!service && !!s.runtime[service.id]);
   useLogTick((s) => (service ? s.perService[service.id] : 0));
@@ -302,6 +331,7 @@ function Details({ step }: { step: JourneyStep }) {
   );
   return (
     <div className="border-y border-line bg-rail">
+      <AiDetail step={step} under={under} />
       {label("Spans", step.spans.length > MAX_SPANS ? `First ${MAX_SPANS} of ${step.spans.length.toLocaleString("en-US")} spans` : "")}
       <SpanWaterfall spans={step.spans.slice(0, MAX_SPANS)} traceId={step.spans[0]?.traceId} />
       {label("Log lines", lines.length > MAX_LINES ? `First ${MAX_LINES} of ${lines.length.toLocaleString("en-US")} lines` : "")}

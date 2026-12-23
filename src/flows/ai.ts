@@ -76,6 +76,27 @@ export function aiInfo(s: Span): AiInfo | null {
   return Object.fromEntries(Object.entries(info).filter(([, v]) => v !== undefined)) as unknown as AiInfo;
 }
 
+/** "1,240 in · 310 out", without what wasn't reported. */
+export function tokenCounts({ inputTokens, outputTokens }: AiInfo): string {
+  const count = (n: number | undefined, way: string) => (n === undefined ? [] : [`${n.toLocaleString("en-US")} ${way}`]);
+  return [...count(inputTokens, "in"), ...count(outputTokens, "out")].join(" · ");
+}
+
+/** Attributes with what was said to an agent, a model or a tool, or what came back. */
+const CONTENT = [
+  /^langfuse\.(observation|trace)\.(input|output)$/,
+  /^gen_ai\.(input\.messages|output\.messages|system_instructions|tool\.definitions|tool\.call\.(arguments|result))$/,
+  /^gen_ai\.retrieval\.(query\.text|documents)$/,
+  /^((input|output)\.value|traceloop\.entity\.(input|output))$/,
+  // One attribute per message or document, or per part of one. The parts with a role or an id say nothing.
+  /^(gen_ai\.(prompt|completion)|llm\.((input|output)_messages|prompts|completions|tools)|retrieval\.documents|embedding\.embeddings)(\..*\b(content|text|arguments|json_schema))?$/,
+  // The AI SDK's own names, before version 7.
+  /^ai\.(prompt(\..*)?|response\.(text|object|reasoning|toolCalls)|toolCall\.(args|result)|values?)$/,
+];
+
+/** Whether an attribute may hold a prompt or an answer. Those are only shown when asked for. */
+export const isContent = (name: string) => CONTENT.some((names) => names.test(name));
+
 /** The AI SDK's span around each round of an agent ("step 1"). It only groups what's inside. */
 export const isAgentRound = (read: Read) => read("gen_ai.operation.name") === "agent_step";
 

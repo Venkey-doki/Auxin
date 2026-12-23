@@ -211,6 +211,35 @@ const files = new Map<string, string>([
       2,
     ),
   ],
+  [
+    "flows/ask-the-assistant.flow.json",
+    JSON.stringify(
+      {
+        version: 1,
+        name: "Ask the assistant",
+        services: [
+          { ref: "api-gateway", alias: "api-gateway" },
+          { ref: "auth-service", alias: "auth-service" },
+          { ref: "billing-worker", alias: "billing-worker" },
+        ],
+        trace: { injectHeaders: true, graceMs: 600 },
+        steps: [
+          {
+            id: "ask",
+            name: "Ask about an order",
+            method: "POST",
+            url: "{{api-gateway}}/assistant",
+            headers: { Authorization: "Bearer {{token}}" },
+            body: { json: { question: "Where is my order, and can I still change it?" } },
+            checks: [{ left: "status", op: "==", right: 202 }],
+            timeoutMs: 30000,
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+  ],
   ["env/local.json", JSON.stringify({ vars: { region: "eu-west" }, baseUrls: {} }, null, 2)],
   ["env/local.secret.json", JSON.stringify({ vars: { token: "dev-preview-token" } }, null, 2)],
 ]);
@@ -386,6 +415,77 @@ const cancelOrder = (): Work => ({
   ],
 });
 
+/** A call to a model, with OpenInference's names. Without a cost, as an SDK sends it that has no price for the model. */
+const askModel = (from: number, to: number, tokens: [number, number], cost: number | null, question: string, answer: string): Work => ({
+  service: "api-gateway",
+  kind: "internal",
+  name: "ChatCompletion",
+  from,
+  to,
+  attributes: {
+    "openinference.span.kind": "LLM",
+    "llm.provider": "anthropic",
+    "llm.model_name": "claude-sonnet-4-5",
+    "llm.token_count.prompt": String(tokens[0]),
+    "llm.token_count.completion": String(tokens[1]),
+    ...(cost === null ? {} : { "llm.cost.total": String(cost) }),
+    "input.value": question,
+    "output.value": answer,
+  },
+});
+const runTool = (from: number, to: number, name: string, input: string, output: string, then: Work[] = [], error?: string): Work => ({
+  service: "api-gateway",
+  kind: "internal",
+  name,
+  from,
+  to,
+  error,
+  attributes: { "openinference.span.kind": "TOOL", "tool.name": name, "input.value": input, ...(error ? {} : { "output.value": output }) },
+  then,
+});
+
+/** An agent that looks an order up in another service, fails to change it, and answers. */
+const askAssistant = (): Work => {
+  const question = "Where is my order, and can I still change it?";
+  const order = JSON.stringify({
+    id: "8f2c1e",
+    state: "packed",
+    items: Array.from({ length: 30 }, (_, i) => ({ item: `green tea no. ${i + 1}`, quantity: 1 })),
+  });
+  const answer = "It is packed and leaves today, so it can't be changed any more. You can still send it back for free.";
+  return {
+    service: "api-gateway",
+    kind: "server",
+    name: "POST /assistant",
+    from: 0,
+    to: 4700,
+    attributes: http("POST", "/assistant", "202"),
+    then: [
+      {
+        service: "api-gateway",
+        kind: "internal",
+        name: "order-assistant",
+        from: 20,
+        to: 4650,
+        says: "assistant: new question",
+        attributes: { "openinference.span.kind": "AGENT", "agent.name": "order-assistant", "input.value": question, "output.value": answer },
+        then: [
+          askModel(30, 1230, [1240, 310], 0.00837, question, 'search_orders({"customer":"me"})'),
+          runTool(1250, 1335, "search_orders", '{"customer":"me"}', order, [
+            call("api-gateway", 1255, 1330, "GET", "/orders", [
+              { service: "billing-worker", kind: "server", name: "", from: 0, to: 0, says: "looking up orders" },
+              postgres("billing-worker", 1290, 1296, "SELECT * FROM orders WHERE customer = $1"),
+            ]),
+          ]),
+          askModel(1350, 2400, [2100, 40], 0.0069, `${question}\n\n${order}`, 'change_order({"id":"8f2c1e"})'),
+          runTool(2420, 2440, "change_order", '{"id":"8f2c1e"}', "", [], "order 8f2c1e is already packed"),
+          askModel(2460, 4640, [2190, 28], null, `${question}\n\n${order}\n\norder 8f2c1e is already packed`, answer),
+        ],
+      },
+    ],
+  };
+};
+
 /** Any other request: the service, then each service it calls. */
 const anyRequest = (service: string, method: string, path: string): Work => ({
   service,
@@ -411,7 +511,14 @@ async function fakeHttp(req: { method: string; url: string; headers: [string, st
   if (!name || !idOf(name)) throw `Couldn't connect to ${u.hostname}:${port}. Is the service running?`;
   const rid = req.headers.find(([k]) => k.toLowerCase() === "x-request-id")?.[1] ?? "-";
   const tp = req.headers.find(([k]) => k.toLowerCase() === "traceparent")?.[1]?.split("-");
-  const work = u.pathname === "/orders" ? placeOrder(rid) : u.pathname.startsWith("/orders/") ? cancelOrder() : anyRequest(name, req.method, u.pathname);
+  const work =
+    u.pathname === "/orders"
+      ? placeOrder(rid)
+      : u.pathname.startsWith("/orders/")
+        ? cancelOrder()
+        : u.pathname === "/assistant"
+          ? askAssistant()
+          : anyRequest(name, req.method, u.pathname);
   const receivedAt = Date.now();
   if (tp) record(work, tp[1], tp[2], receivedAt);
   const jobId = u.pathname

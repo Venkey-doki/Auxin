@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { Span } from "../lib/api";
-import { aiInfo } from "./ai";
+import { aiInfo, isContent } from "./ai";
 import aiSdk6 from "./fixtures/ai/ai-sdk-6.json";
 import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
 import langfuse from "./fixtures/ai/langfuse-5.json";
@@ -201,6 +201,57 @@ describe("what real SDKs send", () => {
         },
       ],
     ]);
+  });
+});
+
+describe("isContent", () => {
+  // What was said in the captured runs. The names of agents and tools aren't content.
+  const said = /Where is order|left the warehouse|shipped|ship within|"?query"?: ?"order|You help customers/;
+
+  it.each([
+    ["ai-sdk-6", aiSdk6],
+    ["ai-sdk-7", aiSdk7],
+    ["langfuse-5", langfuse],
+    ["openinference-0.1", openinference],
+    ["openllmetry-0.38", openllmetry],
+  ])("finds every attribute with something said in it: %s", (_, fixture) => {
+    const attributes = spansOf(fixture).flatMap((s) => s.attributes);
+    const names = (list: [string, string][]) => [...new Set(list.map(([k]) => k))].sort();
+    const missed = attributes.filter(([k, v]) => said.test(v) && !isContent(k));
+    expect(names(missed)).toEqual([]);
+    expect(attributes.some(([k]) => isContent(k))).toBe(true);
+  });
+
+  // Names from the libraries' conventions. The captured runs don't have them, so no real payload backs these.
+  it.each([
+    "gen_ai.completion.0.tool_calls.0.arguments",
+    "gen_ai.retrieval.documents",
+    "langfuse.trace.output",
+    "llm.prompts",
+    "retrieval.documents.0.document.content",
+    "traceloop.entity.input",
+    "ai.toolCall.args",
+  ])("%s is hidden too", (name) => {
+    expect(isContent(name)).toBe(true);
+  });
+
+  it.each([
+    "gen_ai.request.model",
+    "gen_ai.usage.completion_tokens",
+    "gen_ai.usage.input_tokens",
+    "gen_ai.tool.name",
+    "gen_ai.completion.0.finish_reason",
+    "gen_ai.prompt.0.role",
+    "llm.input_messages.0.message.role",
+    "llm.model_name",
+    "langfuse.observation.type",
+    "langfuse.observation.usage_details",
+    "input.mime_type",
+    "tool.name",
+    "http.route",
+    "db.query.text",
+  ])("%s stays in sight", (name) => {
+    expect(isContent(name)).toBe(false);
   });
 });
 

@@ -234,11 +234,13 @@ Auxin has a built-in OTLP/HTTP trace receiver on `127.0.0.1:4318` (traces only; 
   - Opening a step shows its spans and what its service logged at that time (50 ms either side), from the live logs, so work after the log window (§5.2) has its lines too.
   - Steps arrive out of order, since a span is sent when it ends. The row under the pointer, the focused one or the opened one stays where it is, and the header says how many new steps came in above. An opened step stays open when a late span joins it.
   - Without spans there is no journey: the tab shows the log lines, and one line says why and how to turn traces on.
+  - **Agents, models and tools** (`src/flows/ai.ts`, `AiDetail.tsx`) are steps too: *asked claude-sonnet* with its tokens in and out, *used tool search_orders* with the calls that tool made under it, and an agent with the tokens of all its model calls. The header adds up the whole request, with the cost where the SDK reports one; Auxin has no price list. Only model calls are added, since an agent's own counts repeat them. A number nobody reported isn't shown, and a `+` marks a sum in which a finished call's part is missing.
+  - Prompts, answers and what went in and out of a tool show only when you open them, also in the raw spans. They appear as they came, so they may be cut or partly hidden (see *What is kept*). They stay in memory: run history and the other files in `.auxin/` never get them from a trace. A response that contains an answer is saved with the run like any other response.
 - **Auxin keeps listening until the work goes quiet** (`src/flows/watch.ts`), and the journey shows *Still listening*, or *Still running* while the request or a step isn't over. When no running service of the flow sends traces to Auxin, it says nothing until a span comes anyway. The response, the checks, the next request and run history never wait for it. It ends:
   - *done*: the request is over, every message it sent was picked up, and nothing new came for 6 s (longer than the 5 s SDKs hold spans by default). Messages sent by another request, whose trace this one only links back to, don't count. With a `graceMs` longer than that, the spans are read once more when it ends, so work that was silent for longer still shows up;
   - *waiting*: 2 minutes after the response, work was still going. Auxin says whether a message was never picked up or spans were still arriving;
   - *stopped*: the request was sent again, you switched workspace, or 20 newer requests are being followed.
-- Links the spans prove (a parent span in one service, a child in another; a consumer linked to a producer) go to the project map as *Seen in OpenTelemetry spans*.
+- Links the spans prove (a parent span in one service, a child in another; a consumer linked to a producer) go to the project map as *Seen in OpenTelemetry spans*. So do the providers of the models they asked, as outside APIs, when the SDK names one (Langfuse doesn't).
 - A linked trace can link on to more: a request is followed through up to 8 queues in a row and 200 traces. When one worker reads messages from several requests at once, the other requests' traces are left out.
 - **What is kept:** spans stay in memory only, the latest 50,000 or 64 MB; the oldest trace goes first. A span keeps up to 128 attributes (AI, database, messaging and HTTP ones first, and the answer before a long history) and 32 events, and each value is cut at 16 KB. Secrets are masked before that. Token counts (`gen_ai.usage.*`, `llm.token_count.*`, `langfuse.observation.usage_details`) are shown, as long as there is no text among them.
 - The Langfuse SDKs send the same data to `/api/public/otel/v1/traces`, which the receiver takes under the same rules as `/v1/traces`.
@@ -342,6 +344,7 @@ Additions beyond the prototype:
   - `src/flows/runner.ts`: run, poll, cancel
   - `src/flows/trace.ts`: matching and hops
   - `src/flows/journey.ts`, `JourneyView.tsx`: a request's spans as plain steps (§5.0)
+  - `src/flows/ai.ts`, `AiDetail.tsx`: what AI SDKs say in spans, and how a step shows it (§5.0)
   - `src/flows/*.tsx`: UI, promoted from `src/prototype/`, which is then deleted
 - **Tests:**
   - Rust unit tests for `http_send` against a local test server, plus `deps` against fixture folders

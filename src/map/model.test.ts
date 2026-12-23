@@ -84,6 +84,17 @@ describe("mergeTopology", () => {
     expect(conf(merge(emptyTopology(), seen("2026-10-01T12:00:00Z")))).not.toHaveProperty("worker→api");
   });
 
+  it("a model provider seen in a trace is an outside service, until you remove it or it isn't seen for a week", () => {
+    const asked: Observation = { from: "api", to: "ext:anthropic", source: "otel", detail: "api asked anthropic", lastSeen: "2026-10-25T12:00:00Z" };
+    const outside = (r: ReturnType<typeof merge>) => r.nodes.filter((n) => n.kind === "external").map((n) => n.key);
+    const r = merge(emptyTopology(), [asked]);
+    expect(r.nodes.find((n) => n.key === "ext:anthropic")).toMatchObject({ kind: "external", label: "anthropic", manual: false });
+    expect(conf(r)).toMatchObject({ "api→ext:anthropic": "observed" });
+    expect(outside(merge(removeNode(emptyTopology(), "ext:anthropic"), [asked]))).toEqual([]);
+    expect(outside(merge(emptyTopology(), [{ ...asked, lastSeen: "2026-10-01T12:00:00Z" }]))).toEqual([]);
+    expect(outside(merge(emptyTopology(), [{ ...asked, from: "left-the-project" }]))).toEqual([]);
+  });
+
   it("never draws a link to something that isn't on the map", () => {
     const r = mergeTopology({ root: ROOT, services: [svc("api")], discovery, observed: [], file: emptyTopology() });
     expect(r.edges.map(edgeKey)).toEqual(["api→postgres"]);

@@ -11,6 +11,8 @@ import type { Span } from "../lib/api";
 import type { DetectedService } from "../lib/types";
 import { appendLogs, clearLogs } from "../state/logs";
 import { useStore } from "../state/store";
+import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
+import openinference from "./fixtures/ai/openinference-0.1.json";
 import { buildJourney, type JourneyStep } from "./journey";
 import { JourneyView, type JourneyViewProps } from "./JourneyView";
 
@@ -311,6 +313,106 @@ describe("an opened step", () => {
     expect(opened).toContain("line 199.");
     expect(opened).not.toContain("line 200.");
     expect(opened).toContain("First 200 of 250 lines");
+  });
+});
+
+describe("agents, models and tools", () => {
+  const ai = (p: Partial<Span> & { spanId: string }, attributes: Record<string, string>) => span({ ...p, attributes: Object.entries(attributes) });
+  const agent = (spanId: string, name: string, p: Partial<Span> = {}) =>
+    ai({ spanId, durationMs: 4100, ...p }, { "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": name });
+  const chat = (spanId: string, tokens: [string, string] | null, p: Partial<Span> = {}) =>
+    ai(
+      { spanId, kind: "client", ...p },
+      {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.request.model": "claude-sonnet",
+        ...(tokens ? { "gen_ai.usage.input_tokens": tokens[0], "gen_ai.usage.output_tokens": tokens[1] } : {}),
+      },
+    );
+  const run = [
+    agent("planner", "planner"),
+    chat("first", ["1240", "310"], { parentSpanId: "planner", startMs: 1001, durationMs: 1200 }),
+    ai(
+      { spanId: "tool", parentSpanId: "planner", startMs: 2210, durationMs: 85 },
+      { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "search_orders" },
+    ),
+    ai(
+      { spanId: "query", parentSpanId: "tool", kind: "client", startMs: 2220, durationMs: 6 },
+      { "db.system.name": "postgresql", "db.query.text": "SELECT 1" },
+    ),
+    chat("second", ["2300", "50"], { parentSpanId: "planner", startMs: 2300, durationMs: 1700 }),
+  ];
+  const texts = () => rows().map((r) => r.querySelector("[title]:not([title=orders])")!.textContent);
+  const indents = () => rows().map((r) => parseInt(r.querySelector<HTMLElement>('[style*="padding-left"]')!.style.paddingLeft));
+
+  it("an agent's row has the tokens of its model calls, and each call its own", () => {
+    mount({ state: "done", steps: buildJourney(run, [T1]) });
+    expect(texts()).toEqual(["planner (agent)", "asked claude-sonnet", "used tool search_orders", "read from postgres (SELECT)", "asked claude-sonnet"]);
+    expect(rows()[0].textContent).toContain("3,900 tokens");
+    expect(rows()[1].textContent).toContain("1,240 in · 310 out");
+    expect(rows()[1].textContent).toContain("1.20s");
+    expect(rows()[4].textContent).toContain("2,300 in · 50 out");
+    expect(rows()[2].textContent).not.toMatch(/token| in /);
+    expect(head()).toContain("Finished in 4.10s · 3,900 tokens");
+  });
+
+  it("what a tool did is under the tool, and the tool under its agent", () => {
+    mount({ steps: buildJourney(run, [T1]) });
+    const [planner, first, tool, query, second] = indents();
+    expect(first).toBeGreaterThan(planner);
+    expect(tool).toBe(first);
+    expect(query).toBeGreaterThan(tool);
+    expect(second).toBe(first);
+  });
+
+  it("an agent has the calls of the agents it started, but not those beside it", () => {
+    const helper = agent("helper", "helper", { parentSpanId: "planner", startMs: 4010, durationMs: 50 });
+    const nested = chat("third", ["90", "10"], { parentSpanId: "helper", startMs: 4011 });
+    const beside = [agent("critic", "critic", { startMs: 9000 }), chat("fourth", ["5", "2"], { parentSpanId: "critic", startMs: 9001 })];
+    mount({ steps: buildJourney([...run, helper, nested, ...beside], [T1]) });
+    const tokens = (name: string) => /[\d,]+ tokens/.exec(row(`${name} (agent)`).textContent!)?.[0];
+    expect(["planner", "helper", "critic"].map(tokens)).toEqual(["4,000 tokens", "100 tokens", "7 tokens"]);
+    expect(head()).toContain("4,007 tokens");
+  });
+
+  it("shows no tokens where none were reported, rather than 0", () => {
+    mount({ state: "live", steps: buildJourney([agent("a", ""), chat("c", null, { parentSpanId: "a", startMs: 1001 })], [T1]) });
+    expect(texts()).toEqual(["agent", "asked claude-sonnet"]);
+    expect(host.textContent).not.toMatch(/token|\b0\b/);
+  });
+
+  it.each([
+    ["GenAI", aiSdk7],
+    ["OpenInference", openinference],
+  ])("no prompt or answer is on screen until it's opened (%s)", async (_, fixture) => {
+    const secret = /order 42|warehouse|shipped/;
+    const steps = buildJourney(fixture as unknown as Span[], []);
+    mount({ steps });
+    expect(host.innerHTML).not.toMatch(secret);
+    await press("(agent)");
+    expect(host.innerHTML).not.toMatch(secret);
+    // Its raw span has them too.
+    const show = (label: string) =>
+      act(() => {
+        // Not the step's own button, which can have the same name.
+        const [, ...buttons] = rows()[0].querySelectorAll("button");
+        buttons.filter((b) => b.textContent?.startsWith(label)).forEach((b) => b.click());
+      });
+    show(steps[0].spans[0].name);
+    expect(host.textContent).toMatch(/gen_ai|openinference/);
+    expect(host.innerHTML).not.toMatch(secret);
+    show("Answer");
+    expect(host.textContent).toContain("Order 42 left the warehouse this morning.");
+    show("Answer");
+    expect(host.innerHTML).not.toMatch(secret);
+    show("Hidden text");
+    expect(host.textContent).toMatch(secret);
+  });
+
+  it("tells a screen reader the tokens of the latest call", async () => {
+    mount({ state: "live", steps: buildJourney(run.slice(0, 2), [T1]) });
+    await pass(2000);
+    expect(said()).toBe("2 steps so far. Latest: orders, asked claude-sonnet (1,240 in · 310 out)");
   });
 });
 
