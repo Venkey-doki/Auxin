@@ -318,6 +318,12 @@ describe("what runs showed", () => {
       expect(infra(withDiscovery(without, [], kept))).toEqual([redis.key]);
     });
 
+    it("is found when you kept it by another name of this machine, as discovery used to write it", () => {
+      const file = keepEdge(emptyTopology(), "api", "redis@127.0.0.1:6379", "cache");
+      const env: Discovery = { nodes: [{ ...redis, endpoint: "localhost:6379", evidence: ev("env", "inferred") }], edges: [] };
+      expect(conf(withDiscovery(env, [], file))).toEqual({ "api→redis@localhost:6379": "manual" });
+    });
+
     it("can be removed under its new name, and so can your link", () => {
       const seen = [used("api", redis)];
       const { nodes } = withDiscovery(composeRedis, seen, kept);

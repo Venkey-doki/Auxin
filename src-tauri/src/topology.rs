@@ -406,13 +406,14 @@ impl Graph<'_> {
             None => None,
         };
         let local = deps::LOCAL_HOSTS.contains(&t.host.as_str());
+        let host = if local { "localhost" } else { &t.host };
         if let Some((_, kind, tech, default_port)) = infra {
             let port = t.port.or(default_port);
             let known = self.named(&t.host).or_else(|| self.ports.get(&port.filter(|_| local)?)?.as_ref());
             let to = match known {
                 Some(k) => k.clone(),
                 None => {
-                    let endpoint = port.map_or(t.host.clone(), |p| format!("{}:{p}", t.host));
+                    let endpoint = port.map_or(host.to_string(), |p| format!("{host}:{p}"));
                     let key = format!("{tech}@{endpoint}");
                     self.node(&key, kind, tech, Some(tech), Some(endpoint), e.clone());
                     key
@@ -949,6 +950,20 @@ mod tests {
         let d = discover(root, &[svc(root, "api", None)], false);
         // Containers of a compose file reach each other, not the cluster.
         assert_eq!(summary(&d).1, ["api→redis-master", "worker→cache"]);
+    }
+
+    #[test]
+    fn every_name_of_this_machine_is_one_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "api/.env", "DATABASE_URL=postgres://127.0.0.1:5432/app\n");
+        write(root, "api/.env.docker", "DATABASE_URL=postgres://host.docker.internal:5432/app\n");
+        write(root, "worker/.env", "DATABASE_URL=postgres://localhost/app\nOTHER_URL=postgres://0.0.0.0:5433/app\n");
+        let d = discover(root, &[svc(root, "api", None), svc(root, "worker", None)], false);
+        let nodes: Vec<_> = d.nodes.iter().map(|n| (n.key.as_str(), n.endpoint.as_deref())).collect();
+        assert_eq!(nodes, [("postgres@localhost:5432", Some("localhost:5432")), ("postgres@localhost:5433", Some("localhost:5433"))]);
+        assert_eq!(summary(&d).1, ["api→postgres@localhost:5432", "worker→postgres@localhost:5432", "worker→postgres@localhost:5433"]);
+        assert_eq!(edge(&d, "api", "postgres@localhost:5432").evidence.len(), 2);
     }
 
     #[test]

@@ -74,4 +74,4 @@ Selecting a link lists every piece of evidence (`file:line  snippet`, or when it
 
 A node without a `label` goes by its key.
 
-Node keys: a service's folder relative to the workspace (`apps/web`), a compose/k8s name (`postgres`), `<tech>@<host>:<port>` for infrastructure only found in a URL or a trace, `<tech>@<queue>` for a queue known by its name (`sqs@emails`), or `ext:<host>` for outside APIs.
+Node keys: a service's folder relative to the workspace (`apps/web`), a compose/k8s name (`postgres`), `<tech>@<host>:<port>` for infrastructure only found in a URL or a trace (with `localhost` for this machine), `<tech>@<queue>` for a queue known by its name (`sqs@emails`), or `ext:<host>` for outside APIs.
