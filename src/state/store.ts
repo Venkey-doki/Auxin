@@ -406,6 +406,13 @@ interface Run {
   refused?: string;
 }
 const latestRun = new Map<string, Run>();
+
+/** What was logged up to now belongs to an earlier run. */
+function beginRun(id: string) {
+  const lines = getLogs(id);
+  latestRun.set(id, { seq: lines[lines.length - 1]?.seq ?? 0, ts: Date.now() });
+}
+
 /** Services being stopped only to start again. */
 const restarting = new Set<string>();
 /** Services stopped while their process was still being created, when there is nothing to stop yet. */
@@ -424,8 +431,7 @@ export async function startService(id: string): Promise<boolean> {
   set((s) => ({
     runtime: { ...s.runtime, [id]: { ...s.runtime[id], status: "starting", startedAt: Date.now(), code: undefined, error: undefined, port: undefined } },
   }));
-  const lines = getLogs(id);
-  latestRun.set(id, { seq: lines[lines.length - 1]?.seq ?? 0, ts: Date.now() });
+  beginRun(id);
   stopOnceStarted.delete(id);
   try {
     let env = tracedEnv(svc);
@@ -598,6 +604,7 @@ export const OUTPUT_ELSEWHERE = "Its output stays in its own terminal.";
 /** A service that `auxin run` has started in a terminal shows as running. False if it already runs, here or there. */
 export function startedOutside(id: string, pid: number, command: string): boolean {
   if (isLive(get().runtime[id])) return false;
+  beginRun(id);
   set((s) => ({ runtime: { ...s.runtime, [id]: { status: "running", external: true, pid, startedAt: Date.now() } } }));
   // A script given to a shell can have many lines.
   systemLog(id, `$ ${command.replace(/\s+/g, " ")}`);
@@ -613,7 +620,7 @@ const STOPPED_CODES = [130, 129, 143, -1073741510];
 export function endedOutside(id: string, code?: number) {
   const status = code === 0 ? "exited" : code === undefined || STOPPED_CODES.includes(code) ? "stopped" : "crashed";
   systemLog(id, code === undefined ? "Lost touch with its terminal. It may still be running there." : `Process exited with code ${code}`);
-  set((s) => ({ runtime: { ...s.runtime, [id]: { status, code } } }));
+  set((s) => ({ runtime: { ...s.runtime, [id]: { status, code, startedAt: s.runtime[id]?.startedAt } } }));
 }
 
 /** Resolves once `cond` holds after a change of the store; false if the time is up first. */
@@ -819,12 +826,8 @@ async function startInOrder(svc: Service, rule: ReadyRule, signal: AbortSignal):
 /** Waits until a started service counts as ready. Returns why it doesn't, if so. */
 async function waitReady(svc: Service, rule: ReadyRule, signal: AbortSignal): Promise<string | null> {
   const { id, name } = svc;
-  const { external, startedAt = 0 } = get().runtime[id];
-  if (external) {
-    // Auxin can't see its output or the port it uses there, so staying up has to be enough.
-    await waitFor(() => signal.aborted || !get().runtime[id].external, startedAt + ALIVE_MS - Date.now());
-    return signal.aborted ? "cancelled" : whyDown(svc);
-  }
+  // Outside Auxin, its output can't be seen, nor which port it chose. Staying up has to be enough for the rules that go by those.
+  if (get().runtime[id].external && (rule.kind === "auto" || rule.kind === "log")) rule = { kind: "delay", ms: ALIVE_MS };
   let began = Date.now();
   const upFor = (r: Runtime) => (r.status === "starting" ? 0 : Date.now() - (r.startedAt ?? 0));
   // Up for longer than we'd wait: it counts as ready, as its log may no longer go back that far.

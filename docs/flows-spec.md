@@ -31,7 +31,7 @@ A start ends early, saying why and what never started, when a service crashes or
 - The port a service had last time is only a guess, as dev servers move on to the next free one. When it's in use, the service is started anyway, and is ready once it says which port it uses and that one accepts connections. A line like "Port 3000 is in use" never counts as saying so. If the service quits or runs out of time after such a line, the message quotes it.
 - `docker run -p 5433:5432` is on port 5433, whatever port its log gives. With `docker compose up`, which can publish a port as another one, a container announcing its port is enough.
 - A service restarted during a start has to be ready again before the next stage starts.
-- A service that runs outside Auxin (`auxin run`, §5.0) isn't started again. It counts as ready once it has been up for 2 s, whatever its rule, because Auxin doesn't see its log or know its port.
+- A service that runs outside Auxin (`auxin run`, §5.0) isn't started again. Its rule still counts if it is `port`, `delay` or `exit`. With automatic or `log`, it's ready once it has been up for 2 s, because Auxin doesn't see its log or which port it chose.
 - A start keeps the order and rules it began with; changes apply from the next one. A service runs with the command and variables it has when its turn comes.
 
 ## 2. Files and storage

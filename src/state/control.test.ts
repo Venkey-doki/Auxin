@@ -617,6 +617,68 @@ describe("run.register", () => {
     expect(up.replies()[4]).toEqual({ ok: true, result: { services: ["db", "orders"] } });
   });
 
+  it("has to finish with code 0 before the next stage when its rule says so, as a migration does", async () => {
+    await open();
+    setOverride("/w/db", { ready: { kind: "exit" } });
+    const run = await runOutside("db");
+    const up = ask("up", { target: "checkout" });
+    await pass(10_000);
+    expect(rust.started).toEqual([]);
+    expect(launch()).toMatchObject({ stage: 1, waitingFor: ["/w/db"] });
+    await exit(run.registration, 0);
+    await pass(5000);
+    expect(rust.started).toEqual(["/w/orders"]);
+    expect(up.replies()[4]).toEqual({ ok: true, result: { services: ["db", "orders"] } });
+
+    ask("down", { target: "orders" });
+    emit("/w/orders", "stopped");
+    const failing = await runOutside("db");
+    const failed = ask("up", { target: "checkout" });
+    await pass(10_000);
+    await exit(failing.registration, 1);
+    await pass(0);
+    expect(failed.replies()[1].error).toMatchObject({ code: "start_failed", message: "db crashed with exit code 1", data: { notStarted: ["orders"] } });
+    expect(rust.started).toEqual(["/w/orders"]);
+  });
+
+  it("isn't ready before the port of its rule is open", async () => {
+    await open();
+    setOverride("/w/db", { ready: { kind: "port", port: 5432 } });
+    await runOutside("db");
+    ask("up", { target: "checkout" });
+    await pass(10_000);
+    expect(rust.started).toEqual([]);
+    rust.open.add(5432);
+    await pass(500);
+    expect(rust.started).toEqual(["/w/orders"]);
+  });
+
+  it("is given the time its rule asks for", async () => {
+    await open();
+    setOverride("/w/db", { ready: { kind: "delay", ms: 8000 } });
+    const run = await runOutside("db");
+    ask("up", { target: "checkout" });
+    await pass(3000);
+    // Also when the command only starts something and ends.
+    await exit(run.registration, 0);
+    await pass(4000);
+    expect(rust.started).toEqual([]);
+    await pass(1500);
+    expect(rust.started).toEqual(["/w/orders"]);
+  });
+
+  it("isn't judged by what its last run in Auxin logged", async () => {
+    await open();
+    setOverride("/w/db", { ready: { kind: "port", port: 5432 } });
+    await startService("/w/db");
+    print("/w/db", "Error: listen EADDRINUSE: address already in use :::5432");
+    emit("/w/db", "crashed", 1);
+    await runOutside("db");
+    const up = ask("up", { target: "checkout" });
+    await pass(61_000);
+    expect(up.replies()[1].error?.message).toBe("db didn't become ready in 60 s. Waiting for port 5432.");
+  });
+
   it("ends a group's start when it goes down before the others are ready, and doesn't hold up a cancel", async () => {
     await open();
     const run = await runOutside("db");
