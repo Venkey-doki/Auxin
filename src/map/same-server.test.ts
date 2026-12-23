@@ -338,6 +338,20 @@ describe("what you removed", () => {
     expect(p.map).toEqual({ nodes: ["cache"], links: ["api→cache"] });
   });
 
+  it("removing the link to a duplicate, and then the duplicate, leaves what runs show of the node you added", () => {
+    const p = project();
+    p.files([env("redis@localhost:6379")], ["api→redis@localhost:6379"]);
+    p.run("api→redis@localhost:6379");
+    p.add("Main cache", "cache", "localhost:6379");
+    expect(p.map.links).toEqual(["api→main-cache", "api→redis@localhost:6379"]);
+    p.remove("api→redis@localhost:6379");
+    expect(p.map).toEqual({ nodes: ["main-cache", "redis@localhost:6379"], links: ["api→main-cache"] });
+    p.remove("redis@localhost:6379");
+    expect(p.map).toEqual({ nodes: ["main-cache"], links: ["api→main-cache"] });
+    p.remove("api→main-cache");
+    expect(p.map).toEqual({ nodes: ["main-cache"], links: [] });
+  });
+
   it.each([
     ["only runs showed", [], "redis@localhost:6379"],
     ["a .env file names", [env("redis@localhost:6379")], "redis@localhost:6379"],
@@ -396,15 +410,17 @@ describe("what you removed", () => {
   });
 
   it("a link you removed before stays removed when you add its server by hand instead", () => {
-    const p = project();
-    p.files([container("cache", "redis", [6379])], ["api→cache", "worker→cache"]);
-    p.remove("api→cache");
-    p.remove("cache");
-    p.add("Main cache", "cache", "localhost:6379");
-    expect(p.map).toEqual({ nodes: ["main-cache"], links: ["worker→main-cache"] });
-    // It was the file's. A run does show this one.
-    p.run("api→redis@localhost:6379");
-    expect(p.map.links).toEqual(["api→main-cache", "worker→main-cache"]);
+    for (const cache of [container("cache", "redis", [6379]), env("redis@localhost:6379")]) {
+      const p = project();
+      p.files([cache], [`api→${cache.key}`, `worker→${cache.key}`]);
+      p.remove(`api→${cache.key}`);
+      p.remove(cache.key);
+      p.add("Main cache", "cache", "localhost:6379");
+      expect(p.map).toEqual({ nodes: ["main-cache"], links: ["worker→main-cache"] });
+      // It was the file's. A run does show this one.
+      p.run("api→redis@localhost:6379");
+      expect(p.map.links).toEqual(["api→main-cache", "worker→main-cache"]);
+    }
   });
 
   it("one you added isn't what you removed when nothing says so, or when it can be two", () => {

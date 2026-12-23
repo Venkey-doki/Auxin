@@ -50,7 +50,7 @@ Step 2 is a guess, made anew each time and never saved: `observed.json` keeps th
 - **What you removed** goes by its name on the map. The same server under another name is shown, with its links: you may have removed a duplicate.
 - **What you removed or placed when each name of this machine had its own node** (`postgres@127.0.0.1:5432`) still counts. A server or link that files have by several of those names is shown unless you removed each of them.
 - **What you add by hand instead** gets its links, from files and from runs by any of its names. Give it the same address and port, or container name: without one, nothing says which server it is.
-- **A link you removed** also goes by the address runs recorded, so it stays removed when a file names that server. A link that a file shows under the new name is another one.
+- **A link you removed** also goes by the address runs recorded, so it stays removed when a file names that server. A link that a file shows under the new name is another one, and so is one that runs show to a node you added next to a file's node, or instead of it.
 
 ## How links are drawn
 

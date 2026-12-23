@@ -251,7 +251,9 @@ export function mergeTopology(input: {
     if (!nodes.has(to)) nodes.set(to, { key: to, kind, label, tech, endpoint: endpointOf(o.node), manual: false, evidence: [] });
     nodes.get(to)!.evidence.push(evidence);
     // A link you removed when its server went by its address stays removed now that a file gives it another name.
-    return removed.has(edgeKey(o)) ? [] : [{ from: o.from, to, evidence }];
+    // When a file has a node with that address for its key, you removed the link to that one, not to one you added.
+    const isRemoved = removed.has(edgeKey(o)) && !found.some((n) => n.key === o.to);
+    return isRemoved ? [] : [{ from: o.from, to, evidence }];
   });
   const known = [...nodes.values()].sort((a, b) => a.key.localeCompare(b.key));
   for (const key of removed) if (isGone(key)) nodes.delete(key);
