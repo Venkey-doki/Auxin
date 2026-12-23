@@ -36,6 +36,13 @@ const setStatus = (id: string, status: ProcStatus) =>
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const button = (text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
 const click = (text: string) => act(async () => button(text)!.click());
+/** As Enter or Space does it: the button has the focus when it's pressed. */
+const press = (text: string) =>
+  act(async () => {
+    button(text)!.focus();
+    button(text)!.click();
+  });
+const focused = () => document.activeElement?.textContent?.trim();
 const progress = () => host.querySelector('[role="status"]')?.textContent;
 
 const service = (id: string, name: string, portHint: number | null): DetectedService => ({
@@ -135,6 +142,47 @@ describe("starting a group", () => {
     await click("Stop all");
     expect(rust.stopped).toEqual(["/w/db"]);
     expect(progress()).toBeUndefined();
+    expect(button("Start all")).toBeDefined();
+  });
+
+  it("keeps the keyboard focus in the bar when the pressed button goes away", async () => {
+    mount([["/w/db"], ["/w/orders", "/w/api"]]);
+    await press("Start all");
+    expect(focused()).toBe("Stop all");
+    await press("Cancel");
+    expect(focused()).toBe("Stop all");
+    await press("Start the rest");
+    expect(focused()).toBe("Stop all");
+
+    // Cancel also goes away by itself, when everything is up.
+    act(() => button("Cancel")!.focus());
+    rust.open.add(5432);
+    await pass(300);
+    expect(focused()).toBe("Cancel");
+    rust.open.add(4000).add(3000);
+    await pass(300);
+    expect(button("Cancel")).toBeUndefined();
+    expect(focused()).toBe("Stop all");
+  });
+
+  it("leaves the focus alone when it's somewhere else", async () => {
+    mount([["/w/db"]], ["/w/db"]);
+    await press("Start all");
+    const name = host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
+    act(() => name.focus());
+    rust.open.add(5432);
+    await pass(1_000);
+    expect(progress()).toBeUndefined();
+    expect(document.activeElement).toBe(name);
+  });
+
+  it("offers Stop all from the first moment, before any process exists", async () => {
+    mount([["/w/db"]], ["/w/db"]);
+    act(() => button("Start all")!.click());
+    expect(rust.started).toEqual([]);
+    await click("Stop all");
+    await pass(1_000);
+    expect(rust.started).toEqual([]);
     expect(button("Start all")).toBeDefined();
   });
 

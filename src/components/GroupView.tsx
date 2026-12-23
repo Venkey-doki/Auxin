@@ -1,5 +1,5 @@
 import { Columns3, LayoutGrid, ListOrdered, ListTree, Play, Plus, Square, Trash2, X } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import type { GroupLayout } from "../lib/types";
 import {
   activeWorkspace,
@@ -72,8 +72,20 @@ export function EmptyCard({ title, children }: { title: string; children: ReactN
   );
 }
 
+/** Hands the keyboard focus to `next`, a button that stays, when it goes away itself; else the focus falls back to the top of the page. */
+function PassingButton({ next, ...rest }: Omit<ComponentProps<typeof Button>, "ref"> & { next: RefObject<HTMLButtonElement | null> }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const [button, stays] = [ref.current, next.current];
+    return () => {
+      if (button === document.activeElement) stays?.focus();
+    };
+  }, [next]);
+  return <Button ref={ref} {...rest} />;
+}
+
 /** While the group starts: how far it got, and a way out. */
-function StartProgress({ id }: { id: string }) {
+function StartProgress({ id, next }: { id: string; next: RefObject<HTMLButtonElement | null> }) {
   const launch = useStore((s) => s.launches[id]);
   const services = useStore(selectServices);
   if (!launch) return null;
@@ -85,9 +97,9 @@ function StartProgress({ id }: { id: string }) {
       <span role="status" className="min-w-0 flex-1 truncate text-sm text-fg-2" title={text}>
         {text}
       </span>
-      <Button size="sm" onClick={() => cancelGroupStart(id)}>
+      <PassingButton next={next} size="sm" onClick={() => cancelGroupStart(id)}>
         <X /> Cancel
-      </Button>
+      </PassingButton>
     </div>
   );
 }
@@ -101,12 +113,12 @@ export function GroupView({ id }: { id: string }) {
   const [ordering, setOrdering] = useState(false);
   const addRef = useRef<HTMLButtonElement>(null);
   const orderRef = useRef<HTMLButtonElement>(null);
+  const mainRef = useRef<HTMLButtonElement>(null);
 
   if (!group) return <div className="grid flex-1 place-items-center text-fg-3">This group was deleted.</div>;
   const anyLive = group.serviceIds.some((sid) => isLive(runtime[sid]));
   // One that finished cleanly, like a migration, has nothing left to start.
   const anyDown = services.some((s) => group.serviceIds.includes(s.id) && !isLive(runtime[s.id]) && runtime[s.id]?.status !== "exited");
-  const startLabel = anyLive ? "Start the rest" : "Start all";
   const toggle = (sid: string) =>
     updateGroup(group.id, { serviceIds: group.serviceIds.includes(sid) ? group.serviceIds.filter((x) => x !== sid) : [...group.serviceIds, sid] });
 
@@ -123,15 +135,20 @@ export function GroupView({ id }: { id: string }) {
         <IconButton ref={orderRef} label="Start order" pressed={ordering} onClick={() => setOrdering((v) => !v)}>
           <ListOrdered />
         </IconButton>
-        {anyLive && (
-          <Button onClick={() => stopAll(group.serviceIds)}>
+        {/* Both in one place, so it's one button that stays: it keeps the focus, and can be handed it. */}
+        {anyLive || starting ? (
+          <Button ref={mainRef} onClick={() => stopAll(group.serviceIds)}>
             <Square /> Stop all
           </Button>
-        )}
-        {!starting && (!anyLive || anyDown) && (
-          <Button variant="primary" disabled={!group.serviceIds.length} onClick={() => void startGroup(group.id)} title={startLabel} aria-label={startLabel}>
-            <Play /> <span className={cx(anyLive && "max-[1100px]:hidden")}>{startLabel}</span>
+        ) : (
+          <Button ref={mainRef} variant="primary" disabled={!group.serviceIds.length} onClick={() => void startGroup(group.id)}>
+            <Play /> Start all
           </Button>
+        )}
+        {anyLive && anyDown && !starting && (
+          <PassingButton next={mainRef} variant="primary" onClick={() => void startGroup(group.id)} title="Start the rest" aria-label="Start the rest">
+            <Play /> <span className="max-[1100px]:hidden">Start the rest</span>
+          </PassingButton>
         )}
         <IconButton label="Delete group" onClick={() => void confirmDeleteGroup(group.id)}>
           <Trash2 />
@@ -140,7 +157,7 @@ export function GroupView({ id }: { id: string }) {
       <Popover anchor={addRef} open={adding} onClose={() => setAdding(false)} align="end" width={320}>
         <ServicePicker selected={group.serviceIds} onToggle={toggle} />
       </Popover>
-      <StartProgress id={group.id} />
+      <StartProgress id={group.id} next={mainRef} />
 
       <div className="flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
