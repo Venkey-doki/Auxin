@@ -65,8 +65,9 @@ pub struct Status {
     pub spans: usize,
 }
 
+/// The store, and a lock that lets one batch in at a time.
 #[derive(Default)]
-pub struct OtelState(Mutex<Store>);
+pub struct OtelState(Mutex<Store>, Mutex<()>);
 
 #[derive(Default)]
 struct Store {
@@ -81,8 +82,10 @@ impl OtelState {
         self.0.lock().unwrap().status.clone()
     }
 
-    /// Adds only the spans that aren't stored yet, for a sender that repeats itself.
+    /// Adds only the spans that aren't stored yet. A service can send one twice: to both of Auxin's
+    /// addresses, possibly at the same moment, or again after an error.
     pub(crate) fn insert_new(&self, mut spans: Vec<Span>) {
+        let _one_at_a_time = self.1.lock().unwrap();
         {
             let g = self.0.lock().unwrap();
             spans.retain(|s| !g.traces.get(&s.trace_id).is_some_and(|t| t.iter().any(|known| known.span_id == s.span_id)));
@@ -195,7 +198,7 @@ async fn handle(state: Arc<OtelState>, req: Request<Incoming>) -> Result<Respons
         (&Method::POST, "/v1/traces" | "/v1/metrics" | "/v1/logs") if !otlp => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         (&Method::POST, "/v1/traces") => match receive(req, json).await {
             Ok(spans) => {
-                state.insert(spans);
+                state.insert_new(spans);
                 StatusCode::OK
             }
             Err(code) => code,
@@ -541,6 +544,49 @@ mod tests {
         assert_eq!(state.status().spans, MAX_SPANS);
         assert!(state.spans_for(&[format!("{:032x}", 0)]).is_empty());
         assert_eq!(state.spans_for(&[format!("{:032x}", 1)]).len(), 10);
+    }
+
+    /// A service with two exporters sends each span to two of Auxin's addresses, in any order or at once.
+    #[test]
+    fn a_span_received_twice_is_stored_once() {
+        let (state, port) = start(&[0]);
+        let span = |id: &str| format!(r#"{{"traceId":"{T1}","spanId":"{id}","name":"{id}"}}"#);
+        let export = |spans: &str| format!(r#"{{"resourceSpans":[{{"scopeSpans":[{{"spans":[{spans}]}}]}}]}}"#);
+        let (one, two) = (span("aaaaaaaaaaaaaaaa"), span("bbbbbbbbbbbbbbbb"));
+
+        // As the pass-through does.
+        state.insert_new(decode(export(&one).as_bytes(), true, false).unwrap());
+        let json = [("content-type", "application/json")];
+        assert_eq!(post(port.unwrap(), "/v1/traces", &json, export(&format!("{one},{two}")).into_bytes()).0, 200);
+        assert_eq!(names(&state.spans_for(&[T1.into()])), ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]);
+        assert_eq!(state.status().spans, 2);
+    }
+
+    #[test]
+    fn a_span_received_twice_at_the_same_moment_is_stored_once() {
+        let state = OtelState::default();
+        let together = std::sync::Barrier::new(4);
+        let batches: Vec<Vec<Span>> = (0..300u32)
+            .map(|trace| {
+                let spans = (0..100u64)
+                    .map(|i| PSpan { trace_id: [trace.to_be_bytes(); 4].concat(), span_id: i.to_be_bytes().to_vec(), ..Default::default() })
+                    .collect();
+                let scope_spans = vec![ScopeSpans { spans, ..Default::default() }];
+                flatten(ExportTraceServiceRequest { resource_spans: vec![ResourceSpans { scope_spans, ..Default::default() }] })
+            })
+            .collect();
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for batch in &batches {
+                        let batch = batch.clone();
+                        together.wait();
+                        state.insert_new(batch);
+                    }
+                });
+            }
+        });
+        assert_eq!(state.status().spans, 300 * 100);
     }
 
     /// Two services instrumented by the real OpenTelemetry Node SDK (fixtures/otel, `npm ci` there first)
