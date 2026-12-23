@@ -21,7 +21,14 @@ describe("withOtelEnv", () => {
       ["PORT", "4000"],
       ["OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318"],
       ["OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"],
+      ["OTEL_BSP_SCHEDULE_DELAY", "200"],
     ]);
+  });
+
+  it("asks for spans to be sent within 200 ms, unless the service sets its own delay", () => {
+    expect(withOtelEnv([], "api", 4318)).toContainEqual(["OTEL_BSP_SCHEDULE_DELAY", "200"]);
+    const own = withOtelEnv([["OTEL_BSP_SCHEDULE_DELAY", "1000"]], "api", 4318);
+    expect(own.filter(([k]) => k === "OTEL_BSP_SCHEDULE_DELAY")).toEqual([["OTEL_BSP_SCHEDULE_DELAY", "1000"]]);
   });
 
   it("adds nothing when the receiver isn't running", () => {

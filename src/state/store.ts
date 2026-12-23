@@ -389,6 +389,8 @@ export function withOtelEnv(env: [string, string][], name: string, port: number 
     ["OTEL_EXPORTER_OTLP_ENDPOINT", `http://127.0.0.1:${port}`],
     ["OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"],
     ["OTEL_SERVICE_NAME", name],
+    // SDKs hold finished spans for up to 5 s by default, so a flow's trace would show up late.
+    ["OTEL_BSP_SCHEDULE_DELAY", "200"],
   ];
   return [...env, ...add.filter(([k]) => !env.some(([x]) => x === k))];
 }
