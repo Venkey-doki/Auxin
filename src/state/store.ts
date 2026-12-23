@@ -354,6 +354,11 @@ export async function boot() {
 }
 
 export async function openWorkspace(root: string) {
+  if (activeWorkspace()?.root === root) {
+    // Its services and a start of them go on as they are.
+    set({ view: { type: "overview" } });
+    return rescan();
+  }
   cancelStarts();
   const s = get();
   let ws = s.config.workspaces.find((w) => w.root === root);

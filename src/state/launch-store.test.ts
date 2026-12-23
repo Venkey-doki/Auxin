@@ -3031,6 +3031,22 @@ describe("opening a folder", () => {
     await end["/other"]([service("web")]);
     expect(useStore.getState()).toMatchObject({ detected: [], scanning: false });
   });
+
+  it("the one that's open already is only looked at again, and a start in it goes on", async () => {
+    await setup([service("db"), service("web")], { stages: [["db"], ["web"]] });
+    const run = start();
+    await pass(1_000);
+    useStore.setState({ view: { type: "map" } });
+    const end = heldScans();
+    void openWorkspace("/w");
+    expect(useStore.getState().view).toEqual({ type: "overview" });
+    await pass(1_500);
+    expect(rust.started).toEqual(["db", "web"]);
+    await end["/w"]([service("db"), service("web"), service("api")]);
+    expect(listed()).toEqual(["db", "web", "api"]);
+    await pass(3_000);
+    expect(run.result).toEqual({ status: "ready" });
+  });
 });
 
 describe("a service changed while its group starts", () => {
