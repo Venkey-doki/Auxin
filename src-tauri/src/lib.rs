@@ -79,19 +79,25 @@ async fn sample_connections(groups: Vec<(String, u32)>, port_owner: std::collect
     tauri::async_runtime::spawn_blocking(move || conns::sample_connections(&groups, &port_owner)).await.unwrap_or_default()
 }
 
+fn scan_folder(path: &std::path::Path) -> Vec<scan::DetectedService> {
+    let mut found = scan::scan(path);
+    scan::add_shell_langfuse(&mut found, || process::shell_env());
+    found
+}
+
 #[tauri::command]
 async fn scan_workspace(root: String) -> Result<Vec<scan::DetectedService>, String> {
     let path = PathBuf::from(&root);
     if !path.is_dir() {
         return Err(format!("Folder not found: {root}"));
     }
-    tauri::async_runtime::spawn_blocking(move || scan::scan(&path)).await.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || scan_folder(&path)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn inspect_folder(path: String) -> Option<scan::DetectedService> {
     let path = PathBuf::from(path);
-    tauri::async_runtime::spawn_blocking(move || scan::scan(&path).into_iter().find(|s| std::path::Path::new(&s.path) == path)).await.ok().flatten()
+    tauri::async_runtime::spawn_blocking(move || scan_folder(&path).into_iter().find(|s| std::path::Path::new(&s.path) == path)).await.ok().flatten()
 }
 
 #[tauri::command]

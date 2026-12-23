@@ -23,6 +23,12 @@ export interface DetectedService {
   otelEndpoint?: boolean;
   /** `OTEL_SERVICE_NAME` from its own `.env`. */
   otelServiceName?: string | null;
+  /** Its dependencies include the Langfuse SDK. */
+  langfuse?: boolean;
+  /** It has a Langfuse key of its own, in its `.env` or your shell. */
+  langfuseKeys?: boolean;
+  /** The Langfuse address from the same places. */
+  langfuseUrl?: string | null;
 }
 
 /** User edits layered over detection; keyed by service id (its path). */
@@ -39,6 +45,8 @@ export interface ServiceOverride {
   lastPort?: number;
   /** Send its OpenTelemetry traces to Auxin (defaults to on when it uses an SDK). */
   otel?: boolean;
+  /** Receive its Langfuse SDK's traces in Auxin (absent = off). */
+  langfuse?: "receive" | "proxy";
 }
 
 export interface ManualService {
@@ -115,6 +123,11 @@ export interface Service {
   spanName: string;
   /** Started with its trace exporter pointed at Auxin. */
   sendTraces: boolean;
+  /**
+   * Its Langfuse SDK, if it has one. `receive`: started with the SDK pointed at Auxin. `own`: it has
+   * settings of its own (`.env`, your shell or its variables here), so Auxin leaves it alone.
+   */
+  langfuse?: "off" | "receive" | "own";
 }
 
 export interface Runtime {

@@ -100,6 +100,7 @@ export function selectServices(s: State): Service[] {
         spanName: d.otelServiceName || o.name?.trim() || d.name,
         // A service that exports somewhere of its own keeps doing so unless you switch this on.
         sendTraces: o.otel ?? (d.otel === true && d.otelEndpoint !== true),
+        langfuse: langfuseState(d, o),
       };
     });
   return cacheVal;
@@ -365,8 +366,10 @@ export async function startService(id: string): Promise<boolean> {
     runtime: { ...s.runtime, [id]: { ...s.runtime[id], status: "starting", startedAt: Date.now(), code: undefined, error: undefined, port: undefined } },
   }));
   try {
-    const port = svc.sendTraces ? get().otel?.port : null;
-    await api.start({ id, command: svc.command, cwd: svc.cwd, env: withOtelEnv(svc.env, svc.spanName, port ?? null), venv: svc.useVenv ? svc.venv : null });
+    const port = get().otel?.port ?? null;
+    let env = withOtelEnv(svc.env, svc.spanName, svc.sendTraces ? port : null);
+    if (svc.langfuse === "receive") env = withLangfuseEnv(env, svc.spanName, port);
+    await api.start({ id, command: svc.command, cwd: svc.cwd, env, venv: svc.useVenv ? svc.venv : null });
     return true;
   } catch (e) {
     const msg = String(e);
@@ -389,6 +392,41 @@ export function withOtelEnv(env: [string, string][], name: string, port: number 
     ["OTEL_EXPORTER_OTLP_ENDPOINT", `http://127.0.0.1:${port}`],
     ["OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"],
     ["OTEL_SERVICE_NAME", name],
+  ];
+  return [...env, ...add.filter(([k]) => !env.some(([x]) => x === k))];
+}
+
+const LANGFUSE_URLS = ["LANGFUSE_BASE_URL", "LANGFUSE_HOST", "LANGFUSE_BASEURL"];
+const LANGFUSE_KEYS = ["LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"];
+
+function langfuseState(d: DetectedService, o: ServiceOverride): Service["langfuse"] {
+  if (!d.langfuse) return undefined;
+  // An address set here counts as its own too: placeholder keys must not be sent there.
+  const own = d.langfuseKeys || (o.env ?? []).some(([k]) => [...LANGFUSE_URLS, ...LANGFUSE_KEYS].includes(k.trim()));
+  if (own) return "own";
+  return o.langfuse === "receive" ? "receive" : "off";
+}
+
+/**
+ * Points a service's Langfuse SDK at Auxin's receiver, for a service with no Langfuse settings.
+ *
+ * Checked by running Python SDKs 2.60, 3.0, 3.15, 4.18 and 5.3, and JavaScript SDKs 3.39, 4.0,
+ * 4.6, 5.14 and 6.2:
+ * - Current versions of both read LANGFUSE_BASE_URL first. Python 2.60 and 3.0 read only
+ *   LANGFUSE_HOST, and JavaScript 3 (the `langfuse` package) reads only LANGFUSE_BASEURL. All are
+ *   set, because a version that finds none sends to Langfuse's cloud.
+ * - Traces go to <address>/api/public/otel/v1/traces. Python 2 and JavaScript 3 use
+ *   /api/public/ingestion instead, a format Auxin doesn't read.
+ * - Python sends nothing without keys, so it gets placeholders.
+ */
+export function withLangfuseEnv(env: [string, string][], name: string, port: number | null): [string, string][] {
+  if (!port) return env;
+  const add: [string, string][] = [
+    ...LANGFUSE_URLS.map((k): [string, string] => [k, `http://127.0.0.1:${port}`]),
+    ...LANGFUSE_KEYS.map((k): [string, string] => [k, "auxin-placeholder"]),
+    // The SDK exports through OpenTelemetry, so these name its spans and send them soon rather than after 5 s.
+    ["OTEL_SERVICE_NAME", name],
+    ["OTEL_BSP_SCHEDULE_DELAY", "200"],
   ];
   return [...env, ...add.filter(([k]) => !env.some(([x]) => x === k))];
 }
