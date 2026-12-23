@@ -86,7 +86,8 @@ export function endpointOf({ key, label }: Pick<ObservedNode, "key" | "label">):
 const serversIn = (nodes: MapNode[]) => nodes.filter((n) => !n.service && !n.key.endsWith(`@${n.label}`));
 
 function addressesOf(n: MapNode, tech = n.tech): Address[] {
-  const main = parseAddress(n.endpoint, tech);
+  // Discovery names an outside API by its host.
+  const main = parseAddress(n.endpoint ?? (n.key.startsWith("ext:") ? n.label : undefined), tech);
   return [...(main ? [main] : []), ...(n.ports ?? []).map((port) => ({ host: "localhost", port }))];
 }
 
@@ -99,19 +100,19 @@ const only = <T>(list: T[]): T | undefined => (list.length === 1 ? list[0] : und
  * that one: the other can be a node you removed to give it a better name.
  */
 function findKnown(key: string, at: Address | undefined, nodes: MapNode[]): MapNode | undefined {
-  const exact = nodes.find((n) => n.key === key);
+  const exact = nodes.find((n) => n.key === key || n.replaces === key);
   if (!at) return exact;
   const servers = serversIn(nodes);
   const here = servers.filter((n) => isAt(n, at));
   // Containers reach each other by their compose or Kubernetes name, or by their container's own. The name of one
   // you added is only what you call it when you also said where it is.
-  const named = servers.filter((n) => !n.manual || !n.endpoint);
+  const nameOf = (n: MapNode) => n.replaces ?? (n.manual && n.endpoint ? "" : n.key);
   return (
     only(here.filter((n) => n.manual)) ??
     exact ??
     only(here.filter((n) => !n.manual)) ??
-    only(named.filter((n) => isSameHost(n.key.toLowerCase(), at.host))) ??
-    only(named.filter((n) => n.containerName === at.host))
+    only(servers.filter((n) => isSameHost(nameOf(n).toLowerCase(), at.host))) ??
+    only(servers.filter((n) => n.containerName === at.host))
   );
 }
 
@@ -187,6 +188,17 @@ export function currentKey(key: string, nodes: MapNode[]): string {
   const [, tech, endpoint] = /^([^@]+)@(.+:\d+)$/.exec(key) ?? [];
   const others = nodes.filter((n) => !n.manual || n.key === key);
   return (endpoint && findKnown(key, parseAddress(endpoint, tech), others)?.key) || key;
+}
+
+/**
+ * The node you added by hand for one you removed, to give the server a better name: the only one with an address or
+ * name that is that node's and no other's. Never a guess, because these are your edits.
+ */
+export function addedInstead(removed: MapNode, nodes: MapNode[]): MapNode | undefined {
+  const found = nodes.filter((n) => !n.manual);
+  // The same endpoint has the same port, also when neither says which.
+  const techOf = (n: MapNode) => (n.endpoint === removed.endpoint ? removed.tech : undefined);
+  return only(nodes.filter((n) => n.manual && addressesOf(n, techOf(n)).some((at) => findKnown("", at, found) === removed)));
 }
 
 /** Whether it's a cloud service and not one of its queues: a call that lists them, or a message to a phone. */

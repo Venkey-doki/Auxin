@@ -55,7 +55,6 @@ function project() {
   let observed: Observation[] = [];
   let file = emptyTopology();
   const merge = (t = file, seen = observed) => mergeTopology({ root: "/w", services, discovery, observed: seen, file: t, now: Date.parse(NOW) });
-  const known = () => merge({ ...file, removed: [] }).nodes;
   const ends = (link: string) => link.split("→") as [string, string];
   const ran: [string, JourneyTarget][] = [];
 
@@ -67,7 +66,7 @@ function project() {
     /** Requests in which services used servers: "api→redis@localhost:6379". */
     run(...uses: string[]) {
       for (const [from, key] of uses.map(ends)) {
-        const node = targetNode(target(key), known());
+        const node = targetNode(target(key), merge().known);
         observed = [...observed, { from, to: node.key, source: "otel", detail: "", lastSeen: NOW, node }];
         ran.push([from, target(key)]);
       }
@@ -101,10 +100,13 @@ function project() {
       const links = edges.map(edgeKey);
       // It makes no difference in which order runs showed them.
       expect(merge(file, [...observed].reverse()).edges.map(edgeKey)).toEqual(links);
-      // A flow's map lights the node that the project map links to.
-      const everything = known();
-      const all = merge({ ...file, removed: [] }).edges.map(edgeKey);
-      for (const [from, t] of ran) expect(all).toContain(`${from}→${resolveTarget(t, everything)}`);
+      // A flow's map lights the node that the project map links to, or one you removed.
+      const everything = merge({ ...file, removed: file.removed.filter((k) => !k.includes("→")) });
+      for (const [from, t] of ran) {
+        const to = resolveTarget(t, everything.known);
+        if (everything.nodes.some((n) => n.key === to)) expect(everything.edges.map(edgeKey)).toContain(`${from}→${to}`);
+        else expect(file.removed).toContain(to);
+      }
       return { nodes: nodes.filter((n) => !n.service).map((n) => n.key), links };
     },
   };
@@ -341,6 +343,72 @@ describe("what you removed", () => {
     p.remove("main-cache");
     p.bringBack(key);
     expect(p.map).toEqual({ nodes: [key], links: [`api→${key}`, `worker→${key}`] });
+  });
+
+  it("a server you add by hand instead has every link: from files, and from runs by each of its names", () => {
+    const file = env("redis@localhost:6379");
+    const compose = container("rabbitmq", "rabbitmq", [15672, 5672], "my-rabbit");
+    const k8s = container("cache", "redis");
+    // Without a port, as mongodb+srv:// URLs are.
+    const atlas = env("mongodb@cluster0.ab1cd.mongodb.net");
+    for (const [node, endpoint, uses] of [
+      [file, "localhost:6379", ["worker→redis@127.0.0.1:6379"]],
+      [atlas, "cluster0.ab1cd.mongodb.net", ["worker→mongodb@atlas-x1-shard-00-01.ab1cd.mongodb.net:27017"]],
+      // The map shows its first port, which is the admin page's.
+      [compose, "localhost:15672", ["worker→rabbitmq@localhost:5672"]],
+      [compose, "localhost:5672", ["worker→rabbitmq@rabbitmq:5672", "web→rabbitmq@my-rabbit:5672"]],
+      [k8s, "cache:6379", ["worker→redis@cache.default.svc.cluster.local:6379", "web→redis"]],
+    ] as const) {
+      const p = project();
+      p.files([node], [`api→${node.key}`]);
+      p.run(...uses);
+      p.remove(node.key);
+      p.add("Main", node.kind, endpoint);
+      const links = ["api→main", ...uses.map((u) => u.replace(/→.*/, "→main"))].sort();
+      expect(p.map).toEqual({ nodes: ["main"], links });
+      // It can go like any other.
+      p.remove("main");
+      expect(p.map).toEqual({ nodes: [], links: [] });
+    }
+  });
+
+  it("an outside API you add by hand instead has its links", () => {
+    const stripe: Found = { key: "ext:api.stripe.com", kind: "external", label: "api.stripe.com", evidence: evidence("env") };
+    const p = project();
+    p.files([stripe], ["api→ext:api.stripe.com"]);
+    p.remove("ext:api.stripe.com");
+    p.add("Stripe", "external", "api.stripe.com");
+    expect(p.map).toEqual({ nodes: ["stripe"], links: ["api→stripe"] });
+    p.run("worker→ext:api.stripe.com");
+    expect(p.map).toEqual({ nodes: ["stripe"], links: ["api→stripe", "worker→stripe"] });
+  });
+
+  it("a link you removed before stays removed when you add its server by hand instead", () => {
+    const p = project();
+    p.files([container("cache", "redis", [6379])], ["api→cache", "worker→cache"]);
+    p.remove("api→cache");
+    p.remove("cache");
+    p.add("Main cache", "cache", "localhost:6379");
+    expect(p.map).toEqual({ nodes: ["main-cache"], links: ["worker→main-cache"] });
+    // It was the file's. A run does show this one.
+    p.run("api→redis@localhost:6379");
+    expect(p.map.links).toEqual(["api→main-cache", "worker→main-cache"]);
+  });
+
+  it("one you added isn't what you removed when nothing says so, or when it can be two", () => {
+    for (const [files, name, endpoint] of [
+      // You didn't say where it is.
+      [[container("cache", "redis", [6379])], "Redis", undefined],
+      [[container("cache", "redis", [6379])], "Main cache", "10.0.0.5:6379"],
+      [[container("cache", "redis", [6379]), container("cache-test", "redis", [6379])], "Main cache", "localhost:6379"],
+    ] as const) {
+      const p = project();
+      p.files([...files], ["api→cache"]);
+      p.run("worker→redis@cache:6379");
+      p.remove("cache");
+      p.add(name, "cache", endpoint);
+      expect(p.map.links).toEqual([]);
+    }
   });
 
   it("a removal goes by the name on the map, so a renamed container is shown again", () => {

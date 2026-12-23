@@ -199,7 +199,7 @@ export function recordObserved(root: string, found: Omit<Observation, "lastSeen"
 export function knownNodes(): MapNode[] {
   const { root, file, observed, discovery } = get();
   if (!root) return [];
-  return mergeTopology({ root, services: selectServices(useStore.getState()), discovery, observed, file: { ...file, removed: [] } }).nodes;
+  return mergeTopology({ root, services: selectServices(useStore.getState()), discovery, observed, file }).known;
 }
 
 /** The merged map for the active workspace. */
@@ -210,7 +210,7 @@ export function useTopology() {
   const observed = useMap((s) => s.observed);
   const discovery = useMap((s) => s.discovery);
   return useMemo(
-    () => (root ? mergeTopology({ root, services, discovery, observed, file }) : { nodes: [], edges: [] }),
+    () => (root ? mergeTopology({ root, services, discovery, observed, file }) : { nodes: [], edges: [], known: [] }),
     [root, services, discovery, observed, file],
   );
 }
