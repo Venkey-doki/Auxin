@@ -8,9 +8,9 @@
  *   databases, caches and queues in their spans);
  * - your edits, saved in `.auxin/topology.json` and shared through git: links you
  *   added or kept, things you removed, nodes you added, and positions.
- * Your edits always win: a removed link stays removed however often it's found again.
+ * Your edits always win: what you removed stays removed however often it's found again under that name.
  */
-import { currentKey, endpointOf, isSeenOnly, sameNode } from "../flows/targets";
+import { addedInstead, currentKey, endpointOf, isSeenOnly, sameNode } from "../flows/targets";
 import type { Service } from "../lib/types";
 
 export type NodeKind = "service" | "frontend" | "database" | "cache" | "queue" | "external";
@@ -31,8 +31,18 @@ export interface Evidence {
 
 /** What the backend found (`discover_topology`). Service nodes come from the service list instead. */
 export interface Discovery {
-  nodes: { key: string; kind: NodeKind; label: string; tech?: string | null; endpoint?: string | null; ports?: number[]; evidence: Evidence[] }[];
-  edges: { from: string; to: string; kind: EdgeKind; evidence: Evidence[] }[];
+  nodes: {
+    key: string;
+    kind: NodeKind;
+    label: string;
+    tech?: string | null;
+    endpoint?: string | null;
+    ports?: number[];
+    containerName?: string;
+    evidence: Evidence[];
+  }[];
+  /** `written`: the keys `to` would have by the names that files give this machine, such as `redis@127.0.0.1:6379`. */
+  edges: { from: string; to: string; kind: EdgeKind; evidence: Evidence[]; written?: string[] }[];
 }
 
 export interface Observation {
@@ -51,7 +61,7 @@ export interface TopologyFile {
   nodes: { key: string; kind: NodeKind; label: string; endpoint?: string }[];
   /** Links you added, or kept from what was found. */
   edges: { from: string; to: string; kind: EdgeKind }[];
-  /** Keys you removed: `a→b` for links, a node key for nodes. Never shown again. */
+  /** Keys you removed: `a→b` for links, a node key for nodes. Nothing with that key is shown again. */
   removed: string[];
   positions: Record<string, { x: number; y: number }>;
 }
@@ -64,6 +74,12 @@ export interface MapNode {
   endpoint?: string;
   /** Every port its container publishes on this machine. */
   ports?: number[];
+  /** What compose calls its container, when that isn't the key. */
+  containerName?: string;
+  /** For one you added: the key of the node you removed, which is the same server. */
+  replaces?: string;
+  /** For a server on this machine: the keys it had when each name of the machine made a node of its own. */
+  savedAs?: string[];
   /** For service nodes: the workspace service it is. */
   service?: Service;
   manual: boolean;
@@ -142,6 +158,18 @@ export function addObserved(list: Observation[], more: Observation[]): Observati
   return next.length === list.length && next.every((o, i) => o === list[i]) ? list : next;
 }
 
+/** The keys by which `topology.json` can still have a node or link, by the key it has now. */
+function savedKeys(discovery: Discovery | null): Map<string, string[]> {
+  const saved = new Map<string, string[]>();
+  const add = (key: string, old: string) => saved.set(key, [...(saved.get(key) ?? []), old]);
+  for (const { from, to, written = [] } of discovery?.edges ?? [])
+    for (const old of written) {
+      add(to, old);
+      add(edgeKey({ from, to }), edgeKey({ from, to: old }));
+    }
+  return saved;
+}
+
 export function mergeTopology(input: {
   root: string;
   services: Service[];
@@ -149,10 +177,16 @@ export function mergeTopology(input: {
   observed: Observation[];
   file: TopologyFile;
   now?: number;
-}): { nodes: MapNode[]; edges: MapEdge[] } {
+}): {
+  nodes: MapNode[];
+  edges: MapEdge[];
+  /** The nodes, and those you removed: what a run shows is matched to these, so that it isn't added twice. */
+  known: MapNode[];
+} {
   const { root, services, discovery, observed, file } = input;
   const now = input.now ?? Date.now();
   const nodes = new Map<string, MapNode>();
+  const saved = savedKeys(discovery);
 
   for (const svc of services) {
     const key = serviceKey(svc, root);
@@ -174,21 +208,35 @@ export function mergeTopology(input: {
         tech: n.tech ?? undefined,
         endpoint: n.endpoint ?? undefined,
         ports: n.ports,
+        containerName: n.containerName,
+        savedAs: saved.get(n.key),
         manual: false,
         evidence: [...n.evidence],
       });
   }
-  // Your edits name a server that a run showed by its address. Discovery can find the same one under another name.
+  // You can have kept a server by its address. Discovery can find the same one under another name.
   const found = [...nodes.values()];
   const rename = (key: string) => currentKey(key, found);
-  const renameEnds = (link: string) => link.split("→").map(rename).join("→");
   for (const n of file.nodes) {
     if (!nodes.has(rename(n.key))) nodes.set(n.key, { ...n, manual: true, evidence: [{ source: "manual", confidence: "manual", detail: "Added by you" }] });
   }
-  const removed = new Set(file.removed.flatMap((k) => [k, renameEnds(k)]));
+  const removed = new Set(file.removed);
+  // Not when files also have it by a name you didn't remove: that was another one, and yours may have been a duplicate.
+  for (const [key, old] of saved) if (old.every((k) => removed.has(k))) removed.add(key);
+  // Only the node with that name, unless you kept it since. One that a file shows under another name is not what you
+  // removed, even when it has the same address: you may have removed a duplicate of it.
+  const isGone = (key: string) => removed.has(key) && !file.nodes.some((n) => rename(n.key) === key);
+  // One you added by hand instead of a node you removed is the same server, so it gets all that is known about it.
+  const all = [...nodes.values()];
+  for (const n of all) {
+    const yours = !n.manual && isGone(n.key) && addedInstead(n, all);
+    if (!yours) continue;
+    nodes.delete(n.key);
+    nodes.set(yours.key, { ...yours, tech: n.tech, ports: n.ports, containerName: n.containerName, replaces: n.key });
+  }
   // Runs name a server by its address. Matched to the nodes above before removals, so that one you
   // removed is recognised instead of coming back under another name.
-  const known = [...nodes.values()];
+  const named = [...nodes.values()];
   // Some libraries don't tell the address. Those come last, to be matched to the servers that others named.
   const isVague = (o: Observation) => !!o.node && !endpointOf(o.node);
   const recent = observed
@@ -198,18 +246,17 @@ export function mergeTopology(input: {
   const seen = recent.flatMap((o) => {
     const evidence: Evidence = { source: o.source, confidence: "observed", detail: o.detail, lastSeen: o.lastSeen };
     if (!o.node) return { from: o.from, to: o.to, evidence };
-    const to = sameNode(o.node, isVague(o) ? [...nodes.values()] : known, servers)?.key ?? o.node.key;
+    const to = sameNode(o.node, isVague(o) ? [...nodes.values()] : named, servers)?.key ?? o.node.key;
     const { kind, label, tech } = o.node;
     if (!nodes.has(to)) nodes.set(to, { key: to, kind, label, tech, endpoint: endpointOf(o.node), manual: false, evidence: [] });
     nodes.get(to)!.evidence.push(evidence);
-    // What you removed isn't back either when a guess now takes it for another server.
-    return removed.has(o.to) || removed.has(edgeKey(o)) ? [] : [{ from: o.from, to, evidence }];
+    // A link you removed when its server went by its address stays removed now that a file gives it another name.
+    // When a file has a node with that address for its key, you removed the link to that one, not to one you added.
+    const isRemoved = removed.has(edgeKey(o)) && !found.some((n) => n.key === o.to);
+    return isRemoved ? [] : [{ from: o.from, to, evidence }];
   });
-  for (const k of file.removed) {
-    const now = renameEnds(k);
-    // It stays if you kept it by another of its addresses.
-    if (!file.nodes.some((n) => n.key === k || (now !== k && rename(n.key) === now))) nodes.delete(now);
-  }
+  const known = [...nodes.values()].sort((a, b) => a.key.localeCompare(b.key));
+  for (const key of removed) if (isGone(key)) nodes.delete(key);
 
   const edges = new Map<string, MapEdge>();
   const add = (from: string, to: string, kind: EdgeKind, evidence: Evidence[]) => {
@@ -221,14 +268,11 @@ export function mergeTopology(input: {
       if (cur.kind === "other" || cur.kind === "http") cur.kind = kind === "other" ? cur.kind : kind;
     } else edges.set(k, { from, to, kind, confidence: "inferred", evidence: [...evidence] });
   };
-  for (const e of discovery?.edges ?? []) add(e.from, e.to, e.kind, e.evidence);
+  const shown = (key: string) => known.find((n) => n.replaces === key)?.key ?? key;
+  // Checked here too, because a link you removed doesn't come back with the node you added instead.
+  for (const e of discovery?.edges ?? []) if (!removed.has(edgeKey(e))) add(shown(e.from), shown(e.to), e.kind, e.evidence);
   for (const o of seen) add(o.from, o.to, kindTo(nodes.get(o.to)?.kind), [o.evidence]);
-  for (const e of file.edges) {
-    const [from, to] = [rename(e.from), rename(e.to)];
-    // One you removed since is only listed as removed by its new name; the file still has the old one.
-    if ((from !== e.from || to !== e.to) && file.removed.includes(edgeKey({ from, to }))) continue;
-    add(from, to, e.kind, [{ source: "manual", confidence: "manual", detail: "Added or kept by you" }]);
-  }
+  for (const e of file.edges) add(rename(e.from), rename(e.to), e.kind, [{ source: "manual", confidence: "manual", detail: "Added or kept by you" }]);
 
   for (const e of edges.values()) {
     e.confidence = CONFIDENCE_ORDER.find((c) => e.evidence.some((x) => x.confidence === c)) ?? "inferred";
@@ -236,8 +280,9 @@ export function mergeTopology(input: {
   // A link you removed stays gone, unless you added it back yourself afterwards.
   const kept = [...edges.values()].filter((e) => !removed.has(edgeKey(e)) || e.confidence === "manual");
   return {
-    nodes: [...nodes.values()].sort((a, b) => a.key.localeCompare(b.key)),
+    nodes: known.filter((n) => nodes.has(n.key)),
     edges: kept.sort((a, b) => edgeKey(a).localeCompare(edgeKey(b))),
+    known,
   };
 }
 
@@ -266,21 +311,24 @@ export function keepEdge(t: TopologyFile, from: string, to: string, kind: EdgeKi
   };
 }
 
-export function removeEdge(t: TopologyFile, from: string, to: string): TopologyFile {
+/** Removes a link. With the map's `nodes`, also when you kept it while its server had another name. */
+export function removeEdge(t: TopologyFile, from: string, to: string, nodes: MapNode[] = []): TopologyFile {
   const k = edgeKey({ from, to });
-  return { ...t, edges: t.edges.filter((e) => edgeKey(e) !== k), removed: t.removed.includes(k) ? t.removed : [...t.removed, k] };
+  const shownAs = (e: { from: string; to: string }) => edgeKey({ from: currentKey(e.from, nodes), to: currentKey(e.to, nodes) });
+  return { ...t, edges: t.edges.filter((e) => shownAs(e) !== k), removed: t.removed.includes(k) ? t.removed : [...t.removed, k] };
 }
 
 export function addNode(t: TopologyFile, node: TopologyFile["nodes"][number]): TopologyFile {
   return { ...t, nodes: [...t.nodes.filter((n) => n.key !== node.key), node], removed: t.removed.filter((r) => r !== node.key) };
 }
 
-/** Removes a node and every link you added to or from it. */
-export function removeNode(t: TopologyFile, key: string): TopologyFile {
+/** Removes a node and every link you added to or from it. With the map's `nodes`, also what you kept under another of its names. */
+export function removeNode(t: TopologyFile, key: string, nodes: MapNode[] = []): TopologyFile {
+  const isIt = (k: string) => currentKey(k, nodes) === key;
   return {
     ...t,
-    nodes: t.nodes.filter((n) => n.key !== key),
-    edges: t.edges.filter((e) => e.from !== key && e.to !== key),
+    nodes: t.nodes.filter((n) => !isIt(n.key)),
+    edges: t.edges.filter((e) => !isIt(e.from) && !isIt(e.to)),
     removed: t.removed.includes(key) ? t.removed : [...t.removed, key],
   };
 }

@@ -236,13 +236,13 @@ describe("what a request used, on the map", () => {
   });
 
   it("is the node the project map links to, also when that is a guess", () => {
-    const cache = { ...redis("cache", "localhost:6379"), evidence: [{ source: "compose" as const, confidence: "declared" as const, detail: "" }] };
-    const own = "redis@my-redis:6379";
+    // Its port on this machine isn't known.
+    const cache = { ...redis("cache"), evidence: [{ source: "compose" as const, confidence: "declared" as const, detail: "" }] };
     act(() => {
       useMap.setState({ observed: [], discovery: { nodes: [cache], edges: [] } });
-      recordObserved("/w", [seen("gw", own, "cache", "redis"), seen("worker", "redis@localhost:6380", "cache", "redis")]);
+      recordObserved("/w", [seen("gw", "redis@localhost:6379", "cache", "redis"), seen("worker", "redis@cache:6379", "cache", "redis")]);
     });
-    used("a", { spans: [server, { ...get, attributes: Object.entries({ "db.system": "redis", "server.address": "my-redis" }) }], journeyState: "done" });
+    used("a", { spans: [server, get], journeyState: "done" });
     expect(cards()).toEqual(["gw", "worker", "cache"]);
     expect(links()).toContain("gw to cache");
   });
@@ -281,6 +281,18 @@ describe("what a request used, on the map", () => {
     expect(host.textContent).toContain("gwredisSeen at runtime");
     click([...host.querySelectorAll("button")].find((b) => b.textContent.trim() === "Keep link")!);
     expect(useMap.getState().file).toMatchObject({ nodes: [{ key: "redis@localhost:6379" }], edges: [{ from: "gw", to: "redis@localhost:6379" }] });
+  });
+
+  it("a link you kept can be removed here under the name that a file gave its server since", () => {
+    const kept = { nodes: [{ key: "redis@localhost:6379", kind: "cache" as const, label: "redis", endpoint: "localhost:6379" }] };
+    const edges = [{ from: "gw", to: "redis@localhost:6379", kind: "cache" as const }];
+    act(() => useMap.setState({ file: { ...emptyTopology(), ...kept, edges }, discovery: { nodes: [redis("cache", "localhost:6379")], edges: [] } }));
+    used("a", { spans: [server, get], journeyState: "done" });
+    const click = (el: Element) => act(() => void el.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    click(host.querySelector('[aria-label^="gw to cache"]')!);
+    click([...host.querySelectorAll("button")].find((b) => b.textContent.trim() === "Remove")!);
+    expect(links()).not.toContain("gw to cache");
+    expect(useMap.getState().file).toMatchObject({ edges: [], removed: ["gw→cache"] });
   });
 
   it("tells a server from a service of the flow with the same name", () => {

@@ -1,7 +1,14 @@
 /**
  * Which node of the project map a journey step's target is. The same server goes by several
- * names (localhost, 127.0.0.1, its container's name), so a node that is on the map already is
- * looked for before a new one is made up. Pure, so every rule is testable.
+ * names (localhost, 127.0.0.1, its container's name), so it is, in this order:
+ *
+ * 1. the only node with its address or name (`findKnown`). This is certain.
+ * 2. the only node that it can be, if no other server can be that node too (`guess`). Made anew
+ *    each time and never saved.
+ * 3. a node of its own. Two addresses are two servers: a server that is shown twice does less
+ *    harm than one that is missing.
+ *
+ * Pure, so every rule is testable; src/map/same-server.test.ts plays them through.
  */
 import type { MapNode, Observation } from "../map/model";
 import { QUEUES, type JourneyTarget } from "./journey";
@@ -44,11 +51,6 @@ function parseAddress(endpoint: string | undefined, tech: string | undefined): A
   return address(host, Number(port), tech);
 }
 
-const isIp = (host: string) => /^[\d.]+$|:/.test(host);
-
-/** A container's name, or a Kubernetes service's full one. Any other name with a dot is a server's, elsewhere. */
-const isContainerName = (host: string) => host !== "localhost" && !isIp(host) && (!host.includes(".") || /\.svc(\.cluster\.local)?$/.test(host));
-
 /** Whether two names are one host: the full name of a Kubernetes service starts with its short one. */
 function isSameHost(a: string, b: string): boolean {
   const [short, long] = a.length < b.length ? [a, b] : [b, a];
@@ -84,38 +86,47 @@ export function endpointOf({ key, label }: Pick<ObservedNode, "key" | "label">):
 const serversIn = (nodes: MapNode[]) => nodes.filter((n) => !n.service && !n.key.endsWith(`@${n.label}`));
 
 function addressesOf(n: MapNode, tech = n.tech): Address[] {
-  const main = parseAddress(n.endpoint, tech);
+  // Discovery names an outside API by its host.
+  const main = parseAddress(n.endpoint ?? (n.key.startsWith("ext:") ? n.label : undefined), tech);
   return [...(main ? [main] : []), ...(n.ports ?? []).map((port) => ({ host: "localhost", port }))];
 }
 
 const isAt = (n: MapNode, at: Address) => addressesOf(n).some((its) => its.host === at.host && its.port === at.port);
 
-/** The node with this key, or the one with its address. */
+const only = <T>(list: T[]): T | undefined => (list.length === 1 ? list[0] : undefined);
+
+/**
+ * The node with this key, or the only one with its address or name. If you added one with that address, it's
+ * that one: the other can be a node you removed to give it a better name.
+ */
 function findKnown(key: string, at: Address | undefined, nodes: MapNode[]): MapNode | undefined {
-  const exact = nodes.find((n) => n.key === key);
-  if (exact || !at) return exact;
+  const exact = nodes.find((n) => n.key === key || n.replaces === key);
+  if (!at) return exact;
   const servers = serversIn(nodes);
+  const here = servers.filter((n) => isAt(n, at));
+  // Containers reach each other by their compose or Kubernetes name, or by their container's own. The name of one
+  // you added is only what you call it when you also said where it is.
+  const nameOf = (n: MapNode) => n.replaces ?? (n.manual && n.endpoint ? "" : n.key);
   return (
-    servers.find((n) => isAt(n, at)) ??
-    // Containers reach each other by their compose or Kubernetes name.
-    servers.find((n) => isSameHost(n.key.toLowerCase(), at.host))
+    only(here.filter((n) => n.manual)) ??
+    exact ??
+    only(here.filter((n) => !n.manual)) ??
+    only(servers.filter((n) => isSameHost(nameOf(n).toLowerCase(), at.host))) ??
+    only(servers.filter((n) => n.containerName === at.host))
   );
 }
 
 /** Whether only runs showed this node: no file has it, and you didn't add it. */
 export const isSeenOnly = ({ evidence }: MapNode) => evidence.length > 0 && evidence.every((e) => e.confidence === "observed");
 
-/** Whether a server at this address can be the node. Two different addresses are two servers, except a container's. */
+/** Whether a server at this address can be the node, when it isn't certain. */
 function canBe(n: MapNode, at: Address, tech: string | undefined): boolean {
   // Otherwise the order in which runs showed two servers would decide whether they are one.
   if (isSeenOnly(n)) return false;
   const its = addressesOf(n, tech);
-  if (its.some((x) => isSame(x, at))) return true;
-  // You didn't say where the one you added is.
-  if (n.manual) return !its.length;
-  // Other containers can know one by a name that no file tells, and it can have a port on this machine
-  // that discovery couldn't read. A node with its address in the key isn't known to be a container.
-  return !n.key.includes("@") && (isContainerName(at.host) || (at.host === "localhost" && !its.length));
+  if (its.length) return its.some((x) => isSame(x, at));
+  // You didn't say where the one you added is, and a container can have a port here that discovery couldn't read.
+  return n.manual || at.host === "localhost";
 }
 
 /**
@@ -123,18 +134,21 @@ function canBe(n: MapNode, at: Address, tech: string | undefined): boolean {
  * that node too: at most one of them is, and nothing says which.
  */
 function guess(node: ObservedNode, at: Address | undefined, nodes: MapNode[], seen: ObservedNode[]): MapNode | undefined {
-  const alike = serversIn(nodes).filter((n) => {
-    if (at && !canBe(n, at, node.tech)) return false;
-    if (n.tech) return n.tech === node.tech;
-    // Nodes you added and images discovery doesn't know have only a name.
-    const name = n.label.toLowerCase();
-    return name === node.tech || (n.kind === node.kind && name === node.label.toLowerCase());
-  });
-  if (alike.length !== 1) return undefined;
-  const [it] = alike;
+  const it = only(
+    serversIn(nodes).filter((n) => {
+      if (at && !canBe(n, at, node.tech)) return false;
+      if (n.tech) return n.tech === node.tech;
+      // Nodes you added and images discovery doesn't know have only a name.
+      const name = n.label.toLowerCase();
+      return name === node.tech || (n.kind === node.kind && name === node.label.toLowerCase());
+    }),
+  );
+  if (!it) return undefined;
   const isRival = (other: ObservedNode | MapNode) => {
     const its = other.key.startsWith(`${node.tech}@`) ? parseAddress(endpointOf(other), node.tech) : undefined;
-    return !!at && !!its && !isSame(its, at) && !isAt(it, its) && canBe(it, its, node.tech);
+    if (!at || !its || isSame(its, at) || !canBe(it, its, node.tech)) return false;
+    // One that is known to be a node, this or another, takes nothing away.
+    return (findKnown(other.key, its, nodes)?.key ?? other.key) === other.key;
   };
   return nodes.some(isRival) || seen.some(isRival) ? undefined : it;
 }
@@ -166,13 +180,25 @@ export function sameNode(node: ObservedNode, nodes: MapNode[], seen: ObservedNod
 }
 
 /**
- * The key that the server in `key` has among `nodes`. One you kept or removed goes by its address until
- * discovery finds that address under a name. Never a guess, because these are your edits.
+ * The key that a server you kept has among `nodes`: its address, until a file gives that address a name.
+ * Never a guess, nor one you added, because these are your edits.
  */
 export function currentKey(key: string, nodes: MapNode[]): string {
   // Without a port it can be the name of a queue instead of an address.
   const [, tech, endpoint] = /^([^@]+)@(.+:\d+)$/.exec(key) ?? [];
-  return (endpoint && findKnown(key, parseAddress(endpoint, tech), nodes)?.key) || key;
+  const others = nodes.filter((n) => !n.manual || n.key === key);
+  return (endpoint && findKnown(key, parseAddress(endpoint, tech), others)?.key) || key;
+}
+
+/**
+ * The node you added by hand for one you removed, to give the server a better name: the only one with an address or
+ * name that is that node's and no other's. Never a guess, because these are your edits.
+ */
+export function addedInstead(removed: MapNode, nodes: MapNode[]): MapNode | undefined {
+  const found = nodes.filter((n) => !n.manual);
+  // The same endpoint has the same port, also when neither says which.
+  const techOf = (n: MapNode) => (n.endpoint === removed.endpoint ? removed.tech : undefined);
+  return only(nodes.filter((n) => n.manual && addressesOf(n, techOf(n)).some((at) => findKnown("", at, found) === removed)));
 }
 
 /** Whether it's a cloud service and not one of its queues: a call that lists them, or a message to a phone. */
