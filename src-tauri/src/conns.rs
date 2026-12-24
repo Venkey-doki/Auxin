@@ -1,6 +1,7 @@
 //! What the services' processes have open, asked of the system: which ports they listen on, and
 //! (sampled with `lsof` during a flow) which TCP connections they hold to each other.
 
+use crate::process::without_window;
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::Path;
@@ -154,7 +155,7 @@ fn run(program: &str, args: &[&str]) -> Option<(bool, String)> {
 /// Runs a program with a hard timeout. Whether it succeeded, and what it printed; None when it is missing,
 /// fails to start, or hangs. `lsof` calls it a failure when nothing matches.
 fn output(command: &mut Command, timeout: Duration) -> Option<(bool, String)> {
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut child = without_window(command).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     // Drain on a thread so a large listing can't fill the pipe while we wait on the timer.
     let (tx, rx) = mpsc::channel();

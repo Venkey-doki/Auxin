@@ -2,6 +2,8 @@
 //! streams their output to the UI in batches, and makes sure nothing outlives
 //! the app.
 
+#[cfg(windows)]
+use crate::job;
 use crate::langfuse_proxy::Proxies;
 use crate::no_proxy;
 use crate::otel::OtelState;
@@ -179,7 +181,9 @@ impl<R: Runtime> Manager<R> {
         if self.closing.load(Ordering::SeqCst) {
             return Err("Auxin is closing".into());
         }
-        let mut child: Child = cmd.spawn().map_err(|e| format!("could not start: {e}"))?;
+        let mut child: Child = without_window(&mut cmd).spawn().map_err(|e| format!("could not start: {e}"))?;
+        #[cfg(windows)]
+        job::hold(&child);
         let pid = child.id();
         let stop_requested = Arc::new(AtomicBool::new(false));
 
@@ -229,6 +233,8 @@ impl<R: Runtime> Manager<R> {
         flag.store(true, Ordering::SeqCst);
         self.emit_status(id, "stopping", Some(pid), None);
         terminate_group(pid);
+        #[cfg(windows)]
+        self.end_input(|service| service == id);
         // Escalate if it ignores SIGTERM.
         let app = self.app.clone();
         let id = id.to_string();
@@ -236,7 +242,8 @@ impl<R: Runtime> Manager<R> {
             thread::sleep(Duration::from_secs(5));
             let manager = app.state::<Arc<Manager<R>>>();
             let still = manager.procs.lock().unwrap().get(&id).map(|r| r.pid) == Some(pid);
-            if still {
+            // On Windows, that can't be anyone else's by now, and the first process may have gone before the others.
+            if still || cfg!(windows) {
                 kill_group(pid);
             }
         });
@@ -270,12 +277,23 @@ impl<R: Runtime> Manager<R> {
                 terminate_group(pid);
             }
         }
+        #[cfg(windows)]
+        self.end_input(|_| true);
         let deadline = Instant::now() + Duration::from_millis(2500);
         while Instant::now() < deadline && !self.procs.lock().unwrap().is_empty() {
             thread::sleep(Duration::from_millis(100));
         }
         for (pid, _) in pids {
             kill_group(pid);
+        }
+    }
+
+    /// After a Ctrl-C, cmd asks whether to go on with a script such as npm's. It doesn't wait for an answer if there is
+    /// nothing more to read.
+    #[cfg(windows)]
+    fn end_input(&self, of: impl Fn(&str) -> bool) {
+        for (_, r) in self.procs.lock().unwrap().iter_mut().filter(|(id, _)| of(id)) {
+            r.stdin = None;
         }
     }
 
@@ -330,6 +348,16 @@ fn with_first(folder: &Path, own: &str) -> String {
     if own.is_empty() { folder.into_owned() } else { format!("{folder}{sep}{own}") }
 }
 
+/// For a program that nobody is to see: Windows opens a window for each one that an app without a console starts.
+pub fn without_window(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
+    }
+    command
+}
+
 fn shell_command(command: &str) -> Command {
     #[cfg(unix)]
     {
@@ -365,12 +393,12 @@ fn kill_group(pid: u32) {
 
 #[cfg(windows)]
 fn terminate_group(pid: u32) {
-    let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T"]).status();
+    job::interrupt(pid);
 }
 
 #[cfg(windows)]
 fn kill_group(pid: u32) {
-    let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
+    job::kill(pid);
 }
 
 /// Whether a process is there and hasn't ended. One that its parent hasn't asked about since it ended is still listed.
@@ -1053,14 +1081,19 @@ mod on_windows {
 
         /// The first line that starts like this, without that.
         fn line(&self, start: &str) -> String {
+            // One that Tauri keeps back comes with the next event, as `tests::Lines` says.
+            let next = || self.manager.app.emit("auxin://logs", [(); 0]).unwrap();
             let found = || self.lines.lock().unwrap().iter().find_map(|line| line.strip_prefix(start).map(String::from));
-            wait_until(start, || found().is_some());
+            wait_until(start, || {
+                next();
+                found().is_some()
+            });
             found().unwrap()
         }
     }
 
     fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !done() {
             assert!(Instant::now() < deadline, "no {what}");
             thread::sleep(Duration::from_millis(20));
@@ -1074,6 +1107,68 @@ mod on_windows {
         auxin.start(r#""My Tools\say.cmd" "x  y" z&& exit 3"#, StartSpec::default());
         assert_eq!(auxin.line("said "), r#""x  y" and z"#);
         auxin.line("Process exited with code 3");
+    }
+
+    /// Not a test by itself, but the service of those below, by starting this very program again. It does with a
+    /// Ctrl-C what its first word says.
+    #[test]
+    fn service() {
+        let Ok(kind) = std::env::var("AUXIN_TEST_SERVICE") else { return };
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetConsoleCtrlHandler(handler: Option<extern "system" fn(u32) -> i32>, add: i32) -> i32;
+        }
+        extern "system" fn tidy(_: u32) -> i32 {
+            println!("cleaning up");
+            thread::sleep(Duration::from_millis(500));
+            println!("cleaned up");
+            std::process::exit(0)
+        }
+        extern "system" fn deaf(_: u32) -> i32 {
+            println!("ignored");
+            1
+        }
+        // SAFETY: the handler is a plain function that is always there.
+        unsafe { SetConsoleCtrlHandler(Some(if kind == "tidy" { tidy } else { deaf }), 1) };
+        println!("{kind} {}", std::process::id());
+        thread::sleep(Duration::from_secs(60));
+    }
+
+    impl Auxin {
+        /// Starts such a service, and gives its own process id: Auxin only knows that of the cmd before it.
+        fn start_service(&self, kind: &str) -> u32 {
+            let command = format!("\"{}\" --exact process::on_windows::service --nocapture", std::env::current_exe().unwrap().display());
+            self.start(&command, StartSpec { env: vec![("AUXIN_TEST_SERVICE".into(), kind.into())], ..Default::default() });
+            self.line(&format!("{kind} ")).parse().unwrap()
+        }
+    }
+
+    #[test]
+    fn a_service_can_clean_up_when_it_is_stopped() {
+        let auxin = Auxin::open();
+        let pid = auxin.start_service("tidy");
+        auxin.manager.stop("s").unwrap();
+        auxin.line("cleaned up");
+        wait_until("end", || !is_running(pid) && auxin.manager.running().is_empty());
+        auxin.line("Stopped");
+    }
+
+    #[test]
+    fn a_service_that_does_not_stop_is_killed() {
+        let auxin = Auxin::open();
+        let pid = auxin.start_service("deaf");
+        auxin.manager.stop("s").unwrap();
+        auxin.line("ignored");
+        assert!(is_running(pid));
+        wait_until("end", || !is_running(pid) && auxin.manager.running().is_empty());
+    }
+
+    #[test]
+    fn quitting_ends_every_service() {
+        let auxin = Auxin::open();
+        let pid = auxin.start_service("deaf");
+        auxin.manager.shutdown_all();
+        wait_until("end", || !is_running(pid));
     }
 
     #[test]

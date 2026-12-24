@@ -6,6 +6,8 @@ mod control_tests;
 mod deps;
 mod http;
 mod install_cli;
+#[cfg(windows)]
+mod job;
 mod langfuse_proxy;
 mod netpolicy;
 mod no_proxy;
@@ -358,6 +360,10 @@ fn open_in_editor(path: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    if job::only_interrupts() {
+        return;
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
