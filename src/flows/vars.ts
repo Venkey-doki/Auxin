@@ -134,8 +134,12 @@ export function valuesInClear({ url, headers, body }: { url: string; headers: [s
     const isCount = /tokens/i.test(name) && /^\d+$/.test(value);
     if (SENSITIVE_KEY.test(name) && literal(value) && !isCount) names.add(name);
   };
-  // Text that is no form can end up in a name, so only what looks like one counts.
-  const lookInForm = (text: string) => new URLSearchParams(text).forEach((value, name) => /^[\w.[\]$-]+$/.test(name) && look(name, value));
+  const lookInForm = (text: string) => {
+    // A browser copies a multipart form as it was sent. Its files don't count.
+    const parts = Array.from(text.matchAll(/; name="([\w.[\]$-]+)"\r?\n(?:.+\r?\n){0,5}\r?\n(.*)/g), ([, name, value]) => [name, value]);
+    // Text that is no form can end up in a name, so only what looks like one counts.
+    for (const [name, value] of parts.length ? parts : new URLSearchParams(text)) if (/^[\w.[\]$-]+$/.test(name)) look(name, value);
+  };
   const lookInJson = (value: unknown, name = "") => {
     if (Array.isArray(value)) value.forEach((v) => lookInJson(v, name));
     else if (value && typeof value === "object") Object.entries(value).forEach(([k, v]) => lookInJson(v, k));

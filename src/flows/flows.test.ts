@@ -358,6 +358,21 @@ describe("values in clear", () => {
     expect(names({ body: "my token is abc=" })).toEqual([]);
   });
 
+  it("names what looks like a secret in a multipart form, as a browser copies one", () => {
+    const part = (head: string, value: string) => `------X\r\nContent-Disposition: form-data; ${head}\r\n\r\n${value}\r\n`;
+    const body = [
+      part('name="user"', "ann"),
+      part('name="password"', "pw"),
+      part('name="api_key"\r\nContent-Type: text/plain', "key"),
+      part('name="token"', "{{token}}"),
+      part('name="secret"', ""),
+      part('name="cookies"; filename="cookies.txt"\r\nContent-Type: text/plain', "a"),
+    ];
+    expect(names({ body: `${body.join("")}------X--\r\n` })).toEqual(["password", "api_key"]);
+    // Chrome's copy for the Windows command line has single line breaks.
+    expect(names({ body: body.join("").replace(/\r/g, "") })).toEqual(["password", "api_key"]);
+  });
+
   it("names a header that isn't moved to the secrets", () => {
     expect(
       names({
