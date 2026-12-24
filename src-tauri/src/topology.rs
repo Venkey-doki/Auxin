@@ -406,7 +406,7 @@ impl Graph<'_> {
 
     fn env_value(&mut self, from: &str, key: &str, value: &str, e: Evidence) {
         let Some(t) = parse_target(value) else { return };
-        if is_example_host(&t.host) {
+        if is_only_a_name(&t.host) {
             return;
         }
         let infra = match t.scheme.as_deref() {
@@ -589,17 +589,19 @@ fn is_public_host(host: &str) -> bool {
         && ![".local", ".internal", ".localhost", ".svc", ".cluster.local", ".lan", ".test"].iter().any(|s| host.ends_with(s))
 }
 
-/// Domains that are reserved for examples.
-fn is_example_host(host: &str) -> bool {
-    ["example", "invalid", "example.com", "example.org", "example.net"]
-        .iter()
-        .any(|d| host.strip_suffix(d).is_some_and(|sub| sub.is_empty() || sub.ends_with('.')))
+/// Whether nothing is called there: a domain reserved for examples, or one that schemas and namespaces go by. A container
+/// can be called just `example`.
+fn is_only_a_name(host: &str) -> bool {
+    const DOMAINS: &[&str] = &["example.com", "example.org", "example.net", "w3.org", "json-schema.org", "schemastore.org", "xmlsoap.org"];
+    let is_in = |domain: &&str| host.strip_suffix(*domain).is_some_and(|sub| sub.is_empty() || sub.ends_with('.'));
+    host.ends_with(".example") || host.ends_with(".invalid") || DOMAINS.iter().any(is_in)
 }
 
 /// Whether a value under this key lists Kafka brokers: `KAFKA_BROKERS`, `spring.kafka.bootstrap-servers`, `BootstrapServers`.
 fn is_broker_list(key: &str) -> bool {
     let k: String = key.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect();
-    k.contains("BOOTSTRAPSERVER") || (k.contains("KAFKA") && k.contains("BROKER")) || k.ends_with("BROKERS")
+    let is_other = ["MQTT", "RABBIT", "AMQP"].iter().any(|w| k.contains(w));
+    k.contains("BOOTSTRAPSERVER") || (k.contains("KAFKA") && k.contains("BROKER")) || (k.ends_with("BROKERS") && !is_other)
 }
 
 /// `value` with the defaults of its placeholders in their place: `redis://localhost` for `redis://${HOST:localhost}`.
@@ -1449,6 +1451,30 @@ spring:
             ),
             "{links:#?}"
         );
+    }
+
+    #[test]
+    fn addresses_that_nothing_calls_add_no_nodes() {
+        let (nodes, _) = from_files(&[
+            // Names of schemas and namespaces, whatever they stand under.
+            ("api/config/Names.java", "String XSD = \"http://www.w3.org/2001/XMLSchema\"; String SOAP = \"http://schemas.xmlsoap.org/soap/envelope/\";"),
+            ("api/config/rules.json", r#"{"draft":"https://json-schema.org/draft-07","lint":"https://json.schemastore.org/eslintrc"}"#),
+            // Pages to be opened.
+            ("api/config/OpenApiConfig.java", "new OpenAPI().info(new Info().contact(new Contact().name(\"Shop\").url(\"https://shop.io\")));"),
+            ("api/next.config.js", "module.exports = { redirects: () => [{ source: '/x', destination: 'https://social.shop.io/x' }] };\n"),
+            // Brokers of something else than Kafka.
+            ("api/config/queues.yml", "mqtt:\n  brokers: [\"localhost:1883\"]\nrabbit:\n  brokers: [\"localhost:5672\"]\n"),
+        ]);
+        assert_eq!(nodes, [""; 0]);
+    }
+
+    #[test]
+    fn a_container_can_be_called_example() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "compose.yml", "services:\n  example:\n    image: shop\n  invalid:\n    image: redis\n");
+        write(root, "api/.env", "SHOP=http://example:3000\nCACHE=redis://invalid:6379\nHOOK=https://shop.invalid\n");
+        assert_eq!(summary(&discover(root, &[svc(root, "api", None)], false)).1, ["api→example", "api→invalid"]);
     }
 
     #[test]

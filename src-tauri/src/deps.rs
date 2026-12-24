@@ -414,7 +414,7 @@ const ELSEWHERE: &str = "prod production prd preprod staging stage uat qa test t
 
 /// The words of file names and keys whose web addresses are to be opened or let in, not called.
 const LINKS: &str = "homepage repository bugs license licence documentation doc readme help author funding href link links \
-    logo icon favicon image images site terms privacy social github twitter xmlns cors origin origins \
+    logo icon favicon image images site contact terms privacy social github twitter redirect redirects xmlns cors origin origins \
     locale locales i18n translations";
 
 /// Whether one of the words of `name` is in `list`: `docsUrl` and `DOCS_URL` have "docs", `latest` doesn't have "test".
