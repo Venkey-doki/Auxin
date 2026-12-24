@@ -1428,6 +1428,30 @@ spring:
     }
 
     #[test]
+    fn spring_files_are_read_as_spring_does() {
+        let (nodes, links) = from_files(&[
+            // Maven replaces `@…@` when it builds. No YAML text can begin so.
+            (
+                "api/src/main/resources/application.yml",
+                "info:\n  version: @project.version@\nspring:\n  profiles:\n    active:\n      - @profile@\n  datasource:\n    url: jdbc:postgresql://localhost:5432/orders\n",
+            ),
+            // One file can have a document for each profile.
+            (
+                "api/src/main/resources/application.properties",
+                "a.url=redis://localhost:6379\n#---\nspring.config.activate.on-profile=prod\na.url=redis://prod:6379\n#---\n\
+                 spring.config.activate.on-profile=dev\na.url=redis://dev:6379\n!---\na.url=redis://prod:6379\nspring.config.activate.on-profile=prod | staging\n",
+            ),
+        ]);
+        assert_eq!(nodes, ["postgres@localhost:5432", "redis@dev:6379", "redis@localhost:6379"]);
+        assert!(
+            links.contains(
+                &"api→postgres@localhost:5432  [config] api/src/main/resources/application.yml:8  url: jdbc:postgresql://localhost:5432/orders".into()
+            ),
+            "{links:#?}"
+        );
+    }
+
+    #[test]
     fn config_files_lead_to_the_nodes_of_compose() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();

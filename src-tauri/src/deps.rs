@@ -471,16 +471,14 @@ fn yaml_settings(text: &str) -> Vec<Setting> {
     let mut out = Vec::new();
     let mut from = 0;
     let lines: Vec<&str> = text.lines().collect();
-    for doc in serde_yaml_ng::Deserializer::from_str(text) {
+    // Maven replaces `@…@` when it builds. YAML doesn't allow a text to begin so, and the whole file would be unreadable.
+    let readable = text.replace(" @", " _");
+    for doc in serde_yaml_ng::Deserializer::from_str(&readable) {
         let Ok(mut doc) = Value::deserialize(doc) else { break };
         let _ = doc.apply_merge();
         let mut values = Vec::new();
         yaml_values(&doc, "", &mut values);
-        // One file can have a document for each Spring profile.
-        let is_profile = |key: &str| key.ends_with(".on-profile") || key == ".spring.profiles";
-        let profiles: Vec<&str> = values.iter().filter(|(key, _)| is_profile(key)).flat_map(|(_, v)| v.split(['|', ','])).collect();
-        let is_elsewhere = !profiles.is_empty() && profiles.iter().all(|p| !p.contains('!') && has_word(p, ELSEWHERE));
-        if is_elsewhere || (doc.get("apiVersion").is_some() && doc.get("kind").is_some()) {
+        if is_for_elsewhere(values.iter().map(|(key, v)| (key.as_str(), *v))) || (doc.get("apiVersion").is_some() && doc.get("kind").is_some()) {
             continue;
         }
         for (key, value) in values.into_iter().filter(|(_, v)| may_be_address(v)) {
@@ -495,6 +493,13 @@ fn yaml_settings(text: &str) -> Vec<Setting> {
     out
 }
 
+/// Whether a document of a Spring file is only for profiles such as `prod`. One file can have a document for each.
+fn is_for_elsewhere<'a>(settings: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
+    let is_profile = |key: &str| key.ends_with(".on-profile") || key == ".spring.profiles";
+    let mut profiles = settings.filter(|(key, _)| is_profile(key)).flat_map(|(_, v)| v.split(['|', ','])).peekable();
+    profiles.peek().is_some() && profiles.all(|p| !p.contains('!') && has_word(p, ELSEWHERE))
+}
+
 fn yaml_values<'a>(v: &'a Value, key: &str, out: &mut Vec<(String, &'a str)>) {
     match v {
         Value::String(s) => out.push((key.into(), s)),
@@ -507,19 +512,31 @@ fn yaml_values<'a>(v: &'a Value, key: &str, out: &mut Vec<(String, &'a str)>) {
 /// `key=value` or `key: value`, as in `.properties` and `.ini` files.
 fn line_settings(text: &str) -> Vec<Setting> {
     let mut section = "";
-    let mut out = Vec::new();
-    for (line, l) in text.lines().enumerate() {
+    let mut out: Vec<Setting> = Vec::new();
+    // Where the document began that is being read, and its settings for a profile.
+    let (mut start, mut profiles) = (0, Vec::new());
+    for (line, l) in text.lines().chain(["#---"]).enumerate() {
         let l = l.trim();
+        if l == "#---" || l == "!---" {
+            if is_for_elsewhere(profiles.drain(..)) {
+                out.truncate(start);
+            }
+            start = out.len();
+        }
         if l.starts_with(['#', '!', ';']) {
             continue;
         }
         if let Some(name) = l.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             section = name;
         } else if let Some((key, value)) = l.split_once(['=', ':']) {
+            let key = key.trim();
             let value = [" #", " ;"].iter().fold(value, |v, comment| v.split(comment).next().unwrap_or(v));
             let value = value.trim().trim_matches(['"', '\'']);
+            if key.ends_with(".on-profile") {
+                profiles.push((key, value));
+            }
             if may_be_address(value) {
-                out.push(Setting { key: format!("{section}.{}", key.trim()), value: value.into(), line });
+                out.push(Setting { key: format!("{section}.{key}"), value: value.into(), line });
             }
         }
     }
