@@ -108,7 +108,8 @@ impl<R: Runtime> Manager<R> {
         let mut env = vec![("AUXIN_LIVE_PORTS", ports.join(","))];
         for (name, language, value) in [
             ("NODE_OPTIONS", "Node", node_options(own("NODE_OPTIONS").unwrap_or_default(), &node)),
-            ("PYTHONPATH", "Python", python_path(own("PYTHONPATH").unwrap_or_default(), &python)),
+            // Python runs only the first `sitecustomize` it finds. The helper takes its folder off again and runs the next one.
+            ("PYTHONPATH", "Python", with_first(&python, own("PYTHONPATH").unwrap_or_default())),
         ] {
             // Loaders of .env files leave a variable alone that is set already, so setting it here would take the
             // file's value away. Setting it to that value and more would be wrong where nothing loads the file.
@@ -146,8 +147,9 @@ impl<R: Runtime> Manager<R> {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(venv) = &spec.venv {
-            let path = shell_env().iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.as_str()).unwrap_or("");
-            cmd.env("VIRTUAL_ENV", venv).env("PATH", format!("{venv}/bin:{path}")).env_remove("PYTHONHOME");
+            let programs = Path::new(venv).join(if cfg!(windows) { "Scripts" } else { "bin" });
+            let path = find_var(shell_env(), "PATH").unwrap_or_default();
+            cmd.env("VIRTUAL_ENV", venv).env("PATH", with_first(&programs, path)).env_remove("PYTHONHOME");
         }
         for (k, v) in &spec.env {
             if !k.trim().is_empty() {
@@ -286,7 +288,13 @@ use tauri::Manager as _;
 
 /// What the service would get for this variable: its own, or else the shell's.
 fn own_var<'a>(spec: &'a StartSpec, name: &str) -> Option<&'a str> {
-    spec.env.iter().rev().chain(shell_env()).find(|(k, _)| k.trim() == name).map(|(_, v)| v.as_str())
+    find_var(spec.env.iter().rev().chain(shell_env()), name)
+}
+
+/// On Windows, a name's case doesn't count: what everyone calls PATH is "Path" there.
+fn find_var<'a>(vars: impl IntoIterator<Item = &'a (String, String)>, name: &str) -> Option<&'a str> {
+    let is_it = |k: &str| if cfg!(windows) { k.eq_ignore_ascii_case(name) } else { k == name };
+    vars.into_iter().find(|(k, _)| is_it(k.trim())).map(|(_, v)| v.as_str())
 }
 
 /// Writes a start helper unless it is there already. In one step, as other programs may be loading it.
@@ -315,9 +323,8 @@ fn node_options(own: &str, helper: &Path) -> String {
     format!("--require={path} {own}").trim_end().to_string()
 }
 
-/// `own`, a value for `PYTHONPATH`, with the helper's folder before everything in it: Python runs only the first
-/// `sitecustomize` it finds. The helper takes the folder off again and runs the next one.
-fn python_path(own: &str, folder: &Path) -> String {
+/// `own`, a value for `PATH` or the like, with this folder before everything in it.
+fn with_first(folder: &Path, own: &str) -> String {
     let sep = if cfg!(windows) { ";" } else { ":" };
     let folder = folder.to_string_lossy();
     if own.is_empty() { folder.into_owned() } else { format!("{folder}{sep}{own}") }
@@ -333,8 +340,11 @@ fn shell_command(command: &str) -> Command {
     }
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         let mut c = Command::new("cmd");
-        c.arg("/C").arg(command);
+        // As it was typed: `arg` would put a backslash before each quote in it, which cmd takes for part of the command.
+        // With /S, cmd takes off the outer quotes and no others. /D is for no AutoRun, as that is for terminals.
+        c.raw_arg(format!("/D /S /C \"{command}\""));
         c
     }
 }
@@ -625,9 +635,9 @@ mod tests {
     #[test]
     fn a_python_path_keeps_what_was_on_it() {
         let folder = Path::new("/Application Support/python");
-        assert_eq!(python_path("", folder), "/Application Support/python");
+        assert_eq!(with_first(folder, ""), "/Application Support/python");
         // An empty part is the current folder, so none may be added or lost.
-        assert_eq!(python_path("src:../lib:", folder), "/Application Support/python:src:../lib:");
+        assert_eq!(with_first(folder, "src:../lib:"), "/Application Support/python:src:../lib:");
     }
 
     #[test]
@@ -669,7 +679,7 @@ mod tests {
         std::fs::write(&file, "an older version").unwrap();
         manager.start(spec("shell", &[], true)).unwrap();
         let shell = |name: &str| shell_env().iter().find(|(k, _)| k == name).map_or("", |(_, v)| v);
-        assert_eq!(said("shell"), format!("{}|{}|{port},{proxy}", node_options(shell("NODE_OPTIONS"), &file), python_path(shell("PYTHONPATH"), &python)));
+        assert_eq!(said("shell"), format!("{}|{}|{port},{proxy}", node_options(shell("NODE_OPTIONS"), &file), with_first(&python, shell("PYTHONPATH"))));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), NODE_HELPER);
     }
 
@@ -998,5 +1008,88 @@ mod tests {
         let manager = Manager::new(app.handle().clone());
         let err = manager.start(StartSpec { id: "x".into(), command: "true".into(), cwd: "/definitely/not/here".into(), ..Default::default() }).unwrap_err();
         assert!(err.contains("folder not found"));
+    }
+}
+
+/// With `cmd` and its programs, what `tests` checks with a shell.
+#[cfg(all(test, windows))]
+mod on_windows {
+    use super::*;
+    use tauri::Listener;
+    use tauri::test::MockRuntime;
+
+    struct Auxin {
+        dir: tempfile::TempDir,
+        manager: Arc<Manager<MockRuntime>>,
+        /// What the services print, and Auxin about them.
+        lines: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Auxin {
+        fn open() -> Auxin {
+            let app = tauri::test::mock_app();
+            let manager = Arc::new(Manager::new(app.handle().clone()));
+            app.manage(manager.clone());
+            let lines = Arc::<Mutex<Vec<String>>>::default();
+            let sink = lines.clone();
+            app.listen("auxin://logs", move |e| {
+                let batch: Vec<serde_json::Value> = serde_json::from_str(e.payload()).unwrap();
+                sink.lock().unwrap().extend(batch.iter().map(|line| line["text"].as_str().unwrap().to_string()));
+            });
+            Auxin { dir: tempfile::tempdir().unwrap(), manager, lines }
+        }
+
+        fn write(&self, file: &str, text: &str) {
+            let file = self.dir.path().join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+
+        /// Starts a service with this command in the temporary folder.
+        fn start(&self, command: &str, spec: StartSpec) -> u32 {
+            let cwd = self.dir.path().to_string_lossy().into();
+            self.manager.start(StartSpec { id: "s".into(), command: command.into(), cwd, ..spec }).unwrap()
+        }
+
+        /// The first line that starts like this, without that.
+        fn line(&self, start: &str) -> String {
+            let found = || self.lines.lock().unwrap().iter().find_map(|line| line.strip_prefix(start).map(String::from));
+            wait_until(start, || found().is_some());
+            found().unwrap()
+        }
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < deadline, "no {what}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_command_runs_as_it_was_typed() {
+        let auxin = Auxin::open();
+        auxin.write(r"My Tools\say.cmd", "@echo said %1 and %2\r\n");
+        auxin.start(r#""My Tools\say.cmd" "x  y" z&& exit 3"#, StartSpec::default());
+        assert_eq!(auxin.line("said "), r#""x  y" and z"#);
+        auxin.line("Process exited with code 3");
+    }
+
+    #[test]
+    fn a_variable_is_found_whatever_its_case() {
+        let vars = [("Path".to_string(), r"C:\Windows".to_string())];
+        assert_eq!(find_var(&vars, "PATH"), Some(r"C:\Windows"));
+        assert_eq!(find_var(&vars, "PATHEXT"), None);
+    }
+
+    #[test]
+    fn the_programs_of_a_virtualenv_come_first() {
+        let auxin = Auxin::open();
+        let venv = auxin.dir.path().join(".venv");
+        auxin.write(r".venv\Scripts\python.cmd", "@echo python of %VIRTUAL_ENV%\r\n@echo path %PATH%\r\n");
+        auxin.start("python", StartSpec { venv: Some(venv.to_string_lossy().into()), ..Default::default() });
+        assert_eq!(Path::new(&auxin.line("python of ")), venv);
+        assert_eq!(auxin.line("path "), format!(r"{}\Scripts;{}", venv.display(), std::env::var("PATH").unwrap()));
     }
 }
