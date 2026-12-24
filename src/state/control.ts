@@ -302,6 +302,11 @@ async function flowRun({ flow: name, env: envName, wait }: Args, { signal, send 
     if (wait) failedWork.push(...failed());
   }
   if (failedWork.length) return { passed: false, record: { ...record, failedWork } };
+  if (wait && record.status === "passed" && journeys.some(({ stopped }) => stopped()))
+    throw new Refusal(
+      "cancelled",
+      "Another workspace was opened in Auxin, so it couldn't see how the work behind the requests ended. The responses were fine.",
+    );
   return { passed: record.status === "passed", record };
 }
 

@@ -1036,6 +1036,19 @@ describe("flow.run", () => {
       expect(saved).toEqual([{ ...JSON.parse(JSON.stringify(record)), failedWork: undefined }]);
     });
 
+    it("isn't passed as fine when another workspace is opened before it's over", async () => {
+      rust.answer = async (r) => {
+        const trace = traceOf(r);
+        rust.spans.push(received(trace), span(trace, "send", { parentSpanId: "in", kind: "producer", startMs: 1005, ...queue("emails") }));
+        return res(202);
+      };
+      const asked = run({ wait: true });
+      await pass(3000);
+      await syncWorkspace("/other"); // as the window does then
+      await pass(10_000);
+      expect(last(asked).error).toMatchObject({ code: "cancelled", message: expect.stringContaining("Another workspace was opened in Auxin") });
+    });
+
     it("changes nothing for a run that didn't wait", async () => {
       queued(failed);
       const asked = run();

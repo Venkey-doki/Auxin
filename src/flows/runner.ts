@@ -506,8 +506,8 @@ export function isRunning(path: string): boolean {
 /** What a run did, for whoever waits for it. */
 export interface FinishedRun {
   record: RunRecord;
-  /** What each request that was sent led to so far. Once it has `ended`, the lines, what failed and the record are final. */
-  journeys: { step: string; lines: () => JourneyLine[]; failed: () => FailedWork[]; ended: Promise<void> }[];
+  /** What each request that was sent led to so far. Once it has `ended`, the lines, what failed and the record are final: `stopped` if not all of it was seen. */
+  journeys: { step: string; lines: () => JourneyLine[]; failed: () => FailedWork[]; stopped: () => boolean; ended: Promise<void> }[];
 }
 
 export interface RunOptions {
@@ -657,7 +657,17 @@ export async function runFlow(path: string, opts: RunOptions = {}): Promise<Fini
   }
   const journeys = rec.steps.flatMap(({ id, name }) => {
     const f = follows.get(id);
-    return f ? [{ step: name, lines: () => journeyLines(f, hidden), failed: () => failedBehind(name, f, hidden), ended: f.ended }] : [];
+    return f
+      ? [
+          {
+            step: name,
+            lines: () => journeyLines(f, hidden),
+            failed: () => failedBehind(name, f, hidden),
+            stopped: () => f.state === "stopped",
+            ended: f.ended,
+          },
+        ]
+      : [];
   });
   return { record: rec, journeys };
 }

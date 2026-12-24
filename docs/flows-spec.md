@@ -441,7 +441,7 @@ Additions beyond the prototype:
 - `--env <name>` uses another environment without changing the one picked in the app.
 - `--json` prints the run's record (§2.3) and nothing else. With `--wait`, and only if there is any, it has the failed work too: `failedWork: [{ step, service, text, state }]`, where `step` is the request and `state` is `failed` or `unfinished`. The record's own `status`, and that of the run in the app and its history, still go by the responses alone.
 - Secrets of the environment, and values extracted into token-like variables, are hidden in the journeys and the failed work too.
-- The exit code is 0 when the flow passed, 1 when it failed or was stopped, and 2 when it couldn't run: no such flow or environment, a variable without a value, a run under way, or Auxin closed. With `--wait` it is also 1 when work behind the responses failed or didn't finish. Without it a journey has no say, because a step that shows as failed may be tried again.
+- The exit code is 0 when the flow passed, 1 when it failed or was stopped, and 2 when it couldn't run: no such flow or environment, a variable without a value, a run under way, or Auxin closed. With `--wait` it is also 1 when work behind the responses failed or didn't finish, or when another workspace was opened before that was known. Without it a journey has no say, because a step that shows as failed may be tried again.
 
 ## 8. Code layout
 
