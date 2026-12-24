@@ -10,7 +10,7 @@ import { StatusMark } from "../components/status";
 import { Button, cx, IconButton, inputClass, Seg, SegButton } from "../components/ui";
 import { api } from "../lib/api";
 import { toCurl } from "../lib/curl";
-import { FILE_MANAGER, formatClock, isAbsolute, joinPath, pathInside, SERVICE_COLORS } from "../lib/util";
+import { FILE_MANAGER, formatClock, isAbsolute, isWindows, joinPath, pathInside, SERVICE_COLORS } from "../lib/util";
 import { selectServices, startService, toast, useStore } from "../state/store";
 import { prepareRequest, SENSITIVE_KEY } from "./engine";
 import { JourneyView, type JourneyViewProps } from "./JourneyView";
@@ -498,13 +498,14 @@ function CurlExport({ doc, step }: { doc: FlowDoc; step: FlowStep }) {
   return (
     <div className="grid gap-2">
       <pre className="overflow-x-auto rounded-md border border-line bg-rail p-3 font-mono text-sm text-fg-2 select-text">{build(false)}</pre>
-      <div className="flex gap-2">
+      <div className="flex items-center gap-2">
         <Button size="sm" onClick={() => void copy(false)}>
           <Copy /> Copy as curl
         </Button>
         <Button size="sm" variant="ghost" onClick={() => void copy(true)}>
           Copy with secrets
         </Button>
+        {isWindows && <span className="text-xs text-fg-3">For bash, such as Git Bash</span>}
       </div>
     </div>
   );

@@ -1,11 +1,19 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 vi.mock("../lib/api", () => ({ api: { saveConfig: vi.fn(async () => undefined), filePreview: vi.fn(async () => ["{}", 2]) } }));
 const picked = vi.hoisted(() => ({ file: "" }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => picked.file) }));
+/** The computer the app runs on. */
+const computer = vi.hoisted(() => ({ isWindows: false }));
+vi.mock("../lib/util", async (original) => ({
+  ...(await original<typeof import("../lib/util")>()),
+  get isWindows() {
+    return computer.isWindows;
+  },
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -467,6 +475,16 @@ describe("the curl command", () => {
 
   it("leaves text alone that only looks like an encoded placeholder", () => {
     expect(command({ kind: "text", text: "%7B%7Bpin%7D%7D" })).toContain("--data-raw '%7B%7Bpin%7D%7D'");
+  });
+
+  it("says on Windows which shell the command is for", () => {
+    command({ kind: "none" });
+    expect(text()).not.toContain("Git Bash");
+    act(() => root.unmount());
+    computer.isWindows = true;
+    onTestFinished(() => void (computer.isWindows = false));
+    command({ kind: "none" });
+    expect(text()).toContain("For bash, such as Git Bash");
   });
 });
 
