@@ -481,11 +481,18 @@ pub fn read_shell_env() -> Vec<(String, String)> {
     let base: Vec<(String, String)> = std::env::vars().collect();
     #[cfg(unix)]
     {
+        use std::os::unix::process::CommandExt;
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
         const MARK: &str = "__AUXIN_ENV__";
-        let child =
-            Command::new(&shell).args(["-ilc", &format!("printf '{MARK}'; env -0")]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
-        if let Ok(mut child) = child {
+        let mut ask = Command::new(&shell);
+        ask.args(["-ilc", &format!("printf '{MARK}'; env -0")]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        // An interactive shell takes the terminal the app was started from and keeps it, so Ctrl-C would no longer end the
+        // app. Behind `auxin &` it even stops the app, to wait for the terminal. In a session of its own it has none.
+        // SAFETY: only a system call, as is needed between fork and exec.
+        unsafe {
+            ask.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
+        if let Ok(mut child) = ask.spawn() {
             let (tx, rx) = mpsc::channel();
             let mut out = child.stdout.take().unwrap();
             thread::spawn(move || {
@@ -1038,6 +1045,40 @@ mod tests {
         let (_, on_quit) = start("quit", "sleep 1; echo cleaned up >> quit; exit");
         manager.shutdown_all();
         assert_eq!(std::fs::read_to_string(on_quit).unwrap(), "ready\ncleaned up\n");
+    }
+
+    /// Not a test of its own, but the app that the one below starts in a terminal.
+    #[test]
+    #[ignore = "the test below starts it"]
+    fn app_in_a_terminal() {
+        if std::env::var_os("AUXIN_TEST_TERMINAL").is_some() {
+            read_shell_env();
+            // SAFETY: system calls without pointers.
+            let still_ours = unsafe { libc::tcgetpgrp(0) == libc::getpgrp() };
+            std::process::exit(if still_ours { 7 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn asking_the_shell_leaves_the_terminal_to_the_app() {
+        use std::fs::File;
+        use std::os::fd::FromRawFd;
+        use std::os::unix::process::CommandExt;
+        use std::ptr::null_mut;
+        let (mut screen, mut terminal) = (-1, -1);
+        // SAFETY: it fills in the two descriptors, which the files then own.
+        let (_screen, terminal) = unsafe {
+            assert_eq!(libc::openpty(&mut screen, &mut terminal, null_mut(), null_mut(), null_mut()), 0);
+            (File::from_raw_fd(screen), File::from_raw_fd(terminal))
+        };
+        let mut app = Command::new(std::env::current_exe().unwrap());
+        app.args(["--exact", "process::tests::app_in_a_terminal", "--ignored"]).env("AUXIN_TEST_TERMINAL", "1").env("SHELL", "/bin/bash");
+        // SAFETY: only system calls, as is needed between fork and exec.
+        unsafe {
+            app.pre_exec(|| if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
+        // Ctrl-C has to reach it there.
+        assert_eq!(app.stdin(terminal).stdout(Stdio::null()).status().unwrap().code(), Some(7));
     }
 
     #[test]
