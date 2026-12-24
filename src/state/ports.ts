@@ -48,10 +48,16 @@ const CHANGES_SHELL = /(?:^|[;&|({"']|\b(?:then|do|else)\s)\s*(?:cd|pushd|export
 const TAKES_VALUE =
   /^(-[cfpt]|--(context|config|file|project-name|project-directory|profile|env-file|ansi|progress|parallel|scale|timeout|attach|no-attach|exit-code-from|pull|wait-timeout))$/;
 
+/** Of two in a line, the last: the first has done its work when that begins. */
 export function composeUp(cmd: string): ComposeUp | null {
+  return composeUps(cmd).pop() ?? null;
+}
+
+/** All of them in a line. "docker compose up -d && docker compose logs -f" has one too. */
+export function composeUps(cmd: string): ComposeUp[] {
   const unquoted = (s: string) => s.replace(/["']/g, "");
-  // "docker compose up -d && docker compose logs -f" does too. Of two that do, the first has done so when the last begins.
-  for (const part of runsContainers(cmd) ? cmd.split(/&&|\|\|?|;/).reverse() : []) {
+  const ups: ComposeUp[] = [];
+  for (const part of runsContainers(cmd) ? cmd.split(/&&|\|\|?|;/) : []) {
     const found = /^(.*?)\b((?:docker|podman)(?:-compose)?)\s(.*)/.exec(part.replace(/[(){}]|\s[\d&]*>.*/g, " "));
     if (!found) continue;
     const [, before, program, rest] = found;
@@ -64,9 +70,9 @@ export function composeUp(cmd: string): ComposeUp | null {
     const env = [...before.matchAll(sets)].map(([, name, value]): [string, string] => [name, unquoted(value)]);
     // A shell doesn't count: sh -c "docker compose up".
     const wrapped = /\w\s/.test(before.replace(sets, "").replace(/\w*sh\s+-\w+\s/, "")) || undefined;
-    return { command: [program, ...args.slice(0, verb)], services: services.map((i) => args[i]), env, wrapped };
+    ups.push({ command: [program, ...args.slice(0, verb)], services: services.map((i) => args[i]), env, wrapped });
   }
-  return null;
+  return ups;
 }
 
 /** Where a compose command has its service, by its port rule. A container's log only names the port it has inside. */

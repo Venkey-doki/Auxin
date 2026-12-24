@@ -54,8 +54,13 @@ export function takenPorts(plain: string): number[] {
 
 /** The container of its project that a line of Compose's output says is there: " Container shop-db-1  Running". */
 export function composedContainer(plain: string): string | undefined {
-  // "Creating" may still fail, and "Recreate" is about the one before.
-  return /\bContainer ([\w.-]+)\s+(Created|Recreated|Started|Running|Healthy)\b/.exec(plain)?.[1];
+  // "Creating" may still fail, and "Recreate" is about the one before. One that was only stopped begins with "Starting".
+  return /\bContainer ([\w.-]+)\s+(Created|Recreated|Starting|Started|Running|Healthy)\b/.exec(plain)?.[1];
+}
+
+/** The container that Compose begins to create or replace. It names those that depend on this one only once that's done. */
+export function unfinishedContainer(plain: string): string | undefined {
+  return /\bContainer ([\w.-]+)\s+(Creating|Recreate)\b/.exec(plain)?.[1];
 }
 
 export function formatUptime(ms: number): string {

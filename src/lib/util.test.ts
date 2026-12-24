@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { composedContainer, detectPorts, refusedPort, takenPorts } from "./util";
+import { composedContainer, detectPorts, refusedPort, takenPorts, unfinishedContainer } from "./util";
 
 describe("detectPorts", () => {
   it("finds the port a server announces", () => {
@@ -65,6 +65,7 @@ describe("composedContainer", () => {
       [" ✔ Container my_shop.db-1    Started                               0.3s", "my_shop.db-1"],
       [" Container infra-db-1 Created ", "infra-db-1"],
       [" Container infra-db-1 Recreated ", "infra-db-1"],
+      [" Container infra-db-1 Starting ", "infra-db-1"], // all there is to see of one that was stopped, if it fails
       ["[0]  Container infra-db-1  Healthy", "infra-db-1"],
       // Another project's may have this name, or it's the one that has to go.
       [" Container infra-db-1 Creating ", undefined],
@@ -75,6 +76,20 @@ describe("composedContainer", () => {
       ["Attaching to cache-1, db-1", undefined],
     ];
     for (const [line, name] of lines) expect(composedContainer(line), line).toBe(name);
+  });
+});
+
+describe("unfinishedContainer", () => {
+  it("finds the container that Compose has only begun to create or replace", () => {
+    const lines: [string, string | undefined][] = [
+      [" Container infra-db-1 Creating ", "infra-db-1"],
+      [" ⠋ Container my_shop.db-1    Recreate                              0.3s", "my_shop.db-1"],
+      [" Container infra-db-1 Created ", undefined],
+      [" Container infra-db-1 Recreated ", undefined],
+      [" Container infra-db-1 Error response from daemon: No such image: postgres:99 ", undefined],
+      [" Network infra_default Creating ", undefined],
+    ];
+    for (const [line, name] of lines) expect(unfinishedContainer(line), line).toBe(name);
   });
 });
 

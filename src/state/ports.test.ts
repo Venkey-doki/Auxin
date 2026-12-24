@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { composeUp } from "./ports";
+import { composeUp, composeUps } from "./ports";
 
 describe("composeUp", () => {
   it("finds which files, project and Docker a command goes by, and the services it names", () => {
@@ -37,6 +37,17 @@ describe("composeUp", () => {
     for (const cmd of ["TAG='a b' /usr/local/bin/docker compose up", `TAG=1 bash -lc "docker compose up"`, "npm run build && docker compose up"]) {
       expect(composeUp(cmd)?.wrapped, cmd).toBeUndefined();
     }
+  });
+
+  it("finds each one in a line", () => {
+    const commands: [string, string[][]][] = [
+      ["cd infra && docker compose up -d cache && docker compose up -d db", [["cache"], ["db"]]],
+      ["docker compose pull && docker compose up -d web && docker compose logs -f", [["web"]]],
+      ["docker compose down; docker compose up", [[]]],
+      ["npm start", []],
+    ];
+    const found = (cmd: string) => composeUps(cmd).map((up) => up.services);
+    for (const [cmd, services] of commands) expect(found(cmd), cmd).toEqual(services);
   });
 
   it("leaves other commands alone", () => {

@@ -2,12 +2,13 @@ import { create } from "zustand";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { api, type OtelStatus } from "../lib/api";
 import type { Config, DetectedService, Group, GroupLayout, ProcStatus, ReadyRule, Runtime, Service, ServiceOverride, View, Workspace } from "../lib/types";
-import { basename, composedContainer, detectPorts, hashColor, refusedPort, takenPorts, uid } from "../lib/util";
+import { basename, composedContainer, detectPorts, hashColor, refusedPort, takenPorts, uid, unfinishedContainer } from "../lib/util";
 import { launchStages, normalizeStages, type LaunchResult } from "./launch";
 import { appendLogs, getLogs, systemLog, type LogEntry } from "./logs";
 import {
   ALIVE_MS,
   composeUp,
+  composeUps,
   containersOf,
   containersOn,
   hasPort,
@@ -298,7 +299,12 @@ export async function boot() {
       if (ready?.kind === "log" && run && printedIn(run, e, ready.text)) run.said = ready.text;
       takenPorts(e.plain).forEach((port) => run?.taken.add(port));
       const container = composedContainer(e.plain);
-      if (container) run?.containers.add(container);
+      if (container) {
+        run?.containers.add(container);
+        run?.unfinished.delete(container);
+      }
+      const unfinished = unfinishedContainer(e.plain);
+      if (unfinished) run?.unfinished.add(unfinished);
       if (run && /^Attaching to /.test(e.plain)) run.unnamedSince ??= e.ts;
       const refused = refusedPort(e.plain);
       if (refused != null) {
@@ -519,6 +525,8 @@ interface Run {
   taken: Set<number>;
   /** The names of the containers that Compose's output says are its own. */
   containers: Set<string>;
+  /** Those it has begun to create or replace. */
+  unfinished: Set<string>;
   /** Since when it's plain that Compose won't name them, if it hasn't: since it attached to them, or its output can't be seen. */
   unnamedSince?: number;
   /** The containers it was ready with. */
@@ -545,7 +553,8 @@ function beginRun(id: string): Run {
   const lines = getLogs(id);
   const seq = lines[lines.length - 1]?.seq ?? 0;
   const command = serviceById(id)?.command;
-  const run: Run = { command, seq, ts: Date.now(), named: new Set(), refused: new Map(), taken: new Set(), containers: new Set() };
+  const none = { named: new Set<number>(), refused: new Map(), taken: new Set<number>(), containers: new Set<string>(), unfinished: new Set<string>() };
+  const run: Run = { command, seq, ts: Date.now(), ...none };
   latestRun.set(id, run);
   return run;
 }
@@ -1134,10 +1143,19 @@ async function containersFor(svc: Service, { told: [port], outside }: Expected, 
   const own = Object.entries(all).filter(([container]) => isIts(container));
   // One that was left running is up at once, while the command may still fail over another, such as a job.
   if (isLive(r) && upFor(r) < ALIVE_MS) own.forEach(([, container]) => (container.state = "down"));
-  // Someone else's is one that Compose hasn't said a word about, not even that it will replace it, though it has named others.
-  const unclear = (container: string) => before || !run?.containers.size || hasPrinted(svc.id, `Container ${container.split(" ")[0]}`);
-  const disputed = Object.keys(all).some((container) => !isIts(container) && unclear(container));
+  const disputed = own.length < Object.keys(all).length && (before || !run || !hasNamedAll(run, svc, port));
   return { containers: Object.fromEntries(own), disputed };
+}
+
+/**
+ * Whether Compose has named all of a service's containers that run, so that one it hasn't named is someone else's. It
+ * does so before it starts any.
+ */
+function hasNamedAll(run: Run, { id, command }: Service, port: number): boolean {
+  if (!run.containers.size || run.unfinished.size) return false;
+  // Of two "up" in a line, the first may have named these, while the last has yet to begin, or failed before it named any.
+  // It got further if Docker wouldn't give it the port, or if all went well.
+  return composeUps(command).length < 2 || run.taken.has(port) || (get().runtime[id]?.status === "exited" && !/[;|]/.test(command));
 }
 
 let tick: Promise<unknown> | undefined;
