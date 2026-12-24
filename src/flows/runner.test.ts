@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { HttpRequest, HttpResponse, Span } from "../lib/api";
 
 const http = vi.hoisted(() => ({
@@ -417,6 +417,50 @@ describe("disk sync", () => {
     expect(http.writes.some(([p, t]) => p === FLOW && t.includes("Typed by me"))).toBe(true);
   });
 
+  it.each([
+    { root: ROOT, model: `${ROOT}/model/` },
+    { root: "C:\\shop", model: "C:\\shop\\model" },
+  ])("files that name services in $root by their whole path go on working, and aren't written for that", async ({ root, model }) => {
+    setup([]);
+    const at = (path: string, name: string, portHint: number) => ({ ...useStore.getState().detected[0], id: path, path, name, portHint });
+    const modelPath = model.replace(/\/$/, "");
+    const { config } = useStore.getState();
+    useStore.setState({
+      config: { ...config, workspaces: [{ ...config.workspaces[0], root }] },
+      detected: [at(root, "shop", 4000), at(modelPath, "model", 8000)],
+      runtime: { [root]: { status: "running", pid: 1 }, [modelPath]: { status: "running", pid: 2 } },
+    });
+    http.handler = async (r) => {
+      const rid = r.headers.find(([k]) => k === "X-Request-ID")![1];
+      appendLogs([root, modelPath].map((id, i) => ({ id, stream: "stdout" as const, text: `got ${rid}`, ts: Date.now() + i })));
+      return res(200, {});
+    };
+    const services = [{ ref: root }, { ref: model, alias: "model" }];
+    http.disk = [[FLOW, JSON.stringify({ version: 2, name: "Old", services, trace: { graceMs: 5 }, steps: [step({ id: "a", url: "{{shop}}/jobs" })] })]];
+    onTestFinished(() => void vi.mocked(api.auxinRead).mockImplementation(async () => "{}"));
+    const topology = { edges: [{ from: model, to: root, kind: "http" }], removed: [`${root}→${model}`], positions: { [root]: { x: 1, y: 2 } } };
+    vi.mocked(api.auxinRead).mockImplementation(async (_root, path) => (path === "topology.json" ? JSON.stringify(topology) : "{}"));
+    await syncWorkspace(null);
+    await syncWorkspace(root);
+    await vi.waitFor(() => expect(useMap.getState().file.edges).toHaveLength(1));
+
+    expect(useFlows.getState().flows[FLOW].services).toEqual([
+      { ref: ".", alias: root === ROOT ? "w" : "shop" },
+      { ref: "model", alias: "model" },
+    ]);
+    expect(useMap.getState().file).toMatchObject({ edges: [{ from: "model", to: "." }], removed: [".→model"], positions: { ".": { x: 1, y: 2 } } });
+    await runFlow(FLOW);
+    expect(http.sent.map((r) => r.url)).toEqual(["http://localhost:4000/jobs"]);
+    expect(out("a").trace!.hops.map((h) => h.service)).toEqual([root, modelPath]);
+    expect(useMap.getState().observed).toEqual([expect.objectContaining({ from: ".", to: "model", source: "traffic" })]);
+    expect(knownNodes().map((n) => [n.key, n.service?.name])).toEqual([
+      [".", "shop"],
+      ["model", "model"],
+    ]);
+    await sleep(400);
+    expect(http.writes.filter(([path]) => [FLOW, "topology.json"].includes(path))).toEqual([]);
+  });
+
   it("removing the last secret rewrites the secret file instead of leaving it", async () => {
     http.disk = [
       ["env/local.json", JSON.stringify({ vars: {} })],
@@ -493,6 +537,20 @@ describe("control flow, history and replay", () => {
     await replayRun(doc.path, rec);
     expect(http.sent.map((r) => r.url)).toEqual(["http://localhost:4000/original"]);
     expect(record().replayOf).toBe(rec.runId);
+  });
+
+  it("a replay of a run that was saved with whole paths shows its links on the map", async () => {
+    http.handler = async (r) => {
+      const rid = r.headers.find(([k]) => k === "X-Request-ID")![1];
+      appendLogs(["gw", "model"].map((name, i) => ({ id: `${ROOT}/${name}`, stream: "stdout" as const, text: `got ${rid}`, ts: Date.now() + i })));
+      return res(200, {});
+    };
+    const services = ["gw", "model"].map((name) => ({ ref: `${ROOT}/${name}`, alias: name }));
+    const doc = setup([step({ id: "a", url: "{{gw}}/x" })], { services, graceMs: 5 });
+    await runFlow(doc.path);
+    useMap.setState({ observed: [] });
+    await replayRun(doc.path, record());
+    expect(useMap.getState().observed).toEqual([expect.objectContaining({ from: "gw", to: "model" })]);
   });
 
   it("records the requests as this run sent them, so a replay sends the same", async () => {
@@ -1170,6 +1228,52 @@ describe("following a request's trace", () => {
     await syncWorkspace(ROOT);
     expect(out("a").journeyState).toBe("stopped");
     expect(spanIds("a")).toBeUndefined();
+  });
+
+  it("a journey isn't over when its workspace is left before a long grace period has ended", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 40_000 });
+    http.disk = [[doc.path, serializeFlow(doc).text]];
+    const p = runFlow(doc.path, { wait: true });
+    await pass(100);
+    add(span(out("a").traceId!, "server"));
+    await pass(9900);
+    expect(out("a").journeyState).toBe("done");
+    const trace = out("a").traceId!;
+    await syncWorkspace("/other");
+    // Nobody reads this one, so nobody can say that all went well.
+    add(span(trace, "late", { service: "model", status: "error" }));
+    await pass(35_000);
+    const { journeys } = (await p)!;
+    await journeys[0].ended;
+    expect(journeys[0].stopped()).toBe(true);
+    await syncWorkspace(ROOT);
+    expect(out("a")).toMatchObject({ tracing: false, journeyState: "stopped" });
+  });
+
+  it("nor when it's left during the last read", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 10_000 });
+    http.disk = [[doc.path, serializeFlow(doc).text]];
+    const p = runFlow(doc.path, { wait: true });
+    await pass(9000);
+    expect(out("a").journeyState).toBe("done");
+    let answer: (spans: Span[]) => void = () => undefined;
+    vi.mocked(api.otelSpans).mockImplementation(() => new Promise((r) => (answer = r)));
+    await pass(1500);
+    const trace = out("a").traceId!;
+    await syncWorkspace("/other");
+    answer([span(trace, "late", { status: "error" })]);
+    const { journeys } = (await p)!;
+    expect(journeys[0].stopped()).toBe(true);
+  });
+
+  it("one that was read to its end stays so when you leave after that", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 100 });
+    const p = runFlow(doc.path, { wait: true });
+    await pass(8000);
+    const { journeys } = (await p)!;
+    await syncWorkspace("/other");
+    await pass(5000);
+    expect(journeys[0].stopped()).toBe(false);
   });
 
   it("a request sent while its workspace was closed gets its spans if you are back in time", async () => {

@@ -13,6 +13,7 @@ import {
   removeEdge,
   removeNode,
   serializeTopology,
+  serviceKey,
   type Discovery,
   type Observation,
 } from "./model";
@@ -54,6 +55,21 @@ const services = [svc("api"), svc("worker"), svc("web", "vite")];
 const merge = (file = emptyTopology(), observed: Observation[] = [], now = Date.parse("2026-10-26T12:00:00Z")) =>
   mergeTopology({ root: ROOT, services, discovery, observed, file, now });
 const conf = (r: ReturnType<typeof merge>) => Object.fromEntries(r.edges.map((e) => [edgeKey(e), e.confidence]));
+
+describe("serviceKey", () => {
+  it("is the same in every checkout: the folder in the workspace, or '.' for the workspace itself", () => {
+    const keys = ["/users/ann/shop", "/users/bob/code/shop", "C:\\shop"].map((root) => {
+      const separator = root.startsWith("C:") ? "\\" : "/";
+      return [root, [root, "apps", "web"].join(separator)].map((path) => serviceKey({ ...svc("x"), path }, root));
+    });
+    expect(keys).toEqual([
+      [".", "apps/web"],
+      [".", "apps/web"],
+      [".", "apps/web"],
+    ]);
+    expect(serviceKey({ ...svc("x"), path: "/elsewhere/auth" }, "/users/ann/shop")).toBe("/elsewhere/auth");
+  });
+});
 
 describe("mergeTopology", () => {
   it("puts services and found infrastructure on one map, ranked by the strongest evidence", () => {
@@ -417,6 +433,11 @@ describe("observed.json", () => {
     expect(conf(merge(emptyTopology(), observed))).toEqual({ "api→postgres": "declared", "api→worker": "observed" });
   });
 
+  it("knows a service by its whole path too, as the workspace's own folder used to be saved", () => {
+    const text = JSON.stringify([{ ...old, from: ROOT, to: `${ROOT}/worker` }]);
+    expect(parseObserved(text, ROOT)).toEqual([{ ...old, from: ".", to: "worker" }]);
+  });
+
   it.each(["", "[{", "{}", "null", '"text"'])("nothing is read from a broken file: %s", (text) => {
     expect(parseObserved(text)).toEqual([]);
   });
@@ -451,6 +472,39 @@ describe("topology.json", () => {
     const node = { key: "redis@localhost:6379", kind: "cache" as const, label: "redis", tech: "redis" };
     const seen: Observation = { from: "api", to: node.key, source: "otel", detail: "", lastSeen: "2026-10-26T11:00:00Z", node };
     expect(merge(file, [seen]).nodes.map((n) => n.label)).toEqual(expect.arrayContaining(["stripe", "sentry", "redis"]));
+  });
+
+  it.each([
+    { example: "/shop/gw", root: "/shop" },
+    { example: "/shop/gw/", root: "/shop" },
+    { example: "C:\\shop\\gw", root: "C:\\shop" },
+  ])("what was saved by whole paths, such as $example, holds for the same services now", ({ example, root }) => {
+    const path = (name: string) => example.replace("gw", name);
+    const services = ["gw", "db"].map((name) => ({ ...svc(name), path: path(name) }));
+    const own = { ...svc("shop"), path: root };
+    const file = {
+      nodes: [{ key: path("jobs"), kind: "service", label: "jobs" }],
+      edges: [
+        { from: path("gw"), to: path("db"), kind: "http" },
+        { from: path("gw"), to: path("jobs"), kind: "http" },
+        { from: root, to: "redis@localhost:6379", kind: "cache" },
+      ],
+      removed: [`${path("gw")}→${root}`, path("old"), "stripe"],
+      positions: { [root]: { x: 1, y: 2 }, [path("gw")]: { x: 3, y: 4 }, cache: { x: 5, y: 6 } },
+    };
+    const saved = parseTopology(JSON.stringify(file), root);
+    expect(saved.removed).toEqual(["gw→.", "old", "stripe"]);
+    expect(saved.positions).toEqual({ ".": { x: 1, y: 2 }, gw: { x: 3, y: 4 }, cache: { x: 5, y: 6 } });
+    const redis = { key: "redis@localhost:6379", kind: "cache" as const, label: "redis", evidence: ev("env", "inferred") };
+    const found = [{ from: "gw", to: ".", kind: "http" as const, evidence: ev("env", "inferred") }];
+    const r = mergeTopology({ root, services: [...services, own], discovery: { nodes: [redis], edges: found }, observed: [], file: saved });
+    expect(r.nodes.map((n) => n.key)).toEqual([".", "db", "gw", "jobs", "redis@localhost:6379"]);
+    expect(conf(r)).toEqual({ ".→redis@localhost:6379": "manual", "gw→db": "manual", "gw→jobs": "manual" });
+  });
+
+  it("a path outside the workspace stays as it is", () => {
+    const edges = [{ from: "/other/gw", to: "C:\\shop\\db", kind: "http" as const }];
+    expect(parseTopology(JSON.stringify({ edges, removed: ["/other/gw"] }), "/shop")).toEqual({ ...emptyTopology(), edges, removed: ["/other/gw"] });
   });
 
   it("round-trips, sorting removals so diffs stay small", () => {

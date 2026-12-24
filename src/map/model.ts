@@ -12,7 +12,7 @@
  */
 import { addedInstead, currentKey, endpointOf, isSeenOnly, sameNode } from "../flows/targets";
 import type { Service } from "../lib/types";
-import { pathInside } from "../lib/util";
+import { folderKey } from "../lib/util";
 
 export type NodeKind = "service" | "frontend" | "database" | "cache" | "queue" | "external";
 export type EdgeKind = "http" | "database" | "cache" | "queue" | "other";
@@ -105,22 +105,27 @@ export const OBSERVED_TTL_MS = 7 * 24 * 3600 * 1000;
 
 const FRONTEND = /^(next|nuxt|vite|react|vue|svelte|sveltekit|angular|remix|astro|gatsby|expo)/i;
 
-/** A service's key on the map: its folder relative to the workspace root, as flows refer to it. */
+/** A service's key on the map: its folder in the workspace, as flows refer to it. */
 export function serviceKey(svc: Service, root: string): string {
-  return pathInside(root, svc.path) || svc.path;
+  return folderKey(root, svc.path);
 }
 
-export function parseTopology(text: string): TopologyFile {
+export function parseTopology(text: string, root = ""): TopologyFile {
   const raw = JSON.parse(text) as Partial<TopologyFile>;
   const list = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
+  const keyOf = (saved: string) => folderKey(root, saved);
   return {
     version: 1,
     nodes: list<TopologyFile["nodes"][number]>(raw.nodes)
       .filter((n) => n && typeof n.key === "string")
-      .map((n) => (typeof n.label === "string" ? n : { ...n, label: n.key })),
-    edges: list<TopologyFile["edges"][number]>(raw.edges).filter((e) => e && typeof e.from === "string" && typeof e.to === "string"),
-    removed: list<string>(raw.removed).filter((k) => typeof k === "string"),
-    positions: raw.positions && typeof raw.positions === "object" ? raw.positions : {},
+      .map((n) => ({ ...n, key: keyOf(n.key), label: typeof n.label === "string" ? n.label : n.key })),
+    edges: list<TopologyFile["edges"][number]>(raw.edges)
+      .filter((e) => e && typeof e.from === "string" && typeof e.to === "string")
+      .map((e) => ({ ...e, from: keyOf(e.from), to: keyOf(e.to) })),
+    removed: list<string>(raw.removed)
+      .filter((k) => typeof k === "string")
+      .map((k) => k.split("→").map(keyOf).join("→")),
+    positions: raw.positions && typeof raw.positions === "object" ? Object.fromEntries(Object.entries(raw.positions).map(([key, at]) => [keyOf(key), at])) : {},
   };
 }
 
@@ -131,7 +136,7 @@ export function serializeTopology(t: TopologyFile): string {
 const NODE_KINDS: NodeKind[] = ["service", "frontend", "database", "cache", "queue", "external"];
 
 /** Reads `.auxin/runs/observed.json`. Runs refill it, so whatever can't be used is just left out. */
-export function parseObserved(text: string): Observation[] {
+export function parseObserved(text: string, root = ""): Observation[] {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -139,13 +144,15 @@ export function parseObserved(text: string): Observation[] {
     return [];
   }
   const isText = (...values: unknown[]) => values.every((v) => typeof v === "string");
-  return (Array.isArray(raw) ? (raw as (Observation | null)[]) : []).filter(
-    (o): o is Observation =>
-      !!o &&
-      isText(o.from, o.to, o.source, o.detail) &&
-      !Number.isNaN(Date.parse(o.lastSeen)) &&
-      (!o.node || (isText(o.node.key, o.node.label) && NODE_KINDS.includes(o.node.kind))),
-  );
+  return (Array.isArray(raw) ? (raw as (Observation | null)[]) : [])
+    .filter(
+      (o): o is Observation =>
+        !!o &&
+        isText(o.from, o.to, o.source, o.detail) &&
+        !Number.isNaN(Date.parse(o.lastSeen)) &&
+        (!o.node || (isText(o.node.key, o.node.label) && NODE_KINDS.includes(o.node.kind))),
+    )
+    .map((o) => ({ ...o, from: folderKey(root, o.from), to: folderKey(root, o.to) }));
 }
 
 /** Adds observations, keeping the latest per link and source. Returns the same list when none of them is news. */

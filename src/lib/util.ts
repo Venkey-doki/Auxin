@@ -117,6 +117,22 @@ export function joinPath(folder: string, inside: string): string {
   return [folder.replace(/[\\/]+$/, ""), ...inside.split("/")].join(separator);
 }
 
+/**
+ * What files in `.auxin` call a service's folder: its path in the workspace, "." for the workspace itself, as each
+ * teammate's is somewhere else. They used to have some whole paths, which mean the same. One outside the workspace, or
+ * without a root to go by, stays as it is.
+ */
+export function folderKey(root: string, path: string): string {
+  const inside = root && isAbsolute(path) ? pathInside(root, path) : undefined;
+  return inside === "" ? "." : (inside ?? path);
+}
+
+/** The folder that `folderKey` gave this name. */
+export function folderAt(root: string, key: string): string {
+  if (key === ".") return root;
+  return isAbsolute(key) ? key : joinPath(root, key);
+}
+
 export const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
 export const isWindows = typeof navigator !== "undefined" && /^Win/i.test(navigator.platform);
 /** What comes before a shortcut's key. */

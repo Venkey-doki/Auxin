@@ -89,7 +89,7 @@ export async function loadTopology(root: string) {
   if (text == null) set({ broken: null });
   else if (text !== lastWritten && saveTimer === undefined) {
     try {
-      set({ file: parseTopology(text), broken: null });
+      set({ file: parseTopology(text, root), broken: null });
       lastWritten = text;
     } catch (e) {
       // Often a merge conflict. Keep the file as it is on disk until it's fixed.
@@ -98,7 +98,7 @@ export async function loadTopology(root: string) {
     }
   }
   // Added to what's here, because runs may have shown more since the file was written.
-  if (obs != null) set({ observed: addObserved(get().observed, parseObserved(obs)) });
+  if (obs != null) set({ observed: addObserved(get().observed, parseObserved(obs, root)) });
   adoptFlowLinks();
   if (!get().discovery) void discover();
 }

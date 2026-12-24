@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceRef {
-    /// Folder path relative to the root (`api-gateway`, `apps/web`).
+    /// Folder path relative to the root (`api-gateway`, `apps/web`), `.` for the root itself.
     pub key: String,
     /// Absolute folder.
     pub path: String,
@@ -163,9 +163,9 @@ impl Graph<'_> {
         self.services.iter().any(|s| s.key == key)
     }
 
-    /// The service whose key's last segment is `name`.
+    /// The service whose folder is called `name`.
     fn service_named(&self, name: &str) -> Option<&str> {
-        self.services.iter().find(|s| s.key.rsplit('/').next().is_some_and(|l| l.eq_ignore_ascii_case(name))).map(|s| s.key.as_str())
+        self.services.iter().find(|s| Path::new(&s.path).file_name().is_some_and(|f| f.eq_ignore_ascii_case(name))).map(|s| s.key.as_str())
     }
 
     /// The node or service another container reaches by `host`. A name of its own wins over a `container_name`.
@@ -624,7 +624,7 @@ fn yaml_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 
 /// Masks credentials in an evidence snippet: URL userinfo (`postgres://u:p@h` → `postgres://••••@h`)
 /// and the value of any secret-looking key (`DB_PASSWORD=x`, `"apiKey": "x"`, `?token=x` → `••••••`), also in JSON
-/// inside a JSON text (`"{\"apiKey\":\"x\"}"`).
+/// inside a JSON text (`"{\"apiKey\":\"x\"}"`, or as .NET writes it, `"{\u0022apiKey\u0022:\u0022x\u0022}"`).
 pub(crate) fn redact(s: &str) -> String {
     mask_secret_values(&strip_userinfo(s))
 }
@@ -636,6 +636,8 @@ fn strip_userinfo(s: &str) -> String {
         let (head, tail) = rest.split_at(i + 3);
         out.push_str(head);
         let end = tail.find(|c: char| matches!(c, '/' | '?' | '#' | '"' | '\'' | '`') || c.is_whitespace()).unwrap_or(tail.len());
+        // The quotes that .NET writes, as in `quote_at`.
+        let end = [r"\u0022", r"\u0027"].iter().filter_map(|quote| tail[..end].find(quote)).min().unwrap_or(end);
         match tail[..end].rfind('@') {
             Some(at) => {
                 out.push_str("••••");
@@ -668,7 +670,7 @@ fn mask_secret_values(s: &str) -> String {
             i += 1;
         }
         // `KEY=v`, `KEY: v`, `"KEY": "v"`, `\"KEY\": \"v\"`
-        let mut j = quote_at(b, i).map_or(i, |(_, escapes)| i + escapes + 1);
+        let mut j = quote_at(b, i).map_or(i, |(quote, escapes)| i + escapes + quote.len());
         while b.get(j) == Some(&b' ') {
             j += 1;
         }
@@ -680,7 +682,10 @@ fn mask_secret_values(s: &str) -> String {
             j += 1;
         }
         let (from, to) = match quote_at(b, j) {
-            Some((quote, escapes)) => (j + escapes + 1, quoted_end(b, j + escapes + 1, quote, escapes)),
+            Some((quote, escapes)) => {
+                let from = j + escapes + quote.len();
+                (from, quoted_end(b, from, quote, escapes))
+            }
             None => (j, unquoted_end(s, j)),
         };
         if to > from {
@@ -694,18 +699,23 @@ fn mask_secret_values(s: &str) -> String {
     out
 }
 
-/// The quote at `at`, and how many backslashes it has before it: `"`, or `\"` in JSON inside a JSON text.
-fn quote_at(b: &[u8], at: usize) -> Option<(u8, usize)> {
+/// The quote at `at`, and how many backslashes it has before it: `"`, or in JSON inside a JSON text `\"` or `\u0022`.
+fn quote_at(b: &[u8], at: usize) -> Option<(&'static str, usize)> {
     let escapes = b[at..].iter().take_while(|&&c| c == b'\\').count();
-    b.get(at + escapes).filter(|c| matches!(c, b'"' | b'\'')).map(|&quote| (quote, escapes))
+    let quote = ["\"", "'", "u0022", "u0027"].into_iter().find(|quote| b[at + escapes..].starts_with(quote.as_bytes()))?;
+    (quote.len() == 1 || escapes > 0).then_some((quote, escapes))
 }
 
 /// Where the text from `from` on ends, which began with this quote behind this many backslashes. A quote that belongs to
-/// the text has more of them, and each backslash that does is written as `escapes + 1` pairs.
-fn quoted_end(b: &[u8], from: usize, quote: u8, escapes: usize) -> usize {
+/// the text has another number of them, and each backslash that does is written as `own`.
+fn quoted_end(b: &[u8], from: usize, quote: &str, escapes: usize) -> usize {
+    // Each JSON text around it doubled the backslashes, and added one for a `"`. A `u0022` got no more once it was one, so
+    // the lowest bit tells how often its last one was doubled.
+    let last = if quote.len() == 1 { 1 } else { escapes.isolate_lowest_one() };
+    let own = 2 * (escapes + last);
     let mut run = 0;
     for (i, &c) in b.iter().enumerate().skip(from) {
-        if c == quote && run % (2 * (escapes + 1)) == escapes {
+        if run % own == escapes && b[i..].starts_with(quote.as_bytes()) {
             return i - escapes;
         }
         run = if c == b'\\' { run + 1 } else { 0 };
@@ -855,6 +865,51 @@ mod tests {
         assert_eq!(redact(r#"{\"token\":\"hunt"#), format!(r#"{{\"token\":\"{MASK}"#));
     }
 
+    /// JSON as .NET writes it by default: a quote in a text is `\u0022`, and `'` is `\u0027`.
+    fn dotnet_json(value: &serde_json::Value) -> String {
+        let text = value.to_string();
+        let (mut out, mut chars) = (String::new(), text.chars());
+        while let Some(c) = chars.next() {
+            match (c, if c == '\\' { chars.next() } else { None }) {
+                (_, Some('"')) => out.push_str(r"\u0022"),
+                ('\'', _) => out.push_str(r"\u0027"),
+                (_, escaped) => out.extend([c].into_iter().chain(escaped)),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn redacts_json_inside_a_json_text_from_dotnet() {
+        let args = |secret: &str| serde_json::json!({ "user": "ada", "password": secret, "api_key": secret, "note": "it's \"hi\"" });
+        for secret in ["hunter2", "hunter2\"hunter2", "it's hunter2", "hunter2\\", "\\\"hunter2\\\\\"", r"\u0022hunter2\u0022"] {
+            // Each bit says who writes one of the texts, from the inside out: .NET, or something else that writes `\"`.
+            for writers in 0..32 {
+                let write = |value: &serde_json::Value, depth: i32| if writers >> depth & 1 == 1 { dotnet_json(value) } else { value.to_string() };
+                let (mut sent, mut wanted) = (write(&args(secret), 0), write(&args(MASK), 0));
+                for depth in 1..=5 {
+                    assert_eq!(redact(&sent), wanted, "{writers:05b}");
+                    [sent, wanted] = [sent, wanted].map(|text| write(&serde_json::json!([{ "tool": "login", "input": text }, "next"]), depth));
+                }
+            }
+        }
+        for (sent, wanted) in [
+            // As Python prints a dict, also with a space before what comes next.
+            (r"{\u0027token\u0027: \u0027hunter2\u0027, \u0027n\u0027: 1}", r"{\u0027token\u0027: \u0027••••••\u0027, \u0027n\u0027: 1}"),
+            // Nothing to hide, a text that was cut off, and one that only looks like a quote.
+            (r"{\u0022token\u0022:\u0022\u0022,\u0022n\u0022:1}", r"{\u0022token\u0022:\u0022\u0022,\u0022n\u0022:1}"),
+            (r"{\u0022token\u0022:\u0022hunt", r"{\u0022token\u0022:\u0022••••••"),
+            (r#"{"token":"u0022hunter2","n":1}"#, r#"{"token":"••••••","n":1}"#),
+            // The address ends where its text does, so what comes after it isn't taken for a password.
+            (
+                r"{\u0022url\u0022:\u0022redis://:pw@h:1\u0022,\u0022to\u0022:\u0022a@b.c\u0022}",
+                r"{\u0022url\u0022:\u0022redis://••••@h:1\u0022,\u0022to\u0022:\u0022a@b.c\u0022}",
+            ),
+        ] {
+            assert_eq!(redact(sent), wanted);
+        }
+    }
+
     #[test]
     fn redacting_a_long_line_of_secrets_is_fast() {
         // A prompt, a page or a tool's answer can be one long line, with spaces or without any.
@@ -863,6 +918,9 @@ mod tests {
             ("token=a&", "token=••••••&"),
             ("token=,", "token=,"),
             (r#"{\"token\":\"a\"},"#, r#"{\"token\":\"••••••\"},"#),
+            (r"{\u0022token\u0022:\u0022a\u0022},", r"{\u0022token\u0022:\u0022••••••\u0022},"),
+            (r"http://a\u0022", r"http://a\u0022"),
+            (r"a\\\\\\\\", r"a\\\\\\\\"),
             (r#"{"prompt_tokens":12,"completion_tokens":34},"#, r#"{"prompt_tokens":••••••,"completion_tokens":••••••},"#),
         ];
         for (text, masked) in texts {
@@ -900,6 +958,21 @@ mod tests {
         assert_eq!(d.edges.len(), 1);
         assert_eq!((d.edges[0].from.as_str(), d.edges[0].to.as_str(), d.edges[0].kind.as_str()), ("apps/web", "db", "database"));
         assert_eq!(d.edges[0].evidence[0].detail, "compose.yaml:5  links: [\"db:database\"]");
+    }
+
+    #[test]
+    fn workspace_that_is_a_service_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Shop");
+        write(&root, "compose.yaml", "services:\n  shop:\n    image: node:20\n    depends_on: [db]\n  db:\n    image: postgres:16\n");
+        write(&root, ".env", "REDIS_URL=redis://localhost:6379\n");
+        write(&root, "worker/.env", "SHOP_URL=http://shop:3000\n");
+        let own = ServiceRef { key: ".".into(), path: root.to_string_lossy().into(), port: None };
+        let d = discover(&root, &[own, svc(&root, "worker", None)], false);
+        let nodes: Vec<&str> = d.nodes.iter().map(|n| n.key.as_str()).collect();
+        assert_eq!(nodes, ["db", "redis@localhost:6379"]);
+        assert_eq!(summary(&d).1, [".→db", ".→redis@localhost:6379", "worker→."]);
+        assert_eq!(edge(&d, ".", "redis@localhost:6379").evidence[0].detail, ".env:1  REDIS_URL=redis://localhost:6379");
     }
 
     #[test]

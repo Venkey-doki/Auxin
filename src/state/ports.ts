@@ -24,17 +24,29 @@ export function toldPort(cmd: string, env: [string, string][] = [], found: numbe
   return portFromCommand(cmd) ?? (Number(env.find(([k]) => k === "PORT")?.[1]) || found);
 }
 
-/** A line in which "&", "|" and ";" only stand between commands: not in "2>&1", nor in quotes, unless a command is in them: sh -c "…". */
+/** An "&" that doesn't stand between commands: "2>&1", "&> up.log", or one that is part of a name. */
+const JOINED = isWindows ? /([<>|^])&|&(?=>)/g : /([<>|\\])&|&(?=>)/g;
+
+/**
+ * A line, no longer or shorter, in which "&", "|" and ";" only stand between commands: not in "2>&1", nor in quotes, unless
+ * a command is in them: sh -c "…".
+ */
 function plainLine(cmd: string): string {
-  const quotes = cmd.replace(/"[^"]*"|'[^']*'/g, (quoted) => (/\b(docker|podman)\b/.test(quoted) ? quoted : quoted.replace(/[&|;]/g, " ")));
-  return quotes.replace(/([<>|])&|&(?=>)/g, "$1");
+  const inQuotes = (text: string): string =>
+    text.replace(/"[^"]*"|'[^']*'/g, (quoted) =>
+      /\b(docker|podman)(-compose)?\s/.test(quoted) ? quoted[0] + inQuotes(quoted.slice(1, -1)) + quoted[0] : quoted.replace(/[&|;]/g, " "),
+    );
+  return inQuotes(cmd).replace(JOINED, "$1 ");
 }
+
+/** What does nothing but wait, for the commands before it or for a key: "docker compose up & wait". */
+const WAITS = /^\s*(wait|pause)(?![\w.-])/;
 
 /** Whether a command comes down to containers. "docker compose up -d && npm run dev" comes down to what follows them. */
 function runsContainers(cmd: string): boolean {
   const parts = plainLine(cmd)
-    .split(/&&|\|\||;/)
-    .filter((part) => /\w/.test(part)); // "{ docker compose up; }"
+    .split(/&&|\|\||[;&]/)
+    .filter((part) => /\w/.test(part) && !WAITS.test(part)); // "{ docker compose up; }"
   return /\b(docker|podman)(-compose)?\s/.test(parts.pop() ?? "");
 }
 
@@ -52,13 +64,25 @@ interface ComposeUp {
 
 /** What has a shell run the rest of a command elsewhere, or with other variables: "export TAG=dev && ". */
 const CHANGES_SHELL = /(?:^|[;&|({"']|\b(?:then|do|else)\s)\s*(?:cd|pushd|export|source|\.|set|unset|eval)\s/;
+/** The same for cmd, which ignores case, needs no space and has no "then": "SET TAG=dev&& ", "cd..\infra && ", "if exist x cd x && ". */
+const CHANGES_CMD = /(?:^|[&|(@"']|\b(?:do|else|if\s[^&|]*)\s)\s*(?:cd|chdir|pushd|set)(?![\w-])/i;
+const changesShell = (cmd: string) => CHANGES_SHELL.test(cmd) || (isWindows && CHANGES_CMD.test(cmd));
+
+/** A batch file that cmd runs before an "up" can do that too, and anything else: "call env.bat && ". */
+const BATCH_FIRST = /(?:\bcall\s|\.(?:bat|cmd)\b).*[&|].*\b(?:up|start)\b/i;
 
 /** Options of docker and compose that are followed by a value. */
 const TAKES_VALUE =
   /^(-[cfpt]|--(context|config|file|project-name|project-directory|profile|env-file|ansi|progress|parallel|scale|timeout|attach|no-attach|exit-code-from|pull|wait-timeout))$/;
 
-/** Between the commands in a line. */
-const SEPARATOR = /&&|\|\|?|;/;
+/** The commands in a line, as they are written there. */
+function commandsIn(cmd: string): string[] {
+  let at = 0;
+  const parts = plainLine(cmd)
+    .split(/(&&|\|\|?|[;&])/)
+    .map((part) => cmd.slice(at, (at += part.length)));
+  return parts.filter((_, i) => i % 2 === 0);
+}
 
 /** Of two in a line, the last: the first has done its work when that begins. */
 export function composeUp(cmd: string): ComposeUp | null {
@@ -69,7 +93,7 @@ export function composeUp(cmd: string): ComposeUp | null {
 export function composeUps(cmd: string): ComposeUp[] {
   const unquoted = (s: string) => s.replace(/["']/g, "");
   const ups: ComposeUp[] = [];
-  for (const part of runsContainers(cmd) ? cmd.split(SEPARATOR) : []) {
+  for (const part of runsContainers(cmd) ? commandsIn(cmd) : []) {
     const found = /^(.*?)\b((?:docker|podman)(?:-compose)?)\s(.*)/.exec(part.replace(/[(){}]|\s[\d&]*>.*/g, " "));
     if (!found) continue;
     const [, before, program, rest] = found;
@@ -125,7 +149,9 @@ function startsNothing(part: string): boolean {
   if (/\b(docker|podman)(-compose)?\s+\S/.test(part)) return !/\s(up|start|run|restart|scale|watch)\b|\bcompose\b.*\screate\b/.test(part);
   // "source dev.env" sets variables, but "source db.sh" can do anything.
   if (/^\s*(source|\.)\s+(?!\S*env)/.test(part)) return false;
-  return !/\w/.test(part) || CHANGES_SHELL.test(part) || /^\s*(true|test|\[|echo|sleep|mkdir|cp|rm|cat|grep|head|sed|awk|tail|tee)(\s|$)/.test(part);
+  return (
+    !/\w/.test(part) || WAITS.test(part) || changesShell(part) || /^\s*(true|test|\[|echo|sleep|mkdir|cp|rm|cat|grep|head|sed|awk|tail|tee)(\s|$)/.test(part)
+  );
 }
 
 /** Where a compose command has its service, by its port rule. A container's log only names the port it has inside. */
@@ -189,7 +215,7 @@ async function askCompose({ command, cwd, env }: Service, up: ComposeUp, project
   // What a shell makes of these is beyond us. For Windows' own, a backslash is just part of a path.
   const signs = isWindows ? /[%^]/ : /[$`*\\]|^~/;
   const forShell = [...up.command, ...up.env.map(([, value]) => value)].some((word) => signs.test(word));
-  if (forShell || CHANGES_SHELL.test(command) || /\bpodman\b/.test(command)) return null;
+  if (forShell || changesShell(command) || (isWindows && BATCH_FIRST.test(command)) || /\bpodman\b/.test(command)) return null;
   // What a named service depends on can be of a profile that is only active with it.
   const [asked, services] = project ? [[...up.command, "--profile", "*"], []] : [up.command, up.services];
   return api.composeContainers(cwd, asked, services, [...env, ...up.env]).catch(() => null);
