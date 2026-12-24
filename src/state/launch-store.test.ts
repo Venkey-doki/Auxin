@@ -2051,6 +2051,31 @@ describe("ready: containers", () => {
     });
   });
 
+  it("compose: with a port rule, what Compose knows still counts when Docker can't say who has the port", async () => {
+    // Any container on this machine's own network could have it, or Docker doesn't answer.
+    for (const said of [[{ name: "exporter-1", port: null }], null])
+      await each(["docker compose up -d db", "docker compose -f db.yml up -d && docker compose -f app.yml up -d web"], async (command) => {
+        rust.containers = {};
+        const first = start();
+        await pass(1_000);
+        rust.containers = { db: [[5433, 5432]] };
+        comesUp("infra-db-1", 5433);
+        emit("db", "exited", 0);
+        await pass(3_000);
+        expect(first.result, command).toEqual({ status: "ready" });
+
+        // "docker compose down" in a terminal, and then something else listens there.
+        rust.containers = {};
+        rust.docker = said;
+        taken(5433);
+        emit("api", "stopped");
+        const again = start();
+        await pass(3_000);
+        expect(again.result, command).toEqual({ status: "failed", serviceId: "db", why: THEIRS, notStarted: ["api"] });
+        expect(rust.started, command).toEqual(["db", "api"]);
+      });
+  });
+
   it("compose: with a port rule, one that it names on this machine's own network is up already", async () => {
     await each(["docker compose up -d db"], async (command) => {
       rust.containers = { db: null };

@@ -1138,7 +1138,9 @@ async function containersFor(svc: Service, { told: [port], outside }: Expected, 
   if (!port || (its && (listsAll || Object.values(its).some(mayHavePort)))) return { containers: its, disputed: false };
   // Docker still knows which container has that port, but not whose it is.
   const all = await containersOn(port, svc);
-  if (!all) return { containers: null, disputed: !before }; // one that is open before the start isn't its own
+  // If it can't say, what Compose knows is still better than to take whatever is open there for the service. One that is
+  // open before the start isn't its own.
+  if (!all) return { containers: outside ? null : its, disputed: !before };
   const r = get().runtime[svc.id];
   const isIts = (container: string) => {
     if (before) return !!run?.readyWith?.has(container);
