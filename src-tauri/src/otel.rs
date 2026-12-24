@@ -32,7 +32,7 @@ pub const PORTS: [u16; 2] = [4318, 4319];
 #[cfg(unix)]
 const ANSWER_LIMIT: Duration = Duration::from_millis(300);
 /// What the Langfuse SDKs add to their base URL.
-const LANGFUSE_TRACES: &str = "/api/public/otel/v1/traces";
+pub const LANGFUSE_TRACES: &str = "/api/public/otel/v1/traces";
 /// Where the start helpers send spans that have begun.
 const STARTS: &str = "/v1/auxin/start";
 /// The error of a span whose program was gone before it ended.

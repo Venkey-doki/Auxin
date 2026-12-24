@@ -24,6 +24,8 @@ export interface Known {
   kinds?: Record<string, string>;
   /** The services that `auxin run` started, in terminals of their own. */
   outside?: string[];
+  /** Whether those terminals are on Windows. */
+  isWindows?: boolean;
   /** The running services that a call to this target reaches, or that use this queue. */
   servicesAt?: (target: JourneyTarget) => string[];
   /** Spans that take an item from a Redis list, from traces of their own. */
@@ -41,7 +43,7 @@ export const isBefore = (a: number, b: number) => a < b - 1;
 export function findGaps(
   steps: JourneyStep[],
   health: Record<string, string>,
-  { kinds = {}, outside = [], servicesAt = () => [], taken = [] }: Known = {},
+  { kinds = {}, outside = [], isWindows = false, servicesAt = () => [], taken = [] }: Known = {},
 ): Gap[] {
   const byId = new Map(steps.map((s) => [s.id, s]));
   const spans = steps.flatMap((s) => s.spans);
@@ -87,7 +89,7 @@ export function findGaps(
   /** The lines that add OpenTelemetry to a service, if there are any for its language. */
   const addOtel = (name: string) => {
     const language = asLanguage(kinds[name]);
-    return language && (outside.includes(name) ? OTEL_OUTSIDE : OTEL)[language];
+    return language && (outside.includes(name) ? OTEL_OUTSIDE[language](isWindows ? setInPowerShell : setInShell) : OTEL[language]);
   };
 
   /** Whether a list is cut to its latest items, as a history is. */
@@ -276,6 +278,9 @@ const SWITCH = `# and turn on "Send OpenTelemetry traces to Auxin", then start i
 /**
  * In Node, ES modules need the loader hook: without it a server on `node:http` sends nothing. It isn't for every
  * service, since `tsx` then loses the spans of a CommonJS one. pnpm finds it only if its package is installed by name.
+ *
+ * `register` handles SIGTERM without ending the program, so Stop would have to kill it after 5 s. It needs a moment
+ * to send the last spans, which are lost when the program exits at once.
  */
 const OTEL: Record<Language, string> = {
   node: `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node @opentelemetry/instrumentation
@@ -283,6 +288,8 @@ const OTEL: Record<Language, string> = {
 NODE_OPTIONS=--require @opentelemetry/auto-instrumentations-node/register
 # with "type": "module" in package.json, or .mjs files, also put this at its end, after a space
 --experimental-loader=@opentelemetry/instrumentation/hook.mjs
+# also add this line to its code, or Stop takes 5 s. Leave it out if the code already exits on SIGTERM
+process.once("SIGTERM", () => setTimeout(process.exit, 1000));
 ${SWITCH}`,
   python: `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 opentelemetry-bootstrap -a install
@@ -293,19 +300,23 @@ OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
 ${SWITCH}`,
 };
 
+const setInShell = (name: string, value: string) => `export ${name}="${value}"`;
+/** Windows opens a terminal with PowerShell. It has no `export`, and cmd doesn't understand this line. */
+const setInPowerShell = (name: string, value: string) => `$env:${name} = "${value}" # in PowerShell`;
+
 /** The same for a service that `auxin run` started: of its settings in Auxin it gets only where to send traces. */
-const OTEL_OUTSIDE: Record<Language, string> = {
-  node: `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node @opentelemetry/instrumentation
+const OTEL_OUTSIDE: Record<Language, (set: typeof setInShell) => string> = {
+  node: (set) => `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node @opentelemetry/instrumentation
 # in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
 # then, in its terminal, set this variable and start it again with auxin run
-export NODE_OPTIONS="--require @opentelemetry/auto-instrumentations-node/register"
+${set("NODE_OPTIONS", "--require @opentelemetry/auto-instrumentations-node/register")}
 # with "type": "module" in package.json, or .mjs files, also put this inside the quotes, after a space
 --experimental-loader=@opentelemetry/instrumentation/hook.mjs`,
-  python: `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
+  python: (set) => `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 opentelemetry-bootstrap -a install
 # in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
 # then, in its terminal, set this variable, or its output loses the lines of Flask and Celery
-export OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
+${set("OTEL_PYTHON_DISABLED_INSTRUMENTATIONS", "logging")}
 # and start it again with this before its own command
 auxin run -- opentelemetry-instrument`,
 };

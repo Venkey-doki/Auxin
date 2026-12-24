@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { composedContainer, detectPorts, refusedPort, takenPorts } from "./util";
 
 describe("detectPorts", () => {
@@ -106,5 +106,20 @@ describe("takenPorts", () => {
       ["Backup of port 5432: snapshot already taken", []],
     ];
     for (const [line, ports] of lines) expect(takenPorts(line), line).toEqual(ports);
+  });
+});
+
+describe("isWindows", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ["Win32", true],
+    ["MacIntel", false],
+    ["Linux x86_64", false],
+    ["X11; Darwin arm64", false],
+  ])("on %s is %s", async (platform, expected) => {
+    vi.stubGlobal("navigator", { platform });
+    vi.resetModules();
+    expect((await import("./util")).isWindows).toBe(expected);
   });
 });

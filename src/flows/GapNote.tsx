@@ -4,13 +4,14 @@ import { useEffect, useMemo, useState } from "react";
 import { Button, cx } from "../components/ui";
 import { api, type Span } from "../lib/api";
 import type { Service } from "../lib/types";
+import { isWindows } from "../lib/util";
 import { useTopology } from "../map/store";
 import { selectServices, serviceForSpan, toast, useStore } from "../state/store";
 import { traceHealth } from "../traces/health";
 import { findGaps, isBefore, TAKES, type Gap } from "./gaps";
 import { cacheCommand, type JourneyStep, type JourneyTarget } from "./journey";
 import { reader } from "./spans";
-import { resolveTarget } from "./targets";
+import { isLocal, resolveTarget } from "./targets";
 import type { JourneyState } from "./watch";
 
 interface Around {
@@ -69,13 +70,12 @@ export function useGaps(steps: JourneyStep[], state?: JourneyState): Gap[] {
     return findGaps(steps, lastSeen ? about((s) => traceHealth(s, seen.get(s.id))) : {}, {
       kinds: about((s) => s.kind),
       outside: running.filter((s) => runtime[s.id].external).map((s) => s.name),
+      isWindows,
       servicesAt: (target) => servicesAt(target).map((s) => s.name),
       taken,
     });
   }, [isOver, steps, found, services, runtime, nodes, edges, known]);
 }
-
-const isLocal = (host = "") => /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[?::1\]?)$/i.test(host);
 
 /** Stands under the step where the trail ends. The lines show when asked for, because one comes for the journey. */
 export function GapNote({ gap, className, indent, open, onToggle }: GapNoteProps) {

@@ -56,7 +56,7 @@ export interface ServiceOverride {
   env?: [string, string][];
   useVenv?: boolean;
   color?: number;
-  /** Port the service last announced in its logs; used while it's stopped. */
+  /** Port the service last announced in its logs; used while it's stopped, if nothing else says which it is. */
   lastPort?: number;
   /** Send its OpenTelemetry traces to Auxin (defaults to on when it uses an SDK). */
   otel?: boolean;

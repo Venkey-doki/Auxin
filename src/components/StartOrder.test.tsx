@@ -22,9 +22,11 @@ vi.mock("./LogView", () => ({ LogView: () => null }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 import type { DetectedService, ServiceOverride } from "../lib/types";
-import { activeWorkspace, resetOverride, setOverride, startGroup, stopAll, useStore } from "../state/store";
+import { servicePorts } from "../flows/store";
+import { activeWorkspace, resetOverride, serviceById, setOverride, startGroup, stopAll, useStore } from "../state/store";
 import { GroupView } from "./GroupView";
 import { ServiceView } from "./ServiceView";
+import { Ticket } from "./Ticket";
 
 let root: Root;
 let host: HTMLElement;
@@ -272,6 +274,21 @@ describe("ready when", () => {
     expect(row("auth")).toContain("port 4100");
     act(() => setOverride("/w/auth", { command: "docker compose up" }));
     expect(row("auth")).toContain("containers running");
+  });
+
+  it.each<[string, ServiceOverride, number]>([
+    ["its .env", {}, 3000],
+    ["its .env rather than where it was last", { lastPort: 3200 }, 3000],
+    ["its command", { command: "npm start -- --port 3100" }, 3100],
+    ["its variables", { env: [["PORT", "3100"]] }, 3100],
+    ["its command rather than its variables", { command: "npm start -- --port 3100", env: [["PORT", "3300"]], lastPort: 3200 }, 3100],
+  ])("expects a stopped service on the port in %s, as its ticket and {{service}} do", (_, api, port) => {
+    openOrder(undefined, { overrides: { "/w/api": api } });
+    expect(rule("api").closest("li")!.textContent).toContain(`port ${port}`);
+    const service = serviceById("/w/api")!;
+    render(<Ticket service={service} />);
+    expect(host.textContent).toContain(`:${port}`);
+    expect(servicePorts().urls.api).toBe(`http://localhost:${port}`);
   });
 
   it("a port starts from the one Auxin expects, and must be a real one", () => {

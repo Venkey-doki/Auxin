@@ -18,6 +18,11 @@ export function likelyPort(cmd: string): number | null {
   return portFromCommand(cmd) ?? (Number(/PORT=(\d{2,5})/.exec(cmd)?.[1]) || null);
 }
 
+/** The port a service is told to use: its command and the variables set in Auxin beat what its files say (`found`). */
+export function toldPort(cmd: string, env: [string, string][] = [], found: number | null = null): number | null {
+  return portFromCommand(cmd) ?? (Number(env.find(([k]) => k === "PORT")?.[1]) || found);
+}
+
 /** Whether a command comes down to containers. "docker compose up -d && npm run dev" comes down to what follows them. */
 function runsContainers(cmd: string): boolean {
   const parts = cmd.split(/&&|\|\||;/).filter((part) => /\w/.test(part)); // "{ docker compose up; }"

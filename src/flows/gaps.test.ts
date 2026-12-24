@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import job from "../../fixtures/otel/job.js?raw";
 import type { Span } from "../lib/api";
 import { findGaps, type Gap, type Known } from "./gaps";
 import { buildJourney, type JourneyStep } from "./journey";
@@ -529,8 +530,12 @@ describe("a call to a service without OpenTelemetry", () => {
 NODE_OPTIONS=--require @opentelemetry/auto-instrumentations-node/register
 # with "type": "module" in package.json, or .mjs files, also put this at its end, after a space
 --experimental-loader=@opentelemetry/instrumentation/hook.mjs
+# also add this line to its code, or Stop takes 5 s. Leave it out if the code already exits on SIGTERM
+process.once("SIGTERM", () => setTimeout(process.exit, 1000));
 # and turn on "Send OpenTelemetry traces to Auxin", then start it again`,
     );
+    // An ignored test in process.rs stops the fixture and checks that its last spans arrive.
+    expect(lines("node")).toContain(job.trim().split("\n").pop());
     expect(lines("python")).toBe(
       `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 opentelemetry-bootstrap -a install
@@ -558,11 +563,19 @@ export NODE_OPTIONS="--require @opentelemetry/auto-instrumentations-node/registe
 opentelemetry-bootstrap -a install
 # in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
 # then, in its terminal, set this variable, or its output loses the lines of Flask and Celery
-export OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
+export OTEL_PYTHON_DISABLED_INSTRUMENTATIONS="logging"
 # and start it again with this before its own command
 auxin run -- opentelemetry-instrument`,
     );
     expect(lines("go")).toBeUndefined();
+  });
+
+  it("sets the variable as PowerShell does on Windows, which has no export", () => {
+    const lines = (kind: string) =>
+      gapsOf([call()], { billing: "none" }, { ...known, kinds: { billing: kind }, outside: ["billing"], isWindows: true })[0].snippet!.split("\n");
+    expect(lines("node")).toContain('$env:NODE_OPTIONS = "--require @opentelemetry/auto-instrumentations-node/register" # in PowerShell');
+    expect(lines("python")).toContain('$env:OTEL_PYTHON_DISABLED_INSTRUMENTATIONS = "logging" # in PowerShell');
+    expect([...lines("node"), ...lines("python")].filter((line) => line.startsWith("export"))).toEqual([]);
   });
 
   it("names the switch when it has no lines for the service's language", () => {

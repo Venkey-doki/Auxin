@@ -12,12 +12,11 @@ import { api } from "../lib/api";
 import { toCurl } from "../lib/curl";
 import { formatClock, SERVICE_COLORS } from "../lib/util";
 import { selectServices, startService, toast, useStore } from "../state/store";
-import { buildJourney } from "./journey";
 import { JourneyView, type JourneyViewProps } from "./JourneyView";
 import { allSteps, CHECK_OPS, outsideWorkspace, type BodyKind, type Check, type CheckOp, type FlowDoc, type FlowStep } from "./model";
 import { formatBytes, formatMs, Json, KVTable, METHOD_COLOR, METHODS, Tabs, VarInput } from "./parts";
 import { AllSpans } from "./SpanWaterfall";
-import { cancelStep, sendStep, type StepOutcome } from "./runner";
+import { cancelStep, journeyOf, sendStep, type StepOutcome } from "./runner";
 import { rk, serviceIdFor, updateStep, useFlows, varSources } from "./store";
 import type { TraceLine, TraceResult } from "./trace";
 import { resolve, resolveHidingSecrets } from "./vars";
@@ -684,7 +683,6 @@ type OpenStep = Pick<JourneyViewProps, "open" | "onOpen" | "focusRef">;
 /** The request's journey, then every span behind it. */
 function Spans({ out, pane, openStep }: { out: StepOutcome; pane: HTMLElement | null; openStep: OpenStep }) {
   const { spans, traceId } = out;
-  const steps = useMemo(() => buildJourney(spans ?? [], traceId ? [traceId] : []), [spans, traceId]);
   if (!spans?.length) return null;
   return (
     <>
@@ -695,7 +693,7 @@ function Spans({ out, pane, openStep }: { out: StepOutcome; pane: HTMLElement | 
             <span style={{ color: METHOD_COLOR[out.method] }}>{out.method}</span> {pathOf(out.url)}
           </>
         }
-        steps={steps}
+        steps={journeyOf(out)}
         state={out.journeyState}
         inFlight={isInFlight(out)}
         note={endedEarly(out)}
