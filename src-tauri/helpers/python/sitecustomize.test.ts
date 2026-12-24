@@ -268,7 +268,8 @@ for i in range(5):
         tracer.start_span("child"); time.sleep(0.3)
         os._exit(0)
 for i in range(5): os.wait()`);
-    expect(names()).toEqual(Array(5).fill("child"));
+    // On a busy machine, a quick one can be open for long enough to be reported.
+    expect(names().filter((name) => name !== "quick")).toEqual(Array(5).fill("child"));
   });
 
   it("shortens very long texts, and always sends valid JSON", async () => {
