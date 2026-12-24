@@ -25,12 +25,12 @@ const WITH_VALUE = new Set(
   unix-socket upload-file upload-flags url url-query user user-agent variable vlan-priority write-out`.split(/\s+/),
 );
 
-/** The long names of the short options that have a value or change the request. */
+/** The long names of the short options that have a value, change the request or end it. */
 // prettier-ignore
 const LONG: Record<string, string> = {
   A: "user-agent", b: "cookie", c: "cookie-jar", C: "continue-at", d: "data", D: "dump-header", e: "referer", E: "cert", F: "form", g: "globoff",
   G: "get", H: "header", I: "head", K: "config", m: "max-time", n: "netrc", o: "output", P: "ftp-port", Q: "quote", r: "range", t: "telnet-option",
-  T: "upload-file", u: "user", U: "proxy-user", w: "write-out", x: "proxy", X: "request", y: "speed-time", Y: "speed-limit", z: "time-cond",
+  T: "upload-file", u: "user", U: "proxy-user", w: "write-out", x: "proxy", X: "request", y: "speed-time", Y: "speed-limit", z: "time-cond", ":": "next",
 };
 
 /** Options that change the request, or the server it goes to, and that a request in a flow has no place for. */
@@ -120,7 +120,7 @@ function unescapeAnsiC(text: string): string {
       return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(new Uint8Array(bytes));
     } catch {
       // Firefox writes a character up to \xff that way.
-      return String.fromCharCode(...bytes);
+      return bytes.map((byte) => String.fromCharCode(byte)).join("");
     }
   });
 }
@@ -153,11 +153,6 @@ export function parseCurl(input: string): ParsedRequest | null {
   const warnings: string[] = [];
   const words = tokenize(input, warnings);
   if (!/^curl(\.exe)?$/.test(words[0] ?? "")) return null;
-  const next = words.findIndex((w) => w === "--next" || w === "-:");
-  if (next > 0) {
-    words.length = next;
-    warnings.push("The command sends several requests. Only the first one is read.");
-  }
   let method = "";
   let url = "";
   const headers: [string, string][] = [];
@@ -172,6 +167,11 @@ export function parseCurl(input: string): ParsedRequest | null {
     }
     for (const { shown, name, value: joined } of optionsIn(words[i])) {
       const value = WITH_VALUE.has(name) ? (joined ?? words[++i] ?? "") : "";
+      if (name === "next") {
+        warnings.push("The command sends several requests. Only the first one is read.");
+        words.length = i + 1;
+        break;
+      }
       given.set(name, shown);
       if (name === "request") method = value.toUpperCase();
       else if (name === "url") url = value;

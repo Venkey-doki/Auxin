@@ -148,6 +148,16 @@ describe("curl import", () => {
     expect(parseCurl("curl http://a/b?x=1&y=2;z")!.url).toBe("http://a/b?x=1&y=2;z");
     const two = parseCurl("curl http://a/b --next -d x http://c")!;
     expect(two).toMatchObject({ method: "GET", url: "http://a/b", body: "", warnings: [expect.stringContaining("Only the first one")] });
+    expect(parseCurl("curl http://a/b -s: http://c")).toMatchObject({ url: "http://a/b", warnings: [expect.stringContaining("Only the first one")] });
+  });
+
+  it.each(["-:", "--next", "-", "|", "; x", "-X"])("takes the value of an option as it is, also one that means something elsewhere: %s", (body) => {
+    const sent = { ...request, method: "POST", headers: [["X-A", body]] as [string, string][], body };
+    expect(parseCurl(toCurl(sent))).toEqual(sent);
+  });
+
+  it("reads a long run of bytes in $'…', as in a copied upload", () => {
+    expect(parseCurl(`curl http://a/b --data-raw $'${String.raw`\xe9`.repeat(200_000)}'`)!.body).toBe("é".repeat(200_000));
   });
 
   it("reads what Chrome copies for the Windows command line", () => {
