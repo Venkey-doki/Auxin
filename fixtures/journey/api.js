@@ -41,6 +41,8 @@ async function main() {
     "bullmq-otel-failed": () => traced.add("broken", job, { attempts: 2 }),
     "bullmq-otel-queue-only": () => halfTraced.add("welcome", job),
     rabbitmq: () => channel.sendToQueue("emails", Buffer.from(JSON.stringify(job))),
+    "rabbitmq-retried": () => channel.publish("shop", "order.placed", Buffer.from(JSON.stringify(job))),
+    "rabbitmq-dead-letter": () => channel.sendToQueue("invoices", Buffer.from(JSON.stringify(job))),
     kafka: () => producer.send({ topic: "emails", messages: [{ value: JSON.stringify(job) }] }),
     "kafka-batch": () => producer.send({ topic: "emails-batch", messages: [{ value: JSON.stringify(job) }] }),
     sqs: () => sqs.send(new SendMessageCommand({ QueueUrl: `${SQS_URL}/emails`, MessageBody: JSON.stringify(job) })),

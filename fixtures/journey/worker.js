@@ -54,6 +54,24 @@ async function main() {
     await handle(JSON.parse(message.content));
     channel.ack(message);
   });
+  // An order that is refused waits in "orders.retry" for a moment, then RabbitMQ puts it back in "orders".
+  await channel.assertExchange("shop", "topic");
+  await channel.assertQueue("orders", { deadLetterExchange: "", deadLetterRoutingKey: "orders.retry" });
+  await channel.assertQueue("orders.retry", { messageTtl: 300, deadLetterExchange: "", deadLetterRoutingKey: "orders" });
+  await channel.bindQueue("orders", "shop", "order.*");
+  await channel.consume("orders", async (message) => {
+    if (!message.properties.headers["x-death"]) return channel.nack(message, false, false);
+    await handle(JSON.parse(message.content));
+    channel.ack(message);
+  });
+  // An invoice that is refused is put aside for good, and that is noted.
+  await channel.assertQueue("invoices", { deadLetterExchange: "", deadLetterRoutingKey: "invoices.dead" });
+  await channel.assertQueue("invoices.dead");
+  await channel.consume("invoices", (message) => channel.nack(message, false, false));
+  await channel.consume("invoices.dead", async (message) => {
+    await handle(JSON.parse(message.content));
+    channel.ack(message);
+  });
 
   const kafka = new Kafka({ brokers: [KAFKA_BROKER], logLevel: 1 });
   const each = {

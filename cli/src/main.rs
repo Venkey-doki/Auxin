@@ -85,14 +85,15 @@ enum FlowCmd {
     /// Run a flow, and show each request and what it led to
     ///
     /// It's the same run as in the app, which shows it too. Ctrl-C stops it. The exit code is 0 if every
-    /// request passed its checks, 1 if one didn't, and 2 if the flow couldn't be run.
+    /// request passed its checks, 1 if one didn't, and 2 if the flow couldn't be run. With --wait it's
+    /// also 1 if a worker failed for good, or was still busy after 2 minutes.
     Run {
         /// The flow's name
         name: String,
         /// Use this environment instead of the one picked in Auxin
         #[arg(long, value_name = "NAME")]
         env: Option<String>,
-        /// Wait until the work the requests started has ended, for example in a queue's worker
+        /// Wait for the work the requests started, for example in a queue's worker, and fail if it did
         #[arg(long)]
         wait: bool,
         /// Print the saved record of the run as JSON, with secrets hidden

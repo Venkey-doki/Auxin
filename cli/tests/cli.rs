@@ -525,6 +525,60 @@ mod with_the_app {
         }
     }
 
+    fn worker(service: &str, state: &str) -> Value {
+        json!({ "step": "Create order", "service": service, "text": "picked up a message from \"emails\" (SQS)", "state": state })
+    }
+
+    /// The last lines of a run whose work behind the responses failed, with this status of the responses.
+    fn verdict(status: &'static str, work: Vec<Value>) -> String {
+        let app = App::start(move |_, conn| {
+            conn.event("step", json!({ "name": "Create order", "state": status }));
+            conn.ok(json!({ "passed": false, "record": { "flow": "Checkout", "status": status, "failedWork": work } }));
+        });
+        let output = app.run(&["flow", "run", "checkout", "--wait"]);
+        assert_eq!((output.status.code(), stderr(&output).as_str()), (Some(1), ""));
+        stdout(&output).split_once("Create order\n").unwrap().1.to_string()
+    }
+
+    #[test]
+    fn flow_run_wait_says_which_worker_failed_although_the_responses_were_fine() {
+        assert_eq!(
+            verdict("passed", vec![worker("mailer", "failed")]),
+            "\nCheckout failed. The responses were fine, but mailer failed at this step of Create order: picked up a message from \"emails\" (SQS).\n"
+        );
+        assert_eq!(
+            verdict("passed", vec![worker("mailer", "unfinished")]),
+            "\nCheckout failed. The responses were fine, but mailer didn't finish this step of Create order: picked up a message from \"emails\" (SQS).\n"
+        );
+        // Nothing from a trace can disturb the terminal.
+        assert!(verdict("passed", vec![worker("mail\u{1b}[2Jer", "failed")]).contains("but mailer failed"));
+    }
+
+    #[test]
+    fn flow_run_wait_lists_several_pieces_of_failed_work_above_the_last_line() {
+        let listed = "\nmailer failed at this step of Create order: picked up a message from \"emails\" (SQS)\n\
+                      billing didn't finish this step of Create order: picked up a message from \"emails\" (SQS)\n\n";
+        let work = || vec![worker("mailer", "failed"), worker("billing", "unfinished")];
+        let several = "2 steps of the work behind the requests failed or didn't finish (see above).\n";
+        assert_eq!(verdict("passed", work()), format!("{listed}Checkout failed. The responses were fine, but {several}"));
+        // When a response failed too, that is said above.
+        assert_eq!(verdict("failed", work()), format!("{listed}Checkout failed. Also, {several}"));
+        assert!(verdict("failed", vec![worker("mailer", "failed")]).starts_with("\nCheckout failed. Also, mailer failed at this step of Create order: "));
+    }
+
+    #[test]
+    fn flow_run_wait_json_has_the_failed_work_in_the_record() {
+        let app = App::start(|_, conn| {
+            conn.ok(json!({ "passed": false, "record": { "flow": "Checkout", "status": "passed", "failedWork": [worker("mailer", "failed")] } }));
+        });
+        let output = app.run(&["flow", "run", "checkout", "--wait", "--json"]);
+        assert_eq!(
+            serde_json::from_str::<Value>(&stdout(&output)).unwrap(),
+            json!({ "flow": "Checkout", "status": "passed", "failedWork": [worker("mailer", "failed")] })
+        );
+        assert_eq!((output.status.code(), stderr(&output).as_str()), (Some(1), ""));
+    }
+
     #[test]
     fn flow_run_passes_on_the_environment_and_whether_to_wait() {
         let app = App::start(|_, conn| conn.ok(json!({ "passed": true, "record": { "flow": "Checkout" } })));

@@ -5,7 +5,7 @@ import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
 import langfuse from "./fixtures/ai/langfuse-5.json";
 import openinference from "./fixtures/ai/openinference-0.1.json";
 import openllmetry from "./fixtures/ai/openllmetry-0.38.json";
-import { buildJourney, type JourneyStep } from "./journey";
+import { buildJourney, failedWork, type JourneyStep } from "./journey";
 
 const T1 = "a".repeat(32);
 const T2 = "b".repeat(32);
@@ -1519,6 +1519,148 @@ describe("steps that are still running", () => {
       [6, "ok"],
       [1, "running"],
     ]);
+  });
+});
+
+describe("work that failed in the end", () => {
+  const sent = (queue: string, p: Part = {}) => span({ ...kafka("send", queue), spanId: "sent", ...p });
+  /** A worker reads what was sent, once per call. */
+  const read = (queue: string, startMs: number, state: "ok" | "failed" | "running", p: Part = {}) =>
+    span({
+      ...kafka("process", queue),
+      parentSpanId: "sent",
+      service: "worker",
+      startMs,
+      durationMs: state === "running" ? 0 : 5,
+      inProgress: state === "running",
+      status: state === "failed" ? "error" : "unset",
+      ...p,
+    });
+  const id = (value: string, queue = "emails"): Part => ({ attributes: { ...kafka("process", queue).attributes, "messaging.message.id": value } });
+  const failed = (...spans: Span[]) => failedWork(buildJourney(spans, [T1])).map((s) => [s.service, s.target?.label ?? s.text, s.startMs, s.state]);
+
+  it("is a message whose last attempt failed, however many there were", () => {
+    expect(failed(sent("emails"), read("emails", 10, "failed"))).toEqual([["worker", "emails", 10, "error"]]);
+    expect(failed(sent("emails"), read("emails", 10, "failed"), read("emails", 20, "failed"))).toEqual([["worker", "emails", 20, "error"]]);
+    expect(failed(sent("emails"), read("emails", 10, "failed"), read("emails", 20, "ok"))).toEqual([]);
+    // Delivered again although it had been handled.
+    expect(failed(sent("emails"), read("emails", 10, "ok"), read("emails", 20, "failed"))).toEqual([["worker", "emails", 20, "error"]]);
+    expect(failed(sent("emails"))).toEqual([]);
+    // Its sender isn't known.
+    expect(failed(read("emails", 10, "failed", { parentSpanId: null }))).toEqual([["worker", "emails", 10, "error"]]);
+  });
+
+  it("goes by which attempt began last, and then by which ended last", () => {
+    // The first one took so long that the queue gave the message to another reader.
+    expect(failed(sent("emails"), read("emails", 10, "failed", { durationMs: 500 }), read("emails", 40, "ok"))).toEqual([]);
+    const [quick, slow] = [{ durationMs: 0.2 }, { durationMs: 0.9 }];
+    expect(failed(sent("emails"), read("emails", 10, "ok", slow), read("emails", 10, "failed", quick))).toEqual([]);
+    expect(failed(sent("emails"), read("emails", 10, "failed", slow), read("emails", 10, "ok", quick))).toEqual([["worker", "emails", 10, "error"]]);
+  });
+
+  it("is also a message that is still being handled, unless it was handled since", () => {
+    expect(failed(sent("emails"), read("emails", 10, "failed"), read("emails", 20, "running"))).toEqual([["worker", "emails", 20, "running"]]);
+    expect(failed(sent("emails"), read("emails", 10, "running"), read("emails", 20, "ok"))).toEqual([]);
+  });
+
+  it("each worker answers for itself, and for every message", () => {
+    const other = { service: "billing" };
+    expect(failed(sent("emails"), read("emails", 10, "failed"), read("emails", 20, "ok", other))).toEqual([["worker", "emails", 10, "error"]]);
+    // Two messages to one queue.
+    const second = { spanId: "sent2", startMs: 2 };
+    expect(failed(sent("emails"), sent("emails", second), read("emails", 10, "failed"), read("emails", 20, "ok", { parentSpanId: "sent2" }))).toEqual([
+      ["worker", "emails", 10, "error"],
+    ]);
+    // Further down the line: the first worker did its part.
+    const next = [
+      sent("mails", { spanId: "next", parentSpanId: "done", service: "worker", startMs: 12 }),
+      read("mails", 30, "failed", { parentSpanId: "next" }),
+    ];
+    expect(failed(sent("emails"), read("emails", 10, "ok", { spanId: "done" }), ...next)).toEqual([["worker", "mails", 30, "error"]]);
+  });
+
+  it("each consumer group of a service answers for itself, also through its retry topic", () => {
+    const by = (group: string, topic = "emails", name = "messaging.consumer.group.name"): Part => ({
+      attributes: { ...kafka("process", topic).attributes, [name]: group },
+    });
+    for (const name of ["messaging.consumer.group.name", "messaging.kafka.consumer.group"])
+      expect(failed(sent("emails"), read("emails", 10, "failed", by("mail", "emails", name)), read("emails", 20, "ok", by("audit", "emails", name)))).toEqual([
+        ["worker", "emails", 10, "error"],
+      ]);
+    expect(failed(sent("emails"), read("emails", 10, "failed", by("mail")), read("emails", 20, "ok", by("mail")))).toEqual([]);
+    // As Spring names them.
+    const again = sent("emails-retry-0", { spanId: "again", parentSpanId: "first", service: "worker", startMs: 12 });
+    const first = read("emails", 10, "failed", { spanId: "first", ...by("mail") });
+    const retry = by("mail-retry-0", "emails-retry-0");
+    expect(failed(sent("emails"), first, read("emails-retry-0", 20, "ok", retry))).toEqual([]);
+    expect(failed(sent("emails"), first, again, read("emails-retry-0", 20, "ok", { parentSpanId: "again", ...retry }))).toEqual([]);
+  });
+
+  it("several messages sent in one go are told apart by their ids", () => {
+    expect(failed(sent("emails"), read("emails", 10, "failed", id("1")), read("emails", 20, "ok", id("2")))).toEqual([["worker", "emails", 10, "error"]]);
+    expect(failed(sent("emails"), read("emails", 10, "failed", id("1")), read("emails", 20, "ok", id("1")))).toEqual([]);
+  });
+
+  it("a batch that failed is made up for once every message in it was handled", () => {
+    const sends = [sent("emails", { spanId: "a" }), sent("emails", { spanId: "b", startMs: 1 })];
+    const batch = (startMs: number, state: "ok" | "failed", ...ids: string[]) =>
+      read("emails", startMs, state, { traceId: T2, parentSpanId: null, links: ids.map((spanId) => ({ traceId: T1, spanId })) });
+    expect(failed(...sends, batch(10, "failed", "a", "b"), batch(20, "ok", "b", "a"))).toEqual([]);
+    expect(failed(...sends, batch(10, "failed", "a", "b"), batch(20, "ok", "a"), batch(30, "ok", "b"))).toEqual([]);
+    expect(failed(...sends, batch(10, "failed", "a", "b"), batch(20, "ok", "a"))).toEqual([["worker", "emails", 10, "error"]]);
+  });
+
+  it.each(["emails-retry", "emails.retry.30s", "retry-emails", "emails_retries_2", "Emails-Retry-10-1"])("%s goes on with the work of emails", (retry) => {
+    // The broker moved it there.
+    expect(failed(sent("emails"), read("emails", 10, "failed"), read(retry, 20, "ok"))).toEqual([]);
+    // The worker sent it there, and it was read from there or once it was back.
+    const again = sent(retry, { spanId: "again", parentSpanId: "first", service: "worker", startMs: 12 });
+    const first = read("emails", 10, "failed", { spanId: "first" });
+    for (const queue of [retry, "emails"]) expect(failed(sent("emails"), first, again, read(queue, 20, "ok", { parentSpanId: "again" }))).toEqual([]);
+    expect(failed(sent("emails"), first, again, read(retry, 20, "failed", { parentSpanId: "again" }))).toEqual([["worker", retry, 20, "error"]]);
+    // From there it went to the dead letters.
+    expect(failed(sent("emails"), first, again, read("emails.dead", 20, "ok", { parentSpanId: "again" }))).toEqual([["worker", "emails", 10, "error"]]);
+  });
+
+  it("other work makes up for nothing: another queue's, dead letters, or an event the failed worker had sent", () => {
+    for (const [queue, other] of [...["emails-dlq", "emails.dead", "emails-retry-dlq", "audit"].map((name) => ["emails", name]), ["メール", "監査"]])
+      expect(failed(sent(queue), read(queue, 10, "failed"), read(other, 20, "ok")), other).toEqual([["worker", queue, 10, "error"]]);
+    const event = (p: Part = {}) => sent("emails", { spanId: "event", parentSpanId: "first", service: "worker", startMs: 12, ...p });
+    const first = read("emails", 10, "failed", { spanId: "first" });
+    expect(failed(sent("emails"), first, event(), read("emails", 20, "ok", { parentSpanId: "event" }))).toEqual([["worker", "emails", 10, "error"]]);
+    // Someone the worker called put it in the retry queue.
+    const theirs = event({ ...kafka("send", "emails-retry"), service: "mailer" });
+    expect(failed(sent("emails"), first, theirs, read("emails", 20, "ok", { parentSpanId: "event" }))).toEqual([["worker", "emails", 10, "error"]]);
+  });
+
+  it("isn't what a worker coped with, or what went wrong while answering a request", () => {
+    const inside = { parentSpanId: "job", service: "worker", startMs: 12, status: "error" as const };
+    const query = span({ ...pg("INSERT INTO mails"), ...inside });
+    const call = span({ ...httpClient("http://localhost:4001/charge", "500"), ...inside });
+    const second = read("prices", 13, "failed", { parentSpanId: "job", durationMs: 1 });
+    expect(failed(sent("emails"), read("emails", 10, "ok", { spanId: "job" }), query, call, second)).toEqual([]);
+    expect(failed(sent("emails"), read("emails", 10, "failed", { spanId: "job" }), query, call, second)).toEqual([["worker", "emails", 10, "error"]]);
+    expect(failed(sent("emails"), read("emails", 10, "running", { spanId: "job" }), second)).toEqual([["worker", "emails", 10, "running"]]);
+
+    const server = span({ ...httpServer("/orders", "500"), spanId: "server", durationMs: 50, status: "error" });
+    expect(failed(server, read("inbox", 10, "failed", { service: "api", parentSpanId: "server" }))).toEqual([]);
+    expect(failed(server, sent("emails", { status: "error" }))).toEqual([]);
+  });
+
+  it("work that began with the request's trace alone counts too, as after an item in a Redis list", () => {
+    const server = span({ ...httpServer("/orders"), spanId: "server", durationMs: 20 });
+    const job = (startMs: number, state: "ok" | "failed", service: string) =>
+      span({ name: "handle job", kind: "consumer", service, parentSpanId: "server", startMs, status: state === "ok" ? "unset" : "error" });
+    expect(failed(server, job(10, "failed", "worker"))).toEqual([["worker", "handle job", 10, "error"]]);
+    // The same service, after it had answered.
+    expect(failed(server, job(30, "failed", "api"))).toEqual([["api", "handle job", 30, "error"]]);
+    // Nothing says that these two are one job.
+    expect(failed(server, job(10, "failed", "worker"), job(20, "ok", "worker"))).toEqual([["worker", "handle job", 10, "error"]]);
+  });
+
+  it("copes with as many attempts as a trace can hold", () => {
+    const attempts = Array.from({ length: 20_000 }, (_, i) => read("emails", 10 + i, "failed"));
+    expect(failed(sent("emails"), ...attempts)).toEqual([["worker", "emails", 20_009, "error"]]);
   });
 });
 

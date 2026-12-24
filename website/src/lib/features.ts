@@ -240,7 +240,7 @@ export const AREAS: FeatureArea[] = [
           },
           {
             name: "Made for scripts",
-            body: "Exits with 0 if the flow passed, 1 if it failed and 2 if it couldn't run. Pick an environment, wait for the work behind a queue, or print the run as JSON.",
+            body: "Exits with 0 if the flow passed, 1 if it failed and 2 if it couldn't run. Pick an environment, wait for the work behind a queue and fail if it did, or print the run as JSON.",
             token: "--env staging · --wait · --json",
           },
         ],

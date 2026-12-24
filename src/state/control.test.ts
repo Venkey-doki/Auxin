@@ -997,6 +997,200 @@ describe("flow.run", () => {
     expect(last(asked).result).toMatchObject({ passed: true });
   });
 
+  describe("what a worker made of it", () => {
+    const queue = (name: string): Partial<Span> => ({
+      attributes: [
+        ["messaging.system", "aws_sqs"],
+        ["messaging.destination.name", name],
+      ],
+    });
+    /** A request that puts a message in "emails", which "mailer" picks up as told: the last thing each time is what a test is about. */
+    const queued = (...attempts: Partial<Span>[]) => {
+      rust.answer = async (r) => {
+        const trace = traceOf(r);
+        rust.spans.push(received(trace), span(trace, "send", { parentSpanId: "in", kind: "producer", startMs: 1005, ...queue("emails") }));
+        attempts.forEach((p, i) =>
+          rust.spans.push(
+            span(trace, `try${i}`, { kind: "consumer", service: "mailer", parentSpanId: "send", startMs: 1100 + i * 100, ...queue("emails"), ...p }),
+          ),
+        );
+        return res(202);
+      };
+    };
+    const failed: Partial<Span> = { status: "error", statusMessage: "no such address: ann@example.com" };
+    const text = 'picked up a message from "emails" (SQS)';
+
+    beforeEach(() => save("Checkout", [step("Create order")]));
+
+    it("fails a run that waited for it, and names the request, the worker and the step, but not the error", async () => {
+      queued(failed, failed);
+      const asked = run({ wait: true });
+      await pass(10_000);
+      const { passed, record } = last(asked).result as { passed: boolean; record: object };
+      expect(passed).toBe(false);
+      expect(record).toMatchObject({ status: "passed", failedWork: [{ step: "Create order", service: "mailer", text, state: "failed" }] });
+      expect(JSON.stringify(asked.replies())).not.toContain("ann@example.com");
+      // The app and its history go by the responses, as for any run.
+      expect(useFlows.getState().runs[PATH].status).toBe("passed");
+      const saved = [...rust.files].filter(([path]) => path.startsWith("runs/checkout/")).map(([, content]) => JSON.parse(content) as object);
+      expect(saved).toEqual([{ ...JSON.parse(JSON.stringify(record)), failedWork: undefined }]);
+    });
+
+    it("changes nothing for a run that didn't wait", async () => {
+      queued(failed);
+      const asked = run();
+      await pass(10_000);
+      expect(last(asked).result).toMatchObject({ passed: true, record: { status: "passed" } });
+      expect(last(asked).result).not.toHaveProperty("record.failedWork");
+    });
+
+    it("passes when another attempt went well", async () => {
+      queued(failed, {});
+      const asked = run({ wait: true });
+      await pass(10_000);
+      expect(asked.replies()[1].data).toMatchObject({ lines: [{}, {}, {}, { text, ok: false }, { text, ok: true }] });
+      expect(last(asked).result).toMatchObject({ passed: true });
+      expect(last(asked).result).not.toHaveProperty("record.failedWork");
+    });
+
+    it("counts an attempt made after a long pause only when the flow's grace period covers it", async () => {
+      for (const [graceMs, passed] of [
+        [1500, false],
+        [40_000, true],
+      ] as const) {
+        rust.files.set(PATH, serializeFlow({ ...newFlow(PATH, "Checkout"), graceMs, steps: [step("Create order")] }).text);
+        queued(failed);
+        const asked = run({ wait: true });
+        await pass(5000);
+        // As with SQS, which gives a message to the next reader after 30 seconds.
+        const again = { kind: "consumer" as const, service: "mailer", parentSpanId: "send", startMs: 31_000, ...queue("emails") };
+        setTimeout(() => rust.spans.push(span(rust.spans[rust.spans.length - 1].traceId, "again", again)), 26_000);
+        await pass(45_000);
+        expect(last(asked).result, `${graceMs}`).toMatchObject({ passed });
+      }
+    });
+
+    it("is unfinished when a worker is still busy after two minutes", async () => {
+      queued(failed, { inProgress: true, durationMs: 0 });
+      const asked = run({ wait: true });
+      await pass(119_000);
+      expect(asked.replies()).toHaveLength(1);
+      await pass(3000);
+      expect(last(asked).result).toMatchObject({ passed: false, record: { failedWork: [{ service: "mailer", text, state: "unfinished" }] } });
+    });
+
+    it("is unfinished when Celery is still to try again after two minutes", async () => {
+      const retry = { attributes: [...queue("emails").attributes!, ["celery.state", "RETRY"]] as Span["attributes"] };
+      queued(retry, { kind: "producer", parentSpanId: "try0" });
+      const asked = run({ wait: true });
+      await pass(125_000);
+      expect(last(asked).result).toMatchObject({ passed: false, record: { failedWork: [{ service: "mailer", text, state: "unfinished" }] } });
+    });
+
+    describe("in a run that goes on, or isn't the only one", () => {
+      /** The first request's message is picked up at these times after it was sent; all requests are answered at once unless `answer` says otherwise. */
+      const pickedUp = (attempts: [number, Partial<Span>][], answer = async () => res(200)) => {
+        let first = true;
+        rust.answer = async (r) => {
+          if (!first) return answer();
+          first = false;
+          const trace = traceOf(r);
+          const mailer = (at: number): Partial<Span> => ({ kind: "consumer", service: "mailer", parentSpanId: "send", startMs: 1000 + at, ...queue("emails") });
+          rust.spans.push(received(trace), span(trace, "send", { parentSpanId: "in", kind: "producer", startMs: 1005, ...queue("emails") }));
+          for (const [at, p] of attempts) setTimeout(() => rust.spans.push(span(trace, `at${at}`, { ...mailer(at), ...p })), at);
+          return res(202);
+        };
+      };
+
+      it("counts an attempt made while a later request was waiting for it", async () => {
+        save("Checkout", [step("Create order"), step("Get order")]);
+        pickedUp(
+          [
+            [100, failed],
+            [30_000, {}],
+          ],
+          () => new Promise((resolve) => setTimeout(() => resolve(res(200)), 35_000)),
+        );
+        const asked = run({ wait: true });
+        await pass(45_000);
+        expect(last(asked).result).toMatchObject({ passed: true });
+        expect(asked.replies()[2].data).toMatchObject({ step: "Create order", lines: [{}, {}, {}, { text, ok: false }, { text, ok: true }] });
+      });
+
+      it("waits for the first of many requests as long as for the last", async () => {
+        save(
+          "Checkout",
+          Array.from({ length: 30 }, (_, i) => step(`Request ${i}`)),
+        );
+        pickedUp([[4000, failed]]);
+        const failing = run({ wait: true });
+        await pass(20_000);
+        expect(last(failing).result).toMatchObject({ passed: false, record: { failedWork: [{ step: "Request 0" }] } });
+
+        pickedUp([
+          [100, failed],
+          [4000, {}],
+        ]);
+        const retried = run({ wait: true });
+        await pass(20_000);
+        expect(last(retried).result).toMatchObject({ passed: true });
+      });
+
+      it("goes on waiting when the flow is run once more meanwhile", async () => {
+        pickedUp([
+          [100, failed],
+          [5000, {}],
+        ]);
+        const asked = run({ wait: true });
+        await pass(3000);
+        run();
+        await pass(20_000);
+        expect(last(asked).result).toMatchObject({ passed: true });
+      });
+    });
+
+    it("is told for each request, also when a response failed", async () => {
+      save("Checkout", [step("Create order"), step("Get order", { checks: [is("status", "200")] })]);
+      queued(failed);
+      const asked = run({ wait: true });
+      await pass(10_000);
+      expect(last(asked).result).toMatchObject({
+        passed: false,
+        record: { status: "failed", failedWork: [{ step: "Create order" }, { step: "Get order" }] },
+      });
+    });
+
+    it("hides secrets in the names of the worker and of its queue", async () => {
+      rust.files.set("env/local.secret.json", JSON.stringify({ vars: { key: "s3cret-key" } }));
+      queued({ ...failed, service: "mailer-s3cret-key", ...queue("emails-s3cret-key") });
+      const asked = run({ wait: true });
+      await pass(10_000);
+      expect(last(asked).result).toMatchObject({
+        record: { failedWork: [{ service: "mailer-••••••", text: 'picked up a message from "emails-••••••" (SQS)' }] },
+      });
+    });
+
+    it("leaves out what the worker did for other requests", async () => {
+      const [earlier, batch] = ["e".repeat(32), "b".repeat(32)];
+      const taken = (spanId: string, traceId: string, p: Partial<Span> = {}) =>
+        span(batch, spanId, { kind: "consumer", service: "mailer", startMs: 1200, links: [{ traceId, spanId: "send" }], ...queue("emails"), ...p });
+      rust.answer = async (r) => {
+        const trace = traceOf(r);
+        const send = (traceId: string) => span(traceId, "send", { kind: "producer", ...queue("emails") });
+        // This request reads a message from an earlier one, whose trace comes along with it.
+        rust.spans.push(span(earlier, "send", { kind: "producer", ...queue("orders") }), taken("theirs", earlier, failed));
+        rust.spans.push(send(trace), taken("ours", trace), span(trace, "drain", { links: [{ traceId: earlier, spanId: "send" }] }));
+        return res(200);
+      };
+      const ofItsTrace = vi.mocked(api.otelSpans).getMockImplementation()!;
+      vi.mocked(api.otelSpans).mockImplementation(async () => [...rust.spans]);
+      const asked = run({ wait: true });
+      await pass(10_000);
+      vi.mocked(api.otelSpans).mockImplementation(ofItsTrace);
+      expect(last(asked).result).toMatchObject({ passed: true });
+    });
+  });
+
   it("hides secrets that turn up in what a request led to, and counts repeated commands", async () => {
     rust.files.set("env/local.secret.json", JSON.stringify({ vars: { key: "s3cret-key" } }));
     save("Checkout", [step("Log in", { extract: [{ key: "sessionId", value: "body.id" }] })]);

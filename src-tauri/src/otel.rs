@@ -50,11 +50,11 @@ const CUT: &str = "… (cut at 16 KB)";
 /// Kept before others when a span has more than `MAX_ATTRS`: what the journey reads (src/flows/ai.ts, gaps.ts,
 /// journey.ts and spans.ts), and who asked. OpenInference puts the prompt and the answer in `input.value` and `output.value`.
 #[rustfmt::skip]
-const KEEP_FIRST: [&str; 38] = [
+const KEEP_FIRST: [&str; 39] = [
     "gen_ai.", "llm.", "langfuse.", "openinference.", "input.value", "output.value", "db.", "messaging.", "http.",
     "agent.name", "tool.name", "embedding.model_name", "operation.cost", "pydantic_ai.all_messages", "final_result",
     "tool_arguments", "tool_response", "session.id", "user.id", "url.", "server.", "net.peer.", "rpc.", "error.type", "exception.",
-    "aws.queue_url", "aws.dynamodb.table_names", "celery.action", "bullmq.", "express.type", "koa.type",
+    "aws.queue_url", "aws.dynamodb.table_names", "celery.action", "celery.state", "bullmq.", "express.type", "koa.type",
     "hapi.type", "connect.type", "restify.type", "router.type", "nestjs.type", "fastify.type", "asgi.event.type",
 ];
 /// How many service names are remembered, and how many characters of each. Test runs and one-off

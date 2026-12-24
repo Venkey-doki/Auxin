@@ -219,6 +219,8 @@ async function main() {
     "redis-list-chain",
     "redis-list-node-redis",
     "rabbitmq",
+    "rabbitmq-retried",
+    "rabbitmq-dead-letter",
     "kafka",
     "kafka-batch",
     "sqs",
@@ -230,6 +232,7 @@ async function main() {
     ...["redis-list", "redis-list-continued", "sqs"].map((path) => [`python-${path}`, pyPort, path]),
     ["python-sqs-botocore-only", pyBotocorePort, "sqs"],
     ["celery-redis", pyPort, "celery"],
+    ...["celery-retried", "celery-failed", "celery-handed-on"].map((path) => [path, pyPort, path]),
     ["celery-rabbitmq", pyRabbitPort, "celery"],
   ];
   await mkdir(out, { recursive: true });

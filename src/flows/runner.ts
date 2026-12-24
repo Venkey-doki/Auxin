@@ -11,7 +11,7 @@ import { hiddenValues, mask, prepareRequest, redactBody, redactHeaders, redactTe
 import type { CheckResult } from "./eval";
 import { serviceKey } from "../map/model";
 import { knownNodes, recordObserved } from "../map/store";
-import { buildJourney, type JourneyKind, type JourneyStep } from "./journey";
+import { buildJourney, failedWork, type JourneyKind, type JourneyStep } from "./journey";
 import { spanHops, spanLinks } from "./spans";
 import { namesNoQueue, targetNode } from "./targets";
 import { allSteps, DEFAULT_NETWORK, mapSteps, parseFlow, serializeFlow, slugify, type FlowDoc, type FlowStep, type KV } from "./model";
@@ -104,6 +104,8 @@ interface ExecContext {
   onInflight?: (id: string | null) => void;
   /** Called as the request is sent, so a run can record its trace. */
   onFollow?: (f: Follow) => void;
+  /** Given by a run that is waited for: whether all its requests are over. */
+  runOver?: () => boolean;
 }
 
 /** Sends a step through the engine and mirrors its progress into the UI state. */
@@ -145,7 +147,7 @@ async function execute(doc: FlowDoc, step: FlowStep, ctx: ExecContext): Promise<
   }
 
   setOutcome(ctx.root, key, base);
-  const follow = followTrace(ctx.root, doc, key, base);
+  const follow = followTrace(ctx.root, doc, key, base, ctx.runOver);
   ctx.onFollow?.(follow);
   const envName = ctx.env;
   const env = sliceOf(ctx.root)?.envs[envName];
@@ -243,7 +245,7 @@ interface Follow {
   ended: Promise<void>;
 }
 
-/** Requests whose spans are being read, oldest first, by workspace and step. */
+/** Requests whose spans are being read, oldest first, by workspace and step. Without those of a run that is waited for. */
 const watching = new Map<string, Follow>();
 const MAX_WATCHES = 20;
 
@@ -253,8 +255,12 @@ function dropWatch(id: string) {
   watching.delete(id);
 }
 
-/** Reads a request's spans from the moment it's sent, so a slow one shows progress, until its work goes quiet (§5.0). */
-function followTrace(root: string, doc: FlowDoc, key: string, o: StepOutcome): Follow {
+/**
+ * Reads a request's spans from the moment it's sent, so a slow one shows progress, until its work goes quiet (§5.0).
+ * With `runOver` not before that either: a later request may be what gives the work its time. Nothing else ends it then,
+ * because how the run went depends on it.
+ */
+function followTrace(root: string, doc: FlowDoc, key: string, o: StepOutcome, runOver?: () => boolean): Follow {
   const { traceId } = o;
   const f: Follow = { traceId, spans: [], hops: [], matched: Promise.resolve(), responded: false, ended: Promise.resolve() };
   const id = `${root}\u0000${key}`;
@@ -265,8 +271,10 @@ function followTrace(root: string, doc: FlowDoc, key: string, o: StepOutcome): F
     f.state = "stopped";
     return f;
   }
-  if (watching.size >= MAX_WATCHES) dropWatch(watching.keys().next().value!);
-  watching.set(id, f);
+  if (!runOver) {
+    if (watching.size >= MAX_WATCHES) dropWatch(watching.keys().next().value!);
+    watching.set(id, f);
+  }
   // Without OpenTelemetry there's nothing to listen for, so nothing is said until a span comes after all.
   const expected = sendsSpans(doc);
   const setState = (journeyState: JourneyState) => {
@@ -285,7 +293,7 @@ function followTrace(root: string, doc: FlowDoc, key: string, o: StepOutcome): F
     },
     onSpans: (spans) => addSpans(f, root, doc, key, o, spans),
     pending: (spans) => hasUnreadMessages(ownSpans(spans, traceId), [traceId]),
-    responded: () => f.responded,
+    responded: () => f.responded && (!runOver || runOver()),
     // Spans are matched to the services of the open workspace, so leaving it ends this for good.
     cancelled: () => {
       if (get().root !== root) f.state = "stopped";
@@ -498,8 +506,8 @@ export function isRunning(path: string): boolean {
 /** What a run did, for whoever waits for it. */
 export interface FinishedRun {
   record: RunRecord;
-  /** What each request that was sent led to so far. Once it has `ended`, the lines and the record are final. */
-  journeys: { step: string; lines: () => JourneyLine[]; ended: Promise<void> }[];
+  /** What each request that was sent led to so far. Once it has `ended`, the lines, what failed and the record are final. */
+  journeys: { step: string; lines: () => JourneyLine[]; failed: () => FailedWork[]; ended: Promise<void> }[];
 }
 
 export interface RunOptions {
@@ -509,6 +517,8 @@ export interface RunOptions {
   env?: string;
   /** Stops the run, as Stop does. */
   signal?: AbortSignal;
+  /** For a caller that waits until each journey has ended: follows them all until then, also while the run goes on. */
+  wait?: boolean;
   /** Called with each request's outcome, also when it isn't sent. */
   onStep?: (step: FlowStep, o: StepOutcome) => void;
 }
@@ -564,6 +574,7 @@ export async function runFlow(path: string, opts: RunOptions = {}): Promise<Fini
   const follows = new Map<string, Follow>();
   // Each request as it was sent, so the record's snapshot (what Replay runs) matches what this run did.
   const sentAs = new Map<string, FlowStep>();
+  let over = false;
   const { outcomes, branches, status } = await runItems<StepOutcome>(doc.steps, {
     run: async (step) => {
       // Edits made while running apply to requests not sent yet (not in a replay).
@@ -585,6 +596,7 @@ export async function runFlow(path: string, opts: RunOptions = {}): Promise<Fini
           if (id) inflightIds.add(id);
         },
         onFollow: (f) => follows.set(step.id, f),
+        runOver: opts.wait ? () => over : undefined,
       });
       for (const e of o.extracted) extra[e.key] = e.value;
       opts.onStep?.(latest, o);
@@ -598,7 +610,7 @@ export async function runFlow(path: string, opts: RunOptions = {}): Promise<Fini
       return o;
     },
     isCancelled: () => cancelled,
-  });
+  }).finally(() => (over = true));
   stopSampler();
   runCancel.delete(runKey(root, path));
   void api.httpDropJar(jar).catch(() => undefined);
@@ -645,7 +657,7 @@ export async function runFlow(path: string, opts: RunOptions = {}): Promise<Fini
   }
   const journeys = rec.steps.flatMap(({ id, name }) => {
     const f = follows.get(id);
-    return f ? [{ step: name, lines: () => journeyLines(f, hidden), ended: f.ended }] : [];
+    return f ? [{ step: name, lines: () => journeyLines(f, hidden), failed: () => failedBehind(name, f, hidden), ended: f.ended }] : [];
   });
   return { record: rec, journeys };
 }
@@ -679,6 +691,16 @@ export interface JourneyLine {
   /** null when it hadn't finished. */
   ms: number | null;
   ok: boolean;
+}
+
+/** A message a request led to, whose handling failed in the end or was still going on. The error isn't in there: it can hold values. */
+export interface FailedWork {
+  /** The request. */
+  step: string;
+  service: string;
+  /** As in its journey line. */
+  text: string;
+  state: "failed" | "unfinished";
 }
 
 export interface RunRecord {
@@ -717,6 +739,16 @@ export interface RunRecord {
 
 const KEEP_RUNS = 30;
 export const JOURNEY_LIMIT = 500;
+
+/** The work a request started that hasn't ended well so far. What a worker did meanwhile for other requests isn't this one's. */
+function failedBehind(step: string, { spans, traceId = "" }: Follow, hidden: string[]): FailedWork[] {
+  return failedWork(buildJourney(ownSpans(spans, traceId), [traceId])).map(({ service, text, state }) => ({
+    step,
+    service: redactText(service, hidden),
+    text: redactText(text, hidden),
+    state: state === "error" ? "failed" : "unfinished",
+  }));
+}
 
 /** What a request led to so far, a line for each step. `hidden` can be in a cache key or in the path of a request. */
 function journeyLines(f: Follow, hidden: string[]): JourneyLine[] {
