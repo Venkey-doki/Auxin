@@ -37,9 +37,46 @@ def send_email(job):
     handle(job)
 
 
+@celery.task(bind=True, max_retries=1)
+def send_flaky_email(self, job):
+    if not self.request.retries:
+        raise self.retry(exc=OSError("The mail server is away"), countdown=0.3)
+    handle(job)
+
+
+@celery.task(autoretry_for=(ValueError,), max_retries=1, default_retry_delay=0.3)
+def send_broken_email(job):
+    raise ValueError("There is no such address")
+
+
+@celery.task
+def place_order(job):
+    """Fails after it has handed on other work, through the same queue."""
+    send_email.delay(job)
+    raise ValueError("There is no such product")
+
+
 @api.post("/celery")
 def with_celery():
     send_email.delay(job)
+    return "queued"
+
+
+@api.post("/celery-retried")
+def with_celery_retried():
+    send_flaky_email.delay(job)
+    return "queued"
+
+
+@api.post("/celery-failed")
+def with_celery_failed():
+    send_broken_email.delay(job)
+    return "queued"
+
+
+@api.post("/celery-handed-on")
+def with_celery_handed_on():
+    place_order.delay(job)
     return "queued"
 
 

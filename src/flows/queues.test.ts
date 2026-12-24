@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { Span } from "../lib/api";
-import { buildJourney } from "./journey";
+import { buildJourney, failedWork } from "./journey";
 import { spanPath } from "./path";
 import { spanHops } from "./spans";
 import { hasUnreadMessages } from "./watch";
@@ -122,5 +122,39 @@ describe("work that joins the request only with lines of your own", () => {
 
   it("a Redis list read with node-redis", () => {
     expect(told("redis-list-node-redis").steps).toEqual(["api: added an item to node-redis-jobs in redis"]);
+  });
+});
+
+describe("whether the work went well in the end", () => {
+  const failed = (name: string) => {
+    const spans = files[`./fixtures/queues/${name}.json`];
+    const { traceId } = spans.find((s) => s.kind === "server")!;
+    return failedWork(buildJourney(spans, [traceId])).map((s) => `${s.service}: ${s.text} FAILED: ${s.error}`);
+  };
+
+  it.each([
+    ["bullmq-otel-retried", "BullMQ tries a job again under the message that added it"],
+    ["celery-retried", "Celery sends the message again, from within the attempt"],
+    ["rabbitmq-retried", "RabbitMQ brings the message back through a retry queue, and by another exchange"],
+  ])("%s: %s", (name) => expect(failed(name)).toEqual([]));
+
+  it.each([
+    ["bullmq-otel-failed", 'worker: picked up a message from "emails-traced" (BullMQ) FAILED: There is no such address'],
+    ["celery-failed", 'worker: picked up a message from "celery" (Celery) FAILED: There is no such address'],
+  ])("%s: the last attempt failed, and counts once", (name, last) => expect(failed(name)).toEqual([last]));
+
+  it("celery-handed-on: another task that the failed one put in the same queue makes up for nothing", () => {
+    expect(failed("celery-handed-on")).toEqual(['worker: picked up a message from "celery" (Celery) FAILED: There is no such product']);
+  });
+
+  it("rabbitmq-dead-letter: noting a message that was put aside isn't doing its work", () => {
+    expect(failed("rabbitmq-dead-letter")).toEqual(['worker: picked up a message from "invoices" (RabbitMQ) FAILED: nack called on message without requeue']);
+  });
+
+  it("everything else recorded went well", () => {
+    const names = Object.keys(files).map((path) => path.split("/").pop()!.replace(".json", ""));
+    const others = names.filter((name) => !/failed|handed-on|dead-letter|list-readers/.test(name));
+    expect(others.length).toBeGreaterThan(20);
+    for (const name of others) expect(failed(name), name).toEqual([]);
   });
 });
