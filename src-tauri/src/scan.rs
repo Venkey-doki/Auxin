@@ -73,20 +73,9 @@ pub fn scan(root: &Path) -> Vec<DetectedService> {
         // Either a single repo, or a folder of repos with a compose file for the databases or a package.json for some
         // tools next to them.
         let is_python = has_python_manifest(root) || svc.suggestions.iter().any(|s| s.source.ends_with(".py"));
-        found.push(svc);
-        for parent in NESTED_PARENTS {
-            scan_children(&root.join(parent), &mut found, 0);
-        }
-        for d in folders_in(root) {
-            // A link to another folder of the workspace is no service of its own.
-            let is_link = d.is_symlink() && fs::canonicalize(&d).ok().zip(fs::canonicalize(root).ok()).is_some_and(|(to, root)| to.starts_with(root));
-            if is_link || SAMPLE_DIRS.contains(&file_name(&d).to_lowercase().as_str()) {
-                continue;
-            }
-            if let Some(svc) = detect(&d).filter(|s| stands_alone(&d, s, is_python)) {
-                push_with_nested(svc, &d, &mut found);
-            }
-        }
+        let depth_left = u8::from(has_only_compose(&svc));
+        push_with_nested(svc, root, &mut found);
+        scan_inside(root, root, is_python, &mut found, depth_left);
     } else {
         scan_children(root, &mut found, 1);
     }
@@ -98,11 +87,41 @@ pub fn scan(root: &Path) -> Vec<DetectedService> {
 fn scan_children(dir: &Path, found: &mut Vec<DetectedService>, depth_left: u8) {
     for d in folders_in(dir) {
         if let Some(svc) = detect(&d) {
+            let goes_on = depth_left > 0 && has_only_compose(&svc);
             push_with_nested(svc, &d, found);
+            if goes_on {
+                scan_inside(&d, &d, false, found, depth_left - 1);
+            }
         } else if depth_left > 0 {
             scan_children(&d, found, depth_left - 1);
         }
     }
+}
+
+/// Finds the services in `dir`, which is a service too, except those in the folders of `NESTED_PARENTS`.
+fn scan_inside(dir: &Path, root: &Path, is_python: bool, found: &mut Vec<DetectedService>, depth_left: u8) {
+    for d in folders_in(dir) {
+        let name = file_name(&d);
+        // A link to another folder of the workspace is no service of its own.
+        let is_link = d.is_symlink() && fs::canonicalize(&d).ok().zip(fs::canonicalize(root).ok()).is_some_and(|(to, root)| to.starts_with(root));
+        if is_link || SAMPLE_DIRS.contains(&name.to_lowercase().as_str()) {
+            continue;
+        }
+        let svc = detect(&d);
+        let goes_on = depth_left > 0 && svc.as_ref().is_none_or(has_only_compose) && !NESTED_PARENTS.contains(&name.as_str());
+        if let Some(svc) = svc.filter(|s| stands_alone(&d, s, is_python)) {
+            push_with_nested(svc, &d, found);
+        }
+        if goes_on {
+            scan_inside(&d, root, is_python, found, depth_left - 1);
+        }
+    }
+}
+
+/// Whether nothing but a compose file makes it a service. That says little about the folders next to the file, so the search
+/// goes as deep as without it.
+fn has_only_compose(svc: &DetectedService) -> bool {
+    svc.kind == "docker"
 }
 
 fn push_with_nested(svc: DetectedService, dir: &Path, found: &mut Vec<DetectedService>) {
@@ -778,7 +797,29 @@ mod tests {
         let files = [("services/docs/package.json", DEV), ("services/test/package.json", "{}"), ("e2e/package.json", DEV), ("team/api/package.json", DEV)];
         assert_eq!(listed(&files), ["e2e: npm run dev", "services/docs: npm run dev", "services/test: -", "team/api: npm run dev"]);
         let with_compose = [&files[..], &[("compose.yaml", "")]].concat();
-        assert_eq!(listed(&with_compose), [".: docker compose up", "services/docs: npm run dev", "services/test: -"]);
+        assert_eq!(listed(&with_compose), [".: docker compose up", "services/docs: npm run dev", "services/test: -", "team/api: npm run dev"]);
+    }
+
+    #[test]
+    fn a_compose_file_alone_hides_no_services_below_it() {
+        // All of these were found without the compose files.
+        let below =
+            [("team/billing/package.json", DEV), ("src/Orders/go.mod", "module orders\n"), ("shop/api/package.json", DEV), ("shop/web/package.json", DEV)];
+        let services = ["shop/api: npm run dev", "shop/web: npm run dev", "src/Orders: go run .", "team/billing: npm run dev"];
+        assert_eq!(listed(&below), services);
+        for name in COMPOSE_FILES {
+            let shop = format!("shop/{name}");
+            let mut with_shop = services.map(String::from).to_vec();
+            with_shop.insert(2, "shop: docker compose up".into());
+            assert_eq!(listed(&[&below[..], &[(shop.as_str(), "")]].concat()), with_shop, "{name}");
+            let with_both = [&[".: docker compose up".to_string()], &with_shop[..]].concat();
+            assert_eq!(listed(&[&below[..], &[(shop.as_str(), ""), (name, "")]].concat()), with_both, "{name}");
+        }
+        // What is in a repo with code of its own is part of it, and what can't be started isn't listed next to a compose file.
+        let repo = [("package.json", DEV), ("compose.yml", ""), ("src/Orders/package.json", DEV)];
+        assert_eq!(listed(&repo), [".: npm run dev"]);
+        let odd = [("shop/compose.yml", ""), ("shop/lib/package.json", "{}"), ("shop/tests/package.json", DEV), ("shop/services/api/package.json", DEV)];
+        assert_eq!(listed(&odd), ["shop/services/api: npm run dev", "shop: docker compose up"]);
     }
 
     #[test]
