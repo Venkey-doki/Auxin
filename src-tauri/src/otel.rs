@@ -606,10 +606,12 @@ impl<'a> Paths<'a> {
         let time = |s: &'a Span| (s.start_ms, if s.links.is_empty() { s.start_ms } else { f64::INFINITY });
         let spans = traces.iter().flat_map(|&id| &store.traces[id]);
         let sent: HashMap<(&str, &str), (f64, f64)> = spans.map(|s| ((s.trace_id.as_str(), s.span_id.as_str()), time(s))).collect();
-        // What each trace read, the earliest first, what each of its spans read, and what it read first of each other one.
+        // What each trace read, the earliest first, what each of its spans read, what it read first of each other one, and
+        // when anyone first read something of it.
         let mut reads: HashMap<&str, Vec<Read>> = HashMap::new();
         let mut together: HashMap<(&str, &str), Vec<Read>> = HashMap::new();
         let mut first: HashMap<(&str, &str), Read> = HashMap::new();
+        let mut first_read: HashMap<&str, f64> = HashMap::new();
         for &id in traces {
             let in_loop = store.read_by(id).filter(|(_, l)| traces.contains(l.trace_id.as_str()));
             let read = in_loop.map(|(s, l)| {
@@ -622,6 +624,7 @@ impl<'a> Paths<'a> {
             for r in &read {
                 together.entry((id, r.by)).or_default().push(*r);
                 first.entry((id, r.from)).or_insert(*r);
+                first_read.entry(r.from).and_modify(|at| *at = at.min(r.at)).or_insert(r.at);
             }
             reads.insert(id, read);
         }
@@ -644,7 +647,9 @@ impl<'a> Paths<'a> {
                     let before = reads[from].partition_point(|r| r.at < until);
                     let last = reads[from][..before].last().filter(|last| seen.insert((from, last.by)));
                     let heard = last.into_iter().flat_map(|last| together[&(from, last.by)].iter().rev());
-                    level.extend(heard.filter(|r| r.at < until).map(|r| (r.from, until.min(r.sent.1 + 1.0))));
+                    let sent = heard.filter(|r| r.at < until).map(|r| (r.from, until.min(r.sent.1 + 1.0)));
+                    // Not back to when nobody had read anything of `id` yet, as that would go through all that is stored.
+                    level.extend(sent.filter(|(_, until)| *until > first_read[id]));
                 }
             }
             None
@@ -2071,6 +2076,36 @@ pub(crate) mod tests {
             let took = worked() - begun;
             assert!(took < Duration::from_secs(3), "shape {i} took {took:?}");
         }
+    }
+
+    #[test]
+    fn jobs_handed_on_in_batches_dont_make_reading_slow() {
+        // 40 clients each queue 30 jobs, one after the other's answer. A worker reads ten at once and hands them on. The next
+        // one reads ten of those at once, from all batches of the first, and answers. Each batch has a trace of its own.
+        let mut spans = Vec::new();
+        for round in 1..=30 {
+            let (at, first, second) = (round as f64 * 100.0, round * 100, round * 100 + 10);
+            for batch in 0..4 {
+                let queued: Vec<_> = (0..40).filter(|c| c % 4 == batch).map(|c| (c + 1, 2 * round)).collect();
+                let handed_on: Vec<_> = (0..40).filter(|c| c / 10 == batch).map(|c| (first + c % 4, c + 2)).collect();
+                spans.extend([step(first + batch, 1, at + 10.0, &queued), step(second + batch, 1, at + 30.0, &handed_on)]);
+            }
+            for c in 0..40 {
+                spans.extend([step(c + 1, 2 * round, at, &[]), step(first + c % 4, c + 2, at + 20.0, &[])]);
+                spans.extend([step(second + c / 10, c + 2, at + 40.0, &[]), step(c + 1, 2 * round + 1, at + 50.0, &[(second + c / 10, c + 2)])]);
+            }
+        }
+        let state = OtelState::default();
+        state.insert(spans);
+        let begun = worked();
+        assert_ne!(state.revision(&[tid(1)]), 0);
+        assert_eq!(BTreeSet::from_iter(listed(&state, 100)), (1..=40).collect());
+        assert_eq!(state.trace(&tid(1)).unwrap().line, tid(1));
+        // In each round one batch of the first worker and, as that had jobs for them, all four of the second.
+        assert_eq!(BTreeSet::from_iter(traces_for(&state, 1)).len(), 1 + 30 * 5);
+        // A fraction of it, but this also runs on slow machines.
+        let took = worked() - begun;
+        assert!(took < Duration::from_secs(3), "{took:?}");
     }
 
     #[test]
