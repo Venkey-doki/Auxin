@@ -330,11 +330,11 @@ describe("an opened step", () => {
     await press("b");
     expect(row("b").textContent).toContain("No service here is called billing, so its log lines aren't known.");
     await press("a");
-    expect(row("a").textContent).toContain("orders logged nothing at this time.");
+    expect(row("a").textContent).toContain("No log lines from orders at this time.");
     // Its log is in the terminal that `auxin run` started it in, so nothing is known about that.
     act(() => useStore.setState({ runtime: { "/w/orders": { status: "running", external: true } } }));
     expect(row("a").textContent).toContain("Its output stays in its own terminal.");
-    expect(row("a").textContent).not.toContain("logged nothing");
+    expect(row("a").textContent).not.toContain("No log lines");
   });
 
   it("goes by the run that the step was in when its service has run both here and in a terminal", async () => {
@@ -345,7 +345,7 @@ describe("an opened step", () => {
     useStore.setState({ runtime: { "/w/orders": { status: "stopped" } } });
     mount({ steps: [step("a"), step("b", { startMs: 2000, endMs: 2010 })] });
     await press("a");
-    expect(row("a").textContent).toContain("orders logged nothing at this time.");
+    expect(row("a").textContent).toContain("No log lines from orders at this time.");
     await press("b");
     expect(row("b").textContent).toContain("Its output stays in its own terminal.");
   });

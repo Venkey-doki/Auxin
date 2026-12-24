@@ -453,7 +453,7 @@ function Details({ step, under }: Pick<RowProps, "step" | "under">) {
             : isElsewhere
               ? OUTPUT_ELSEWHERE
               : run || logged.length
-                ? `${service.name} logged nothing at this time.`
+                ? `No log lines from ${service.name} at this time.`
                 : `Start ${service.name} from Auxin to see its log lines here.`}
         </p>
       )}
