@@ -129,8 +129,8 @@
     "scope": "bullmq",
     "startMs": 1798050029488.0,
     "durationMs": 2.452292,
-    "status": "unset",
-    "statusMessage": null,
+    "status": "error",
+    "statusMessage": "There is no such address",
     "attributes": [
       ["bullmq.queue.name", "emails-traced"],
       ["bullmq.queue.operation", "process"],
@@ -189,8 +189,8 @@
     "scope": "bullmq",
     "startMs": 1798050029492.0,
     "durationMs": 1.7995,
-    "status": "unset",
-    "statusMessage": null,
+    "status": "error",
+    "statusMessage": "There is no such address",
     "attributes": [
       ["bullmq.queue.name", "emails-traced"],
       ["bullmq.queue.operation", "process"],

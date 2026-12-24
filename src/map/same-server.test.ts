@@ -8,10 +8,12 @@ import { resolveTarget, targetNode } from "../flows/targets";
 import type { Service } from "../lib/types";
 import {
   addNode,
+  bringBack,
   edgeKey,
   emptyTopology,
   keepEdge,
   mergeTopology,
+  removedByYou,
   removeEdge,
   removeNode,
   type Discovery,
@@ -87,7 +89,7 @@ function project() {
       observed = [];
       ran.length = 0;
     },
-    /** Remove, Keep link, Add a node and Bring back, as the Map screen does them. Only what it shows can be removed or kept. */
+    /** Remove, Keep link, Add a link or node, and Bring back, as the Map screen does them. Only what it shows can be removed or kept. */
     remove(what: string) {
       const { nodes, edges } = merge();
       expect([...nodes.map((n) => n.key), ...edges.map(edgeKey)]).toContain(what);
@@ -99,12 +101,21 @@ function project() {
       const e = edges.find((x) => edgeKey(x) === link)!;
       file = keepEdge(file, e.from, e.to, e.kind, nodes);
     },
+    link(link: string) {
+      const [from, to] = ends(link);
+      file = keepEdge(file, from, to, "database", merge().nodes);
+    },
     add(label: string, kind: NodeKind, endpoint?: string) {
       file = addNode(file, { key: label.toLowerCase().replace(" ", "-"), kind, label, ...(endpoint ? { endpoint } : {}) });
     },
     bringBack(what: string) {
-      expect(file.removed).toContain(what);
-      file = { ...file, removed: file.removed.filter((k) => k !== what) };
+      expect(this.removed).toContain(what);
+      file = bringBack(file, what);
+    },
+    /** What the Map screen lists as removed. */
+    get removed() {
+      const { nodes, edges } = merge();
+      return removedByYou(file, nodes, edges);
     },
     /** The map: its nodes that aren't services, and its links. */
     get map() {
@@ -494,15 +505,55 @@ describe("what you removed when each name of this machine was a node of its own"
       [byIp, [`api→${byIp}`, `worker→${db}`]],
       [byIp, [`api→${byIp}`, `worker→${byDocker}`]],
       [`api→${byIp}`, [`api→${byIp}`, `api→${byDocker}`]],
+      // The one you removed had the name that all of them go by now.
+      [db, [`api→${db}`, `api→${byDocker}`]],
+      [db, [`api→${db}`, `worker→${byIp}`]],
+      [`api→${db}`, [`api→${db}`, `api→${byDocker}`]],
     ] as const) {
       const p = project();
       p.files([env(db)], [...links]);
       p.removedBefore(removed);
-      expect(p.map).toEqual({ nodes: [db], links: [...new Set(links.map(here))] });
+      const shown = { nodes: [db], links: [...new Set(links.map(here))] };
+      expect(p.map).toEqual(shown);
+      p.run(`api→${db}`);
+      expect(p.map).toEqual(shown);
       // Each of its names.
-      p.removedBefore(...links.map((link) => (removed === byIp ? link.replace(/.*→/, "") : link)));
+      p.removedBefore(...links.map((link) => (removed.includes("→") ? link : link.replace(/.*→/, ""))));
       expect(p.map.links).toEqual([]);
     }
+  });
+
+  it.each([db, `api→${db}`])("removing it now is for all of its names, until you bring it back: %s", (what) => {
+    const p = project();
+    const link = here(`api→${db}`);
+    p.files([env(db)], [`api→${byIp}`, `api→${byDocker}`]);
+    p.remove(what);
+    const left = { nodes: what === db ? [] : [db], links: [] };
+    expect(p.map).toEqual(left);
+    p.run(`api→${db}`);
+    expect(p.map).toEqual(left);
+    // Whichever of its names is left, or none.
+    for (const links of [[`api→${byIp}`], [`api→${byDocker}`], [`api→${db}`]]) {
+      p.files([env(db)], links);
+      expect(p.map).toEqual(left);
+    }
+    // One thing was removed, so one is listed, and all of it comes back.
+    expect(p.removed).toEqual([what]);
+    p.bringBack(what);
+    expect(p.removed).toEqual([]);
+    for (const links of [[`api→${byIp}`], [`api→${byIp}`, `api→${byDocker}`]]) {
+      p.files([env(db)], links);
+      expect(p.map).toEqual({ nodes: [db], links: [link] });
+    }
+  });
+
+  it("linking it by hand after removing the link leaves nothing removed", () => {
+    const p = project();
+    p.files([env(db)], [`api→${byIp}`]);
+    p.remove(`api→${db}`);
+    p.link(`api→${db}`);
+    expect(p.map).toEqual({ nodes: [db], links: [`api→${db}`] });
+    expect(p.removed).toEqual([]);
   });
 
   it("gets its links back when you add it by hand under a better name", () => {

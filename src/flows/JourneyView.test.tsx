@@ -50,7 +50,7 @@ const step = (id: string, p: Partial<JourneyStep> = {}): JourneyStep => ({
 const unread = (queue: string) =>
   step(`${queue}:unread`, {
     kind: "wait",
-    text: "nobody has picked it up yet",
+    text: "nobody seen picking it up yet",
     target: { kind: "queue", tech: "sqs", label: queue },
     state: "running",
     endMs: null,
@@ -203,7 +203,7 @@ describe("a step's state", () => {
     expect(row("stripe").textContent).toContain("Failed");
     expect(row("stripe").textContent).not.toContain("Failed:");
     expect(row("picked up").textContent).toContain("working on it…");
-    expect(row("nobody").textContent).toContain('"emails": nobody has picked it up yet');
+    expect(row("nobody").textContent).toContain('"emails": nobody seen picking it up yet');
   });
 
   it("shows how long it took, and counts up while it runs", async () => {
@@ -289,8 +289,8 @@ describe("the journey as a whole", () => {
   });
 
   it("gives the reason it stopped", () => {
-    mount({ state: "waiting", note: "Stopped listening after 2 minutes. Nobody has picked up a message.", steps: [step("a"), unread("emails")] });
-    expect(head()).toContain("Stopped listening after 2 minutes. Nobody has picked up a message.");
+    mount({ state: "waiting", note: "Stopped listening after 2 minutes. Nobody was seen picking up a message.", steps: [step("a"), unread("emails")] });
+    expect(head()).toContain("Stopped listening after 2 minutes. Nobody was seen picking up a message.");
     expect(head()).not.toContain("Still");
   });
 });
@@ -331,6 +331,23 @@ describe("an opened step", () => {
     expect(row("b").textContent).toContain("No service here is called billing, so its log lines aren't known.");
     await press("a");
     expect(row("a").textContent).toContain("orders logged nothing at this time.");
+    // Its log is in the terminal that `auxin run` started it in, so nothing is known about that.
+    act(() => useStore.setState({ runtime: { "/w/orders": { status: "running", external: true } } }));
+    expect(row("a").textContent).toContain("Its output stays in its own terminal.");
+    expect(row("a").textContent).not.toContain("logged nothing");
+  });
+
+  it("goes by the run that the step was in when its service has run both here and in a terminal", async () => {
+    log("/w/orders", 100, "$ npm start", "system");
+    log("/w/orders", 1500, "$ npm run dev", "system");
+    log("/w/orders", 1500, "Its output stays in its own terminal.", "system");
+    // That run is over too.
+    useStore.setState({ runtime: { "/w/orders": { status: "stopped" } } });
+    mount({ steps: [step("a"), step("b", { startMs: 2000, endMs: 2010 })] });
+    await press("a");
+    expect(row("a").textContent).toContain("orders logged nothing at this time.");
+    await press("b");
+    expect(row("b").textContent).toContain("Its output stays in its own terminal.");
   });
 
   it("keeps a huge step readable", async () => {
@@ -740,7 +757,7 @@ describe("while steps arrive", () => {
     expect(said()).toBe("3 steps so far. Latest: orders, c, failed: timeout");
     await show({ steps: [step("a"), { ...unread("emails"), startMs: 1400 }] });
     await pass(2000);
-    expect(said()).toBe('2 steps so far. Latest: "emails": nobody has picked it up yet');
+    expect(said()).toBe('2 steps so far. Latest: "emails": nobody seen picking it up yet');
     await show({ state: "done", steps: [step("a"), step("b"), step("c", { startMs: 1200, endMs: 1300, state: "error" })] });
     await pass(2000);
     expect(said()).toBe("Finished in 300ms, 3 steps, 1 step failed");

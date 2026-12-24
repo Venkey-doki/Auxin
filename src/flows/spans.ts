@@ -12,8 +12,8 @@ import type { Hop } from "./trace";
 /** The first of these attributes that has a value. */
 export type Read = (...names: string[]) => string | undefined;
 
-/** Looks up a span's attributes, so a caller can list every name a value goes by. */
-export function reader(s: Span): Read {
+/** Looks up the attributes of a span or an event, so a caller can list every name a value goes by. */
+export function reader(s: Pick<Span, "attributes">): Read {
   const attributes = new Map(s.attributes);
   return (...names) => names.map((n) => attributes.get(n)).find(Boolean);
 }
@@ -87,24 +87,30 @@ export function spanHops(spans: Span[], serviceOf: (name: string) => { id: strin
   return hops;
 }
 
+/** One service had another one do something: it called it, or it left it a message or its trace. By the names in the spans. */
+export interface ServiceLink {
+  from: string;
+  to: string;
+  isCall: boolean;
+}
+
 /**
- * Service-to-service links the spans prove: a span whose parent is in another
- * service (a call), and a span linking to another service's span (a message
- * consumed). Pairs are service names, deduplicated.
+ * Service-to-service links the spans prove, once each: a span whose parent is in another service,
+ * and a span linking to another service's span. Only a request that was received proves a call.
  */
-export function spanLinks(spans: Span[]): [string, string][] {
+export function spanLinks(spans: Span[]): ServiceLink[] {
   const byId = new Map(spans.map((s) => [s.spanId, s]));
-  const pairs = new Set<string>();
-  const add = (from: string, to: string) => from !== to && from !== "unknown" && to !== "unknown" && pairs.add(`${from}\u0000${to}`);
+  const found = new Map<string, ServiceLink>();
+  const add = (from: string | undefined, to: string, isCall: boolean) => {
+    if (!from || from === to || from === "unknown" || to === "unknown") return;
+    const key = `${from}\u0000${to}`;
+    found.set(key, { from, to, isCall: isCall || !!found.get(key)?.isCall });
+  };
   for (const s of spans) {
-    const parent = s.parentSpanId ? byId.get(s.parentSpanId) : undefined;
-    if (parent) add(parent.service, s.service);
-    for (const l of s.links) {
-      const from = byId.get(l.spanId);
-      if (from) add(from.service, s.service);
-    }
+    add(byId.get(s.parentSpanId ?? "")?.service, s.service, s.kind === "server");
+    for (const l of s.links) add(byId.get(l.spanId)?.service, s.service, false);
   }
-  return [...pairs].map((p) => p.split("\u0000") as [string, string]);
+  return [...found.values()];
 }
 
 /** A few attributes worth showing next to a span's name, in this order. */

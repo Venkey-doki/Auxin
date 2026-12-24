@@ -328,6 +328,124 @@ describe("recent traces", () => {
     expect(text()).toContain("Shows 2 of 301 spans. Failed work is the last to be left out.");
   });
 
+  describe("while more come in", () => {
+    const HEAD = 32;
+    const ROW = 30;
+    const list = () => host.querySelector<HTMLElement>('[aria-label="Recent traces"]')!;
+    const line = (label: string) => [...list().querySelectorAll<HTMLElement>("[aria-expanded]")].find((b) => b.textContent?.includes(label))!;
+    const topOf = (el: HTMLElement) => HEAD + [...list().querySelectorAll("[aria-expanded]")].indexOf(el) * ROW - list().scrollTop;
+    const named = (names: string[]) => names.map((rootName, i) => summary({ traceId: rootName, rootName, startMs: NOW - i * 1000 }));
+    /** Newest first: "0." and later ones began before all of these. */
+    const old = Array.from({ length: 40 }, (_, i) => summary({ traceId: `${i}`, rootName: `job ${i}.`, startMs: NOW - (i + 9) * 1000 }));
+    let under: Element | null;
+
+    beforeEach(() => {
+      under = null;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        const [top, height] =
+          this === list() ? [0, 600] : this.tagName === "HEADER" ? [0, HEAD] : this.closest("[aria-expanded]") ? [topOf(this), ROW] : [0, 0];
+        return { top, height, bottom: top + height } as DOMRect;
+      });
+      document.elementFromPoint = () => under;
+      api.otelRecent.mockResolvedValue(old);
+    });
+    const point = (label: string) =>
+      act(() => {
+        under = line(label);
+        list().dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 5, clientY: 5 }));
+      });
+    const scrollTo = (top: number) =>
+      act(() => {
+        list().scrollTop = top;
+        list().dispatchEvent(new Event("scroll"));
+      });
+
+    it.each<[string, () => unknown]>([
+      ["under the pointer", () => point("job 3.")],
+      ["with the focus", () => act(() => line("job 3.").focus())],
+    ])("the line %s stays where it is, also when scrolled down", async (_, choose) => {
+      await mount(<TracesScreen />);
+      for (const top of [0, 60]) {
+        scrollTo(top);
+        await choose();
+        const before = topOf(line("job 3."));
+        api.otelRecent.mockResolvedValue([...named([`a${top}`, `b${top}`]), ...old]);
+        await pass(2000);
+        expect(text()).toContain(`a${top}`);
+        expect(topOf(line("job 3."))).toBe(before);
+        expect(button("2 new traces")).toBeDefined();
+        api.otelRecent.mockResolvedValue(old);
+        await pass(2000);
+      }
+    });
+
+    it("says how many came in out of sight, until they are looked at", async () => {
+      await mount(<TracesScreen />);
+      await point("job 3.");
+      api.otelRecent.mockResolvedValue([...named(["newer"]), ...old]);
+      await pass(2000);
+      expect(button("1 new trace")).toBeDefined();
+      list().scrollTo = (({ top }: { top: number }) => scrollTo(top)) as typeof scrollTo & Element["scrollTo"];
+      await click("1 new trace");
+      expect(list().scrollTop).toBe(0);
+      expect(text()).not.toContain("new trace");
+    });
+
+    it("shows new ones at once when nobody is on a line", async () => {
+      await mount(<TracesScreen />);
+      api.otelRecent.mockResolvedValue([...named(["newer"]), ...old]);
+      await pass(2000);
+      expect(topOf(line("newer"))).toBe(HEAD);
+      expect(text()).not.toContain("new trace");
+    });
+  });
+
+  describe("with the keyboard", () => {
+    const opened = () => host.querySelector<HTMLElement>('[aria-label="Opened trace"]')!;
+    const press = async (label: string) => {
+      button(label).focus();
+      await click(label);
+    };
+    const escape = () => act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    beforeEach(() => {
+      kept([summary({ traceId: B, rootName: "nightly report" }), summary({})]);
+      spansFrom({ [A]: [span({ spanId: "INSERT orders" })], [B]: [span({ traceId: B, spanId: "send mails" })] });
+    });
+
+    it("an opened trace has the focus, and gives it back to its line when it's closed", async () => {
+      await mount(<TracesScreen />);
+      await press("POST /orders");
+      expect(document.activeElement).toBe(button("Close trace"));
+      // It stays where it is while the trace grows.
+      const step = opened().querySelector<HTMLElement>('[role="listitem"] button')!;
+      act(() => step.focus());
+      kept([summary({ traceId: B, rootName: "nightly report" }), summary({ spans: 2 })]);
+      await pass(3000);
+      expect(document.activeElement).toBe(step);
+
+      await escape();
+      expect(opened()).toBeNull();
+      expect(document.activeElement).toBe(button("POST /orders"));
+
+      await press("POST /orders");
+      await click("Close trace");
+      expect(document.activeElement).toBe(button("POST /orders"));
+      // The same key that opened it.
+      await press("POST /orders");
+      await press("POST /orders");
+      expect(document.activeElement).toBe(button("POST /orders"));
+    });
+
+    it("the list has the focus when that line is gone", async () => {
+      await mount(<TracesScreen />);
+      await press("POST /orders");
+      kept([summary({ traceId: B, rootName: "nightly report" })], [{ ...summary({}), line: A }]);
+      await pass(3000);
+      await escape();
+      expect(document.activeElement).toBe(button("nightly report"));
+    });
+  });
+
   describe("an opened trace", () => {
     const journey = () => [...host.querySelectorAll('[aria-label="Journey"] [role="listitem"]')].map((r) => r.textContent ?? "");
     const headerOf = () => host.querySelector('[aria-label="Journey"] header')?.textContent ?? "";
@@ -414,14 +532,14 @@ describe("recent traces", () => {
       spansFrom({ [B]: [request, sent, mails, read] });
       await mount(<TracesScreen />);
       await click("invoices process");
-      expect(journey().filter((step) => step.includes("nobody"))).toEqual(['"emails": nobody has picked it up yet']);
+      expect(journey().filter((step) => step.includes("nobody"))).toEqual(['"emails": nobody seen picking it up yet']);
 
       // Its reader isn't part of this trace, so nothing else about it changes.
       kept([worker]);
       spansFrom({ [B]: [request, sent, { ...mails, readElsewhere: true }, read] });
       await pass(3000);
       expect(journey().join()).toContain('sent a message to "emails" (Kafka)');
-      expect(journey().join()).not.toContain("nobody has picked it up");
+      expect(journey().join()).not.toContain("nobody seen picking it up");
     });
 
     it("doesn't wait for a message that nobody reads", async () => {
@@ -429,8 +547,79 @@ describe("recent traces", () => {
       api.otelSpans.mockResolvedValue([request, sent]);
       await mount(<TracesScreen />);
       await click("POST /orders");
-      expect(journey()[2]).toContain("nobody has picked it up yet");
+      expect(journey()[2]).toContain("nobody seen picking it up yet");
       expect(headerOf()).not.toMatch(/Still|Finished/);
+    });
+  });
+
+  describe("where an opened trace's trail ends", () => {
+    const notes = () => [...host.querySelectorAll('[role="note"]')].map((n) => n.textContent ?? "");
+    const http = (id: string, p: Partial<Span> = {}) => span({ spanId: id, attributes: [["http.request.method", "POST"]], ...p });
+    const push = span({
+      spanId: "LPUSH",
+      parentSpanId: "request",
+      kind: "client",
+      startMs: NOW + 1,
+      durationMs: 1,
+      attributes: [
+        ["db.system.name", "redis"],
+        ["db.query.text", "LPUSH jobs [1 other arguments]"],
+      ],
+    });
+    const open = async (...spans: Span[]) => {
+      kept([summary({ spans: spans.length })]);
+      spansFrom({ [A]: spans });
+      await mount(<TracesScreen />);
+      await click("POST /orders");
+    };
+
+    it("is explained once it's over: 6 s after the last span can have come", async () => {
+      await open(http("request"), push);
+      expect(text()).toContain("added an item to jobs in redis");
+      await pass(10_000);
+      expect(notes()).toEqual([]);
+      expect(text()).not.toContain("Finished");
+      await pass(1500);
+      expect(notes()).toEqual([expect.stringContaining(" carries no trace.")]);
+      expect(text()).toContain("Finished in 10ms");
+    });
+
+    it("is explained at once for an older one, until something new comes", async () => {
+      vi.setSystemTime(NOW + 60_000);
+      await open(http("request"), push);
+      await pass(0);
+      expect(notes()).toHaveLength(1);
+      // The worker was busy for a minute, and has the lines.
+      kept([summary({ spans: 3 })]);
+      const work = { spanId: "resize", parentSpanId: "request", kind: "internal" as const, service: "worker" };
+      spansFrom({ [A]: [span({ ...work, startMs: NOW + 50, durationMs: 62_000 })] });
+      await pass(3000);
+      expect(text()).toContain("resize");
+      expect(notes()).toEqual([]);
+      expect(text()).not.toContain("Finished");
+      await pass(12_000);
+      expect(notes()).toEqual([]);
+      expect(text()).toContain("Finished in 62.05s");
+    });
+
+    it("isn't while a request is still going, which sends its own span last", async () => {
+      await open(push);
+      await pass(60_000);
+      expect(notes()).toEqual([]);
+      expect(text()).not.toContain("Finished");
+    });
+
+    it("isn't while something is still running", async () => {
+      await open(http("request"), push, span({ spanId: "job", service: "worker", durationMs: 0, inProgress: true }));
+      await pass(60_000);
+      expect(notes()).toEqual([]);
+      expect(text()).toContain("Still running");
+    });
+
+    it("also is for a request from a program that sends no traces, such as a browser", async () => {
+      await open(http("request", { parentSpanId: "fetch" }), push);
+      await pass(12_000);
+      expect(notes()).toHaveLength(1);
     });
   });
 

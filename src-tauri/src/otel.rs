@@ -50,10 +50,10 @@ const CUT: &str = "… (cut at 16 KB)";
 /// Kept before others when a span has more than `MAX_ATTRS`: what the journey reads (src/flows/ai.ts, gaps.ts,
 /// journey.ts and spans.ts), and who asked. OpenInference puts the prompt and the answer in `input.value` and `output.value`.
 #[rustfmt::skip]
-const KEEP_FIRST: [&str; 37] = [
+const KEEP_FIRST: [&str; 38] = [
     "gen_ai.", "llm.", "langfuse.", "openinference.", "input.value", "output.value", "db.", "messaging.", "http.",
     "agent.name", "tool.name", "embedding.model_name", "operation.cost", "pydantic_ai.all_messages", "final_result",
-    "tool_arguments", "tool_response", "session.id", "user.id", "url.", "server.", "net.peer.", "rpc.", "error.type",
+    "tool_arguments", "tool_response", "session.id", "user.id", "url.", "server.", "net.peer.", "rpc.", "error.type", "exception.",
     "aws.queue_url", "aws.dynamodb.table_names", "celery.action", "bullmq.", "express.type", "koa.type",
     "hapi.type", "connect.type", "restify.type", "router.type", "nestjs.type", "fastify.type", "asgi.event.type",
 ];
@@ -860,7 +860,16 @@ fn flatten(req: ExportTraceServiceRequest) -> Vec<Span> {
         for ss in rs.scope_spans {
             let scope = ss.scope.map(|s| s.name).unwrap_or_default();
             for s in ss.spans {
-                let status = s.status.unwrap_or_default();
+                let given = s.status.unwrap_or_default();
+                let mut status = *STATUSES.get(given.code as usize).unwrap_or(&STATUSES[0]);
+                let mut status_message = Some(cut(redact(&given.message))).filter(|m| !m.is_empty());
+                let events = events(&s.events);
+                // BullMQ says that a job failed in an event only, and leaves the span's status alone.
+                // It's known by the reason: any code may name an event "job failed", and the scope can be set.
+                if let Some((_, reason)) = events.iter().flat_map(|e| &e.attributes).find(|(k, _)| k == "bullmq.job.failed.reason") {
+                    status = "error";
+                    status_message = status_message.or_else(|| Some(reason.clone()));
+                }
                 out.push(Span {
                     trace_id: hex(&s.trace_id),
                     span_id: hex(&s.span_id),
@@ -871,11 +880,11 @@ fn flatten(req: ExportTraceServiceRequest) -> Vec<Span> {
                     scope: scope.clone(),
                     start_ms: millis(s.start_time_unix_nano),
                     duration_ms: s.end_time_unix_nano.saturating_sub(s.start_time_unix_nano) as f64 / 1e6,
-                    status: STATUSES.get(status.code as usize).unwrap_or(&STATUSES[0]),
-                    status_message: Some(cut(redact(&status.message))).filter(|m| !m.is_empty()),
+                    status,
+                    status_message,
                     attributes: attributes(&s.attributes),
                     links: s.links.iter().map(|l| Link { trace_id: hex(&l.trace_id), span_id: hex(&l.span_id) }).collect(),
-                    events: events(&s.events),
+                    events,
                     in_progress: false,
                     read_elsewhere: false,
                     pid: None,
@@ -2391,6 +2400,39 @@ pub(crate) mod tests {
         let kept: Vec<String> = received(span).events.into_iter().map(|e| e.name).collect();
         let expected: Vec<String> = (0..16).chain(484..500).map(|i| format!("e{i}")).collect();
         assert_eq!(kept, expected);
+    }
+
+    /// As bullmq 6.9.1 with bullmq-otel 2.0.1 sends it: what went wrong is in events, and the status says nothing.
+    #[test]
+    fn a_bullmq_job_that_failed_is_a_failed_span() {
+        let event = |name: &str, attributes| span::Event { name: name.into(), attributes, ..Default::default() };
+        let job = |outcome| {
+            let mut span = pspan(T1, "1111111111111111", "", "process emails", span::SpanKind::Consumer, 0, 1, vec![kv("bullmq.queue.name", "emails")]);
+            span.events = vec![outcome];
+            span
+        };
+        let failed = job(event("job failed", vec![kv("bullmq.job.failed.reason", "redis://:hunter2@cache refused")]));
+        let s = received(failed.clone());
+        assert_eq!((s.status, s.status_message.as_deref()), ("error", Some("redis://••••@cache refused")));
+        let state = OtelState::default();
+        state.insert(vec![s]);
+        assert!(state.recent(10)[0].error);
+
+        // A status of its own says more than the event.
+        let s = received(PSpan { status: Some(PStatus { code: 2, message: "gave up".into() }), ..failed });
+        assert_eq!((s.status, s.status_message.as_deref()), ("error", Some("gave up")));
+
+        // An error that the program coped with is no failure.
+        for outcome in [event("job completed", vec![]), event("exception", vec![kv("exception.message", "try again")])] {
+            let s = received(job(outcome));
+            assert_eq!((s.status, s.status_message), ("unset", None));
+        }
+
+        // Nor is a request whose own code notes that some job failed.
+        let mut request = pspan(T1, "1111111111111111", "", "GET /reports/:id", span::SpanKind::Server, 0, 1, vec![num("http.response.status_code", 200)]);
+        request.events = vec![event("job failed", vec![num("job.id", 42)])];
+        let s = received(request);
+        assert_eq!((s.status, s.status_message), ("unset", None));
     }
 
     /// Checks the running totals against a count from scratch, and returns the memory in use.

@@ -7,7 +7,7 @@ import type { Service } from "../lib/types";
 import { useTopology } from "../map/store";
 import { selectServices, serviceForSpan, toast, useStore } from "../state/store";
 import { traceHealth } from "../traces/health";
-import { findGaps, TAKES, type Gap } from "./gaps";
+import { findGaps, isBefore, TAKES, type Gap } from "./gaps";
 import { cacheCommand, type JourneyStep, type JourneyTarget } from "./journey";
 import { reader } from "./spans";
 import { resolveTarget } from "./targets";
@@ -29,7 +29,7 @@ async function lookAround(steps: JourneyStep[]): Promise<Around> {
   const pushes = steps.flatMap((s) => (s.kind === "cache" ? s.spans : [])).filter((s) => /push$/i.test(cacheCommand(reader(s)).command ?? ""));
   if (!pushes.length) return { lastSeen, taken: [] };
   const since = Math.min(...pushes.map((s) => s.startMs));
-  const takers = (await api.otelRecent(RECENT)).filter((t) => TAKES.test(t.rootName) && t.startMs + t.durationMs >= since);
+  const takers = (await api.otelRecent(RECENT)).filter((t) => TAKES.test(t.rootName) && !isBefore(t.startMs + t.durationMs, since));
   return { lastSeen, taken: takers.length ? await api.otelSpans(takers.map((t) => t.traceId)) : [] };
 }
 
@@ -38,7 +38,7 @@ export function useGaps(steps: JourneyStep[], state?: JourneyState): Gap[] {
   const isOver = state === "done" || state === "waiting";
   const services = useStore(selectServices);
   const runtime = useStore((s) => s.runtime);
-  const { nodes, edges } = useTopology();
+  const { nodes, edges, known } = useTopology();
   const [found, setFound] = useState<Around>();
   useEffect(() => {
     if (!isOver) return;
@@ -60,17 +60,19 @@ export function useGaps(steps: JourneyStep[], state?: JourneyState): Gap[] {
     const running = services.filter((s) => runtime[s.id]?.status === "running");
     const servicesAt = (target: JourneyTarget) => {
       if (target.kind === "external") return isLocal(target.host) ? running.filter((s) => (runtime[s.id].port ?? s.portHint) === target.port) : [];
-      const key = resolveTarget(target, nodes);
+      // Matched to removed nodes too, so what you removed isn't taken for another server of its kind.
+      const key = resolveTarget(target, known);
       const users = new Set(edges.filter((e) => e.to === key).map((e) => e.from));
       const ids = new Set(nodes.filter((n) => users.has(n.key)).map((n) => n.service?.id));
       return running.filter((s) => ids.has(s.id));
     };
     return findGaps(steps, lastSeen ? about((s) => traceHealth(s, seen.get(s.id))) : {}, {
       kinds: about((s) => s.kind),
+      outside: running.filter((s) => runtime[s.id].external).map((s) => s.name),
       servicesAt: (target) => servicesAt(target).map((s) => s.name),
       taken,
     });
-  }, [isOver, steps, found, services, runtime, nodes, edges]);
+  }, [isOver, steps, found, services, runtime, nodes, edges, known]);
 }
 
 const isLocal = (host = "") => /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[?::1\]?)$/i.test(host);

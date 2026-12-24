@@ -1,5 +1,5 @@
 /** Building blocks shared by the Flows screen (styled after the approved prototype). */
-import { Eye, EyeOff, Plus, X } from "lucide-react";
+import { ArrowUp, Eye, EyeOff, Plus, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { cx } from "../components/ui";
 import { SERVICE_COLORS } from "../lib/util";
@@ -242,4 +242,18 @@ export function formatBytes(n: number): string {
 
 export function formatMs(ms: number): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`;
+}
+
+/** Says that `count` rows came in out of sight, because the one that somebody is on was held in place, and goes to them. */
+export function NewAbove({ count, what, scroller }: { count: number; what: string; scroller: HTMLElement | null }) {
+  if (!count) return null;
+  return (
+    <button
+      onClick={() => scroller?.scrollTo({ top: 0 })}
+      className="flex h-5 flex-none animate-pop items-center gap-1 rounded-full bg-paper px-2 text-xs font-semibold text-ink hover:bg-paper-hi"
+    >
+      <ArrowUp className="size-3" aria-hidden /> {count} new {what}
+      {count > 1 && "s"} above
+    </button>
+  );
 }

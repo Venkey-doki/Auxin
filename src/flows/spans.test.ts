@@ -73,10 +73,19 @@ describe("spans", () => {
     expect(spanHops(now, (n) => known[n]).map((h) => [h.alias, h.ms])).toEqual([["gw", 5]]);
   });
 
-  it("links come from cross-service parents and from span links (messages)", () => {
-    expect(spanLinks(spans).sort()).toEqual([
-      ["api", "billing"],
-      ["api", "worker"],
+  it("links come from cross-service parents and from span links (messages), and only a request that was received is a call", () => {
+    expect(spanLinks(spans)).toEqual([
+      { from: "api", to: "billing", isCall: true },
+      { from: "api", to: "worker", isCall: false },
+    ]);
+    // Once each, as a call if any of them is.
+    const more = [
+      span({ spanId: "log", parentSpanId: "api", service: "billing", kind: "internal" }),
+      span({ spanId: "ask", parentSpanId: "pub", service: "worker" }),
+    ];
+    expect(spanLinks([...more.slice(0, 1), ...spans, ...more.slice(1)])).toEqual([
+      { from: "api", to: "billing", isCall: true },
+      { from: "api", to: "worker", isCall: true },
     ]);
   });
 

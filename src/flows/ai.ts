@@ -56,6 +56,7 @@ export function aiInfo(s: Span): AiInfo | null {
   const read = reader(s);
   const role = roleOf(read);
   if (!role) return null;
+  const told = inEvents(s);
   const usage = numbers(read("langfuse.observation.usage_details"));
   const cost = numbers(read("langfuse.observation.cost_details"));
   const info: AiInfo = {
@@ -68,29 +69,49 @@ export function aiInfo(s: Span): AiInfo | null {
       tokens(usage, "output", "completion_tokens") ??
       number(read("gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens", "llm.token_count.completion")),
     costUsd: sum(cost.filter(([k]) => k === "total")) ?? sum(cost) ?? number(read("llm.cost.total", "operation.cost")),
-    input: read(
-      "langfuse.observation.input",
-      "gen_ai.input.messages",
-      "gen_ai.tool.call.arguments",
-      "gen_ai.retrieval.query.text",
-      "pydantic_ai.all_messages",
-      "tool_arguments",
-      "input.value",
-    ),
-    output: read(
-      "langfuse.observation.output",
-      "gen_ai.output.messages",
-      "gen_ai.tool.call.result",
-      "gen_ai.retrieval.documents",
-      "final_result",
-      "tool_response",
-      "output.value",
-    ),
+    input:
+      read(
+        "langfuse.observation.input",
+        "gen_ai.input.messages",
+        "gen_ai.tool.call.arguments",
+        "gen_ai.retrieval.query.text",
+        "pydantic_ai.all_messages",
+        "tool_arguments",
+        "input.value",
+      ) ?? told.input,
+    output:
+      read(
+        "langfuse.observation.output",
+        "gen_ai.output.messages",
+        "gen_ai.tool.call.result",
+        "gen_ai.retrieval.documents",
+        "final_result",
+        "tool_response",
+        "output.value",
+      ) ?? told.output,
     // A list, sent as [stop] or ["stop"].
     finishReason: read("gen_ai.response.finish_reasons", "llm.finish_reason")?.replace(/[[\]"]/g, "") || undefined,
     conversationId: read("gen_ai.conversation.id", "session.id"),
   };
   return Object.fromEntries(Object.entries(info).filter(([, v]) => v !== undefined)) as unknown as AiInfo;
+}
+
+/**
+ * What went in and came out as GenAI's events tell it: one with everything ("gen_ai.content.prompt"),
+ * one for each message ("gen_ai.user.message", "gen_ai.choice"), or several with some of it each.
+ */
+function inEvents({ events = [] }: Span): Pick<AiInfo, "input" | "output"> {
+  const texts = events
+    .filter((e) => e.name.startsWith("gen_ai."))
+    .flatMap((e) =>
+      e.attributes.filter(([name]) => !isPlain(name)).map(([name, text]) => ({ text, isOutput: /choice|completion|output/.test(`${e.name} ${name}`) })),
+    );
+  const all = (isOutput: boolean) =>
+    texts
+      .filter((t) => t.isOutput === isOutput)
+      .map((t) => t.text)
+      .join("\n") || undefined;
+  return { input: all(false), output: all(true) };
 }
 
 /** "1,240 in · 310 out", without what wasn't reported. */
@@ -136,13 +157,15 @@ function isPlain(name: string): boolean {
 }
 
 /**
- * The names of a span's attributes that may hold a prompt, an answer, or what went in and out of a
- * tool. Those are only shown when asked for. Every AI library has names of its own for them, and
- * new ones with each version, so in its spans everything counts that isn't known to be plain.
+ * The names of a span's attributes, and of those of its events, that may hold a prompt, an answer, or
+ * what went in and out of a tool. Those are only shown when asked for. Every AI library has names of
+ * its own for them, and new ones with each version, so in its spans everything counts that isn't known
+ * to be plain.
  */
-export function contentOf({ attributes }: Span): Set<string> {
-  const names = attributes.map(([name]) => name);
-  return new Set(names.some((name) => AI_LIBRARY.test(name)) ? names.filter((name) => !isPlain(name)) : []);
+export function contentOf({ attributes, events = [] }: Span): Set<string> {
+  const names = [...attributes, ...events.flatMap((e) => e.attributes)].map(([name]) => name);
+  const isAi = [...names, ...events.map((e) => e.name)].some((name) => AI_LIBRARY.test(name));
+  return new Set(isAi ? names.filter((name) => !isPlain(name)) : []);
 }
 
 /** The AI SDK's span around each round of an agent ("step 1"). It only groups what's inside. */

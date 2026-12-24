@@ -936,7 +936,7 @@ describe("flow.run", () => {
     const texts = (asked: { replies(): Reply[] }) =>
       asked.replies().flatMap((r) => (r.data as { lines?: { text: string }[] } | undefined)?.lines?.map((l) => l.text) ?? []);
     expect(last(quick).ok).toBe(true);
-    expect(texts(quick)).toEqual(["received POST /orders", 'sent a message to "emails" (SQS)', "nobody has picked it up yet"]);
+    expect(texts(quick)).toEqual(["received POST /orders", 'sent a message to "emails" (SQS)', "nobody seen picking it up yet"]);
 
     const patient = run({ wait: true });
     await pass(30_000);
@@ -958,7 +958,7 @@ describe("flow.run", () => {
     expect(patient.replies()).toHaveLength(1);
     await pass(6000);
     expect(texts(patient)).toContain('picked up a message from "emails" (SQS)');
-    expect(texts(patient)).not.toContain("nobody has picked it up yet");
+    expect(texts(patient)).not.toContain("nobody seen picking it up yet");
     // What came late is in the record as well.
     expect(last(patient).result).toMatchObject({ passed: true, record: { steps: [{ hops: [{ alias: "orders" }] }] } });
   });
@@ -981,7 +981,7 @@ describe("flow.run", () => {
     await pass(119_000);
     expect(asked.replies()).toHaveLength(1);
     await pass(3000);
-    expect(asked.replies()[1].data).toMatchObject({ lines: [{}, { kind: "wait", text: "nobody has picked it up yet", ms: null, ok: true }] });
+    expect(asked.replies()[1].data).toMatchObject({ lines: [{}, { kind: "wait", text: "nobody seen picking it up yet", ms: null, ok: true }] });
     expect(last(asked).result).toMatchObject({ passed: true });
   });
 

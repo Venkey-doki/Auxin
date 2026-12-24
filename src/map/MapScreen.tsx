@@ -29,7 +29,7 @@ import { useFlows } from "../flows/store";
 import { useStore } from "../state/store";
 import { EdgePanel, SOURCE_LABEL, toGraphEdge } from "./EdgePanel";
 import { autoLayout, GraphCanvas, type GraphNode } from "./GraphCanvas";
-import { addNode, edgeKey, keepEdge, kindTo, removeEdge, removeNode, type MapNode, type NodeKind } from "./model";
+import { addNode, bringBack, edgeKey, keepEdge, kindTo, removedByYou, removeEdge, removeNode, type MapNode, type NodeKind } from "./model";
 import { codeScanAllowed, discover, editTopology, setCodeScan, useMap, useTopology } from "./store";
 
 const KIND_LABEL: Record<NodeKind, string> = {
@@ -76,7 +76,7 @@ export function MapScreen() {
   );
   const gedges = edges.map((e) => toGraphEdge(e, (k) => k));
   const infra = nodes.filter(isInfra);
-  const removed = file.removed;
+  const removed = removedByYou(file, nodes, edges);
   const label = (key: string) => nodes.find((n) => n.key === key)?.label ?? key;
 
   if (!root) return <div className="grid flex-1 place-items-center text-fg-3">Open a workspace to see its map.</div>;
@@ -193,7 +193,7 @@ export function MapScreen() {
                       <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg-3">
                         {k.includes("→") ? k.split("→").map(label).join(" → ") : label(k)}
                       </span>
-                      <IconButton size="sm" label="Bring back" onClick={() => editTopology((t) => ({ ...t, removed: t.removed.filter((r) => r !== k) }))}>
+                      <IconButton size="sm" label="Bring back" onClick={() => editTopology((t) => bringBack(t, k))}>
                         <RotateCcw />
                       </IconButton>
                     </div>
@@ -209,10 +209,10 @@ export function MapScreen() {
   );
 }
 
-/** How links are drawn, in the map's corner. */
+/** How links are drawn, in the map's corner. On two lines when it would cover the zoom buttons in the other one. */
 function Legend() {
   return (
-    <div className="pointer-events-none absolute right-3 bottom-3 flex items-center gap-3 rounded-md border border-line-strong bg-surface/95 px-2.5 py-1.5 text-xs text-fg-3">
+    <div className="pointer-events-none absolute right-3 bottom-3 flex max-w-[calc(100%-150px)] flex-wrap items-center gap-x-3 gap-y-0.5 rounded-md border border-line-strong bg-surface/95 px-2.5 py-1.5 text-xs text-fg-3">
       <span className="flex items-center gap-1.5">
         <svg width="22" height="6" aria-hidden>
           <path d="M1 3h20" stroke="#6b7277" strokeWidth="1.6" />

@@ -22,6 +22,8 @@ export interface Gap {
 export interface Known {
   /** Each service's kind: "node", "python". */
   kinds?: Record<string, string>;
+  /** The services that `auxin run` started, in terminals of their own. */
+  outside?: string[];
   /** The running services that a call to this target reaches, or that use this queue. */
   servicesAt?: (target: JourneyTarget) => string[];
   /** Spans that take an item from a Redis list, from traces of their own. */
@@ -32,11 +34,15 @@ type Found = Omit<Gap, "afterStepId">;
 type Language = "node" | "python";
 
 const endOf = (s: Span) => s.startMs + s.durationMs;
-/** Node's start times are whole milliseconds and its durations exact, so an end can seem this much off. */
-const CLOCK_MS = 1;
+/** Whether one time in a span is certainly before another. Node starts its spans in whole milliseconds, so either can be 1 ms off. */
+export const isBefore = (a: number, b: number) => a < b - 1;
 
 /** `health` has what the Traces screen knows of each service (`traceHealth`). */
-export function findGaps(steps: JourneyStep[], health: Record<string, string>, { kinds = {}, servicesAt = () => [], taken = [] }: Known = {}): Gap[] {
+export function findGaps(
+  steps: JourneyStep[],
+  health: Record<string, string>,
+  { kinds = {}, outside = [], servicesAt = () => [], taken = [] }: Known = {},
+): Gap[] {
   const byId = new Map(steps.map((s) => [s.id, s]));
   const spans = steps.flatMap((s) => s.spans);
   const spanById = new Map(spans.map((s) => [`${s.traceId}:${s.spanId}`, s]));
@@ -62,18 +68,26 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
     const outer = around(added);
     return spans.some((s) => {
       const parent = parentOf(s);
-      if (!parent || s === added || s.startMs < added.startMs) return false;
+      if (!parent || s === added || isBefore(s.startMs, added.startMs)) return false;
       const isBeside = parent === parentOf(added);
       if (!isBeside && parent.service !== added.service) return false;
-      // Called services and readers of other queues got the trace another way.
-      if (s.kind === "server" || (parent.kind === "producer" && (!isBeside || s.kind === "consumer"))) return false;
+      // Called services got the trace another way, and so did the readers of a message. A producer span that the
+      // service has around `added` isn't one.
+      const isMessage = parent.kind === "producer" && !(parent.service === added.service && outer.has(parent));
+      if (s.kind === "server" || (isMessage && (!isBeside || s.kind === "consumer"))) return false;
       if (s.service !== parent.service) return true;
       // One service can be its own worker. Its job hangs under a span that `added` is in too, unlike a call that a
       // library reports inside a span of its own, such as S3's.
       if (!outer.has(parent)) return false;
       // Work that outlasts the request may be such a job, or just work that the request doesn't wait for.
-      return pops.length ? pops.some((t) => t.service === s.service) : endOf(s) > endOf(parent) + CLOCK_MS;
+      return pops.length ? pops.some((t) => t.service === s.service) : isBefore(endOf(parent), endOf(s));
     });
+  };
+
+  /** The lines that add OpenTelemetry to a service, if there are any for its language. */
+  const addOtel = (name: string) => {
+    const language = asLanguage(kinds[name]);
+    return language && (outside.includes(name) ? OTEL_OUTSIDE : OTEL)[language];
   };
 
   /** Whether a list is cut to its latest items, as a history is. */
@@ -89,11 +103,12 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
     const pops = taken.filter((t) => hasTaken(t, push, key));
     if ((!pops.length && (!isQueueName(key) || isCut(key))) || isContinued(push, pops)) return;
     const [adds, handles] = [languageOf(push), languageOf(pops[0] ?? push)];
+    const list = key ? `The Redis list ${JSON.stringify(key)}` : "A Redis list";
     return {
       reason: "redis-list",
       text: pops.length
-        ? "A Redis list carries no trace, so what a worker does with this item isn't shown."
-        : "A Redis list carries no trace. If a worker takes this item, its work shows only when your code passes the trace on.",
+        ? `${list} carries no trace, so what a worker does with this item isn't shown.`
+        : `${list} carries no trace. If a worker takes this item, its work shows only when your code passes the trace on.`,
       snippet: adds && handles && `${ADD[adds](methodOf(command, push), key ?? "jobs")}\n\n${HANDLE[handles]}`,
     };
   }
@@ -103,8 +118,8 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
     if (!queue || isContinued(add)) return;
     return {
       reason: "bullmq",
-      text: "BullMQ passes the trace on only with its telemetry option, so what the worker does isn't shown.",
-      snippet: BULLMQ(queue),
+      text: `BullMQ passes the trace on only with its telemetry option, so what the worker of ${JSON.stringify(queue)} does isn't shown.`,
+      snippet: BULLMQ(["Queue", "Worker"], queue),
     };
   }
 
@@ -138,23 +153,30 @@ export function findGaps(steps: JourneyStep[], health: Record<string, string>, {
         snippet: "pip install opentelemetry-instrumentation-boto3sqs",
       };
     const silent = servicesAt(sent.target).filter((name) => ["none", "off", "elsewhere"].includes(health[name]));
+    // The Queue has the option, or its message wouldn't be here.
+    if (!silent.length && tech === "bullmq")
+      return {
+        reason: "bullmq",
+        text: "Auxin sees who takes a BullMQ job only if the Worker has the telemetry option too. One without it may have taken this.",
+        snippet: BULLMQ(["Worker"], sent.target.label),
+      };
     if (!silent.length) return;
     const [use, send, one] = silent.length > 1 ? ["use", "send", "one of them"] : ["uses", "sends", "it"];
     return {
       reason: "unread",
       text: `${listed(silent)} ${use} ${QUEUES[tech] ?? "this queue"} too and ${send} no traces to Auxin. If ${one} picked this up, that isn't shown.`,
-      snippet: silent.length === 1 && health[silent[0]] === "none" ? addOtel(kinds[silent[0]]) : undefined,
+      snippet: silent.length === 1 && health[silent[0]] === "none" ? addOtel(silent[0]) : undefined,
     };
   }
 
   function unseen(step: JourneyStep): Found | undefined {
     // Without a status it may never have reached the service.
     const isAnswered = step.spans.some((s) => reader(s)("http.response.status_code", "http.status_code"));
-    if (step.kind !== "called" || !step.target || !isAnswered) return;
+    if (step.kind !== "called" || step.target?.kind !== "external" || !isAnswered) return;
     const name = servicesAt(step.target)[0];
     const why = WHY[health[name]]?.(name);
     if (!why) return;
-    const snippet = health[name] === "none" ? addOtel(kinds[name]) : undefined;
+    const snippet = health[name] === "none" ? addOtel(name) : undefined;
     let hint = "";
     if (health[name] === "off" || health[name] === "elsewhere") hint = " The switch is in the service's settings.";
     else if (health[name] === "none" && !snippet) hint = " If it has an SDK, turn on the switch in its settings.";
@@ -190,7 +212,7 @@ function hasTaken(pop: Span, push: Span, key: string | undefined): boolean {
   const [taking, adding] = [reader(pop), reader(push)];
   const port = (read: typeof taking) => read("server.port", "net.peer.port") ?? "6379";
   const { command = "", key: from } = cacheCommand(taking);
-  if (!TAKES.test(command) || port(taking) !== port(adding) || endOf(pop) < push.startMs) return false;
+  if (!TAKES.test(command) || port(taking) !== port(adding) || isBefore(endOf(pop), push.startMs)) return false;
   if (key && from) return key === from;
   // Python's library hides keys. But a worker that waits for an item gets it the moment it's added.
   return /^B/i.test(command) && endOf(pop) <= endOf(push) + 5;
@@ -238,11 +260,10 @@ finally:
     context.detach(token)`,
 };
 
-const BULLMQ = (queue: string) => `// npm install bullmq-otel
+const BULLMQ = (missingOn: ("Queue" | "Worker")[], queue: string) => `// npm install bullmq-otel
 import { BullMQOtel } from "bullmq-otel";
 const telemetry = new BullMQOtel();
-new Queue(${JSON.stringify(queue)}, { connection, telemetry });
-new Worker(${JSON.stringify(queue)}, handleJob, { connection, telemetry });`;
+${missingOn.map((what) => `new ${what}(${JSON.stringify(queue)}, ${what === "Worker" ? "handleJob, " : ""}{ connection, telemetry });`).join("\n")}`;
 
 const SQS = `// for each message
 import { context, propagation } from "@opentelemetry/api";
@@ -272,10 +293,22 @@ OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
 ${SWITCH}`,
 };
 
-function addOtel(kind: string | undefined): string | undefined {
-  const language = asLanguage(kind);
-  return language && OTEL[language];
-}
+/** The same for a service that `auxin run` started: of its settings in Auxin it gets only where to send traces. */
+const OTEL_OUTSIDE: Record<Language, string> = {
+  node: `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node @opentelemetry/instrumentation
+# in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
+# then, in its terminal, set this variable and start it again with auxin run
+export NODE_OPTIONS="--require @opentelemetry/auto-instrumentations-node/register"
+# with "type": "module" in package.json, or .mjs files, also put this inside the quotes, after a space
+--experimental-loader=@opentelemetry/instrumentation/hook.mjs`,
+  python: `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
+opentelemetry-bootstrap -a install
+# in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
+# then, in its terminal, set this variable, or its output loses the lines of Flask and Celery
+export OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
+# and start it again with this before its own command
+auxin run -- opentelemetry-instrument`,
+};
 
 /** Why a service's part isn't shown, by its health. None for one whose traces do come. */
 const WHY: Record<string, (name: string) => string> = {

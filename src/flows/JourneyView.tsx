@@ -4,18 +4,18 @@
  * Once it's over, a note stands where the trail ends although the work went on (gaps.ts).
  */
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowUp, Check, ChevronRight, Ellipsis } from "lucide-react";
+import { Check, ChevronRight, Ellipsis } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { StatusMark, useNow } from "../components/status";
 import { cx } from "../components/ui";
 import { formatClock, formatUptime, SERVICE_COLORS } from "../lib/util";
 import { getLogs, useLogTick } from "../state/logs";
-import { selectServices, serviceForSpan, useStore } from "../state/store";
+import { OUTPUT_ELSEWHERE, selectServices, serviceForSpan, useStore } from "../state/store";
 import { tokenCounts } from "./ai";
 import { AiDetail, rowText, tokensIn, USAGE_HELP, usageOf } from "./AiDetail";
 import { GapNote, useGaps } from "./GapNote";
 import type { JourneyStep } from "./journey";
-import { formatMs } from "./parts";
+import { formatMs, NewAbove } from "./parts";
 import { SpanWaterfall } from "./SpanWaterfall";
 import { useSteady } from "./steady";
 import { levelOf } from "./trace";
@@ -25,7 +25,7 @@ export interface JourneyViewProps {
   /** What was asked for: "POST /orders". */
   title: ReactNode;
   steps: JourneyStep[];
-  /** Whether more steps may come; none when nobody listens for them. */
+  /** Whether more steps may come; none when that isn't known. */
   state?: JourneyState;
   /** The request hasn't been answered yet. */
   inFlight?: boolean;
@@ -151,25 +151,21 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
         {/* What doesn't fit beside the title goes on a line of its own. */}
         <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-1">
           <span className="min-w-0 flex-auto truncate font-mono text-xs text-fg-2">{title}</span>
-          {above > 0 && (
-            <button
-              onClick={() => scroller?.scrollTo({ top: 0 })}
-              className="flex h-5 flex-none animate-pop items-center gap-1 rounded-full bg-paper px-2 text-xs font-semibold text-ink hover:bg-paper-hi"
-            >
-              <ArrowUp className="size-3" aria-hidden /> {above} new {above > 1 ? "steps" : "step"} above
-            </button>
-          )}
+          <NewAbove count={above} what="step" scroller={scroller} />
           <Progress steps={steps} state={state} inFlight={inFlight} />
         </div>
         {note && <p className="px-4 pb-2 text-sm text-warm">{note}</p>}
         {followed && <Announcer text={spoken(steps, state, note)} />}
       </header>
       {!steps.length && <p className="px-4 py-2 text-sm text-fg-3">{noSteps(state)}</p>}
-      {/* In normal flow between two paddings, so an opened row moves the ones below it at once. */}
+      {/*
+        In normal flow between two paddings, so an opened row moves the ones below it at once. What only a screen
+        reader sees is placed by the nearest `relative`: without one here, outside of what scrolls, below the page.
+      */}
       <div
         ref={list}
         role="list"
-        className="**:scroll-mt-(--header)"
+        className="relative **:scroll-mt-(--header)"
         style={{ paddingTop: drawn[0]?.start ?? 0, paddingBottom: virt.getTotalSize() - (drawn[drawn.length - 1]?.end ?? 0) }}
       >
         {drawn.map(({ key, index, start }, i) => (
@@ -192,16 +188,20 @@ export function JourneyView({ title, steps, state, inFlight = false, note, scrol
               open={open === key}
               onToggle={() => onOpen(open === key ? null : (key as string))}
             />
-            {gapsAt(index).map((gap) => (
-              <GapNote
-                key={gap.text}
-                gap={gap}
-                className={COLUMNS}
-                indent={indentOf(steps[index])}
-                open={openGap === `${key} ${gap.text}`}
-                onToggle={() => setOpenGap((was) => (was === `${key} ${gap.text}` ? null : `${key} ${gap.text}`))}
-              />
-            ))}
+            {gapsAt(index).map((gap) => {
+              // Two under one step can read the same, but then their lines differ.
+              const id = `${key} ${gap.text} ${gap.snippet}`;
+              return (
+                <GapNote
+                  key={id}
+                  gap={gap}
+                  className={COLUMNS}
+                  indent={indentOf(steps[index])}
+                  open={openGap === id}
+                  onToggle={() => setOpenGap((was) => (was === id ? null : id))}
+                />
+              );
+            })}
           </div>
         ))}
       </div>
@@ -419,10 +419,13 @@ const AROUND_MS = 50;
 /** The spans behind a step, and what its service logged while it ran. */
 function Details({ step, under }: Pick<RowProps, "step" | "under">) {
   const service = serviceForSpan(useStore(selectServices), step.service);
-  const started = useStore((s) => !!service && !!s.runtime[service.id]);
+  const run = useStore((s) => (service ? s.runtime[service.id] : undefined));
   useLogTick((s) => (service ? s.perService[service.id] : 0));
   const logged = service ? getLogs(service.id) : [];
   const lines = logged.filter((l) => l.stream !== "system" && l.ts >= step.startMs - AROUND_MS && l.ts <= (step.endMs ?? Infinity) + AROUND_MS);
+  // How each run began is in the log too, and one outside Auxin has nothing else there.
+  const began = logged.filter((l) => l.stream === "system" && l.ts <= step.startMs && (l.plain.startsWith("$ ") || l.plain === OUTPUT_ELSEWHERE)).pop();
+  const isElsewhere = began ? began.plain === OUTPUT_ELSEWHERE : run?.external;
   const label = (text: string, more: string) => (
     <div className="flex items-center gap-2 px-4 pt-2 pb-1 text-xs text-fg-3">
       <span className="font-semibold tracking-wider uppercase">{text}</span> {more}
@@ -447,9 +450,11 @@ function Details({ step, under }: Pick<RowProps, "step" | "under">) {
         <p className="px-4 pb-2.5 text-sm text-fg-3">
           {!service
             ? `No service here is called ${step.service}, so its log lines aren't known.`
-            : started || logged.length
-              ? `${service.name} logged nothing at this time.`
-              : `Start ${service.name} from Auxin to see its log lines here.`}
+            : isElsewhere
+              ? OUTPUT_ELSEWHERE
+              : run || logged.length
+                ? `${service.name} logged nothing at this time.`
+                : `Start ${service.name} from Auxin to see its log lines here.`}
         </p>
       )}
     </div>

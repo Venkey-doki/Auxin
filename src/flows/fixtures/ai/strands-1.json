@@ -1,0 +1,251 @@
+[
+  {
+    "traceId": "8eddc4de2e9678d52c774516f6e4eb20",
+    "spanId": "421abc2678986445",
+    "parentSpanId": null,
+    "name": "invoke_agent planner",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "strands.telemetry.tracer",
+    "startMs": 1798058234476.965,
+    "durationMs": 2.843,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.event.start_time", "2026-12-23T20:37:14.476969+00:00"],
+      ["gen_ai.operation.name", "invoke_agent"],
+      ["gen_ai.system", "strands-agents"],
+      ["gen_ai.agent.name", "planner"],
+      ["gen_ai.agent.tools", "[\"search_orders\"]"],
+      ["gen_ai.event.end_time", "2026-12-23T20:37:14.479798+00:00"],
+      ["gen_ai.usage.prompt_tokens", "2820"],
+      ["gen_ai.usage.completion_tokens", "334"],
+      ["gen_ai.usage.input_tokens", "2820"],
+      ["gen_ai.usage.output_tokens", "334"],
+      ["gen_ai.usage.total_tokens", "3154"],
+      ["gen_ai.usage.cache_read.input_tokens", "0"],
+      ["gen_ai.usage.cache_creation.input_tokens", "0"],
+      ["gen_ai.usage.cache_read_input_tokens", "0"],
+      ["gen_ai.usage.cache_write_input_tokens", "0"]
+    ],
+    "links": [],
+    "events": [
+      { "name": "gen_ai.system.message", "timeMs": 1798058234477.225, "attributes": [["content", "[{\"text\": \"You help customers.\"}]"]] },
+      { "name": "gen_ai.user.message", "timeMs": 1798058234477.239, "attributes": [["content", "[{\"text\": \"Where is order 42?\"}]"]] },
+      {
+        "name": "gen_ai.choice",
+        "timeMs": 1798058234479.79,
+        "attributes": [
+          ["message", "Order 42 left the warehouse this morning.\n"],
+          ["finish_reason", "end_turn"]
+        ]
+      }
+    ]
+  },
+  {
+    "traceId": "8eddc4de2e9678d52c774516f6e4eb20",
+    "spanId": "e13ebb09ca3b3e7d",
+    "parentSpanId": "421abc2678986445",
+    "name": "execute_event_loop_cycle",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "strands.telemetry.tracer",
+    "startMs": 1798058234477.392,
+    "durationMs": 1.866,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.event.start_time", "2026-12-23T20:37:14.477394+00:00"],
+      ["gen_ai.operation.name", "execute_event_loop_cycle"],
+      ["gen_ai.system", "strands-agents"],
+      ["event_loop.cycle_id", "02a65077-c165-4843-a8a7-17302c5a80ec"],
+      ["gen_ai.event.end_time", "2026-12-23T20:37:14.479252+00:00"]
+    ],
+    "links": [],
+    "events": [
+      { "name": "gen_ai.user.message", "timeMs": 1798058234477.413, "attributes": [["content", "[{\"text\": \"Where is order 42?\"}]"]] },
+      {
+        "name": "gen_ai.choice",
+        "timeMs": 1798058234479.25,
+        "attributes": [
+          ["message", "[{\"toolUse\": {\"toolUseId\": \"call_1\", \"name\": \"search_orders\", \"input\": {\"query\": \"order 42\"}}}]"],
+          ["tool.result", "[{\"toolResult\": {\"toolUseId\": \"call_1\", \"status\": \"success\", \"content\": [{\"text\": \"Order 42: shipped\"}]}}]"]
+        ]
+      }
+    ]
+  },
+  {
+    "traceId": "8eddc4de2e9678d52c774516f6e4eb20",
+    "spanId": "df5b3828de7e9d2c",
+    "parentSpanId": "e13ebb09ca3b3e7d",
+    "name": "chat",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "strands.telemetry.tracer",
+    "startMs": 1798058234477.549,
+    "durationMs": 0.167,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.event.start_time", "2026-12-23T20:37:14.477550+00:00"],
+      ["gen_ai.operation.name", "chat"],
+      ["gen_ai.system", "strands-agents"],
+      ["gen_ai.event.end_time", "2026-12-23T20:37:14.477697+00:00"],
+      ["gen_ai.usage.prompt_tokens", "1240"],
+      ["gen_ai.usage.input_tokens", "1240"],
+      ["gen_ai.usage.completion_tokens", "310"],
+      ["gen_ai.usage.output_tokens", "310"],
+      ["gen_ai.usage.total_tokens", "1550"],
+      ["gen_ai.response.finish_reasons", "[tool_use]"],
+      ["gen_ai.server.request.duration", "5"]
+    ],
+    "links": [],
+    "events": [
+      { "name": "gen_ai.system.message", "timeMs": 1798058234477.566, "attributes": [["content", "[{\"text\": \"You help customers.\"}]"]] },
+      { "name": "gen_ai.user.message", "timeMs": 1798058234477.575, "attributes": [["content", "[{\"text\": \"Where is order 42?\"}]"]] },
+      {
+        "name": "gen_ai.choice",
+        "timeMs": 1798058234477.695,
+        "attributes": [
+          ["finish_reason", "tool_use"],
+          ["message", "[{\"toolUse\": {\"toolUseId\": \"call_1\", \"name\": \"search_orders\", \"input\": {\"query\": \"order 42\"}}}]"]
+        ]
+      }
+    ]
+  },
+  {
+    "traceId": "8eddc4de2e9678d52c774516f6e4eb20",
+    "spanId": "caad677aba0dddbf",
+    "parentSpanId": "e13ebb09ca3b3e7d",
+    "name": "execute_tool search_orders",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "strands.telemetry.tracer",
+    "startMs": 1798058234478.014,
+    "durationMs": 1.007,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.event.start_time", "2026-12-23T20:37:14.478015+00:00"],
+      ["gen_ai.operation.name", "execute_tool"],
+      ["gen_ai.system", "strands-agents"],
+      ["gen_ai.tool.name", "search_orders"],
+      ["gen_ai.tool.call.id", "call_1"],
+      ["gen_ai.tool.description", "Finds orders."],
+      [
+        "gen_ai.tool.json_schema",
+        "{\"properties\": {\"query\": {\"description\": \"Parameter query\", \"type\": \"string\"}}, \"required\": [\"query\"], \"type\": \"object\"}"
+      ],
+      ["gen_ai.event.end_time", "2026-12-23T20:37:14.479010+00:00"],
+      ["gen_ai.tool.status", "success"]
+    ],
+    "links": [],
+    "events": [
+      {
+        "name": "gen_ai.tool.message",
+        "timeMs": 1798058234478.034,
+        "attributes": [
+          ["role", "tool"],
+          ["content", "{\"query\": \"order 42\"}"],
+          ["id", "call_1"]
+        ]
+      },
+      {
+        "name": "gen_ai.choice",
+        "timeMs": 1798058234479.007,
+        "attributes": [
+          ["message", "[{\"text\": \"Order 42: shipped\"}]"],
+          ["id", "call_1"]
+        ]
+      }
+    ]
+  },
+  {
+    "traceId": "8eddc4de2e9678d52c774516f6e4eb20",
+    "spanId": "3443a4f238e8a8a6",
+    "parentSpanId": "421abc2678986445",
+    "name": "execute_event_loop_cycle",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "strands.telemetry.tracer",
+    "startMs": 1798058234479.313,
+    "durationMs": 0.374,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.event.start_time", "2026-12-23T20:37:14.479315+00:00"],
+      ["gen_ai.operation.name", "execute_event_loop_cycle"],
+      ["gen_ai.system", "strands-agents"],
+      ["event_loop.cycle_id", "1997e6e1-8d08-4c66-bc13-c7bcd87be1ab"],
+      ["event_loop.parent_cycle_id", "02a65077-c165-4843-a8a7-17302c5a80ec"],
+      ["gen_ai.event.end_time", "2026-12-23T20:37:14.479683+00:00"]
+    ],
+    "links": [],
+    "events": [
+      { "name": "gen_ai.user.message", "timeMs": 1798058234479.331, "attributes": [["content", "[{\"text\": \"Where is order 42?\"}]"]] },
+      {
+        "name": "gen_ai.assistant.message",
+        "timeMs": 1798058234479.34,
+        "attributes": [["content", "[{\"toolUse\": {\"toolUseId\": \"call_1\", \"name\": \"search_orders\", \"input\": {\"query\": \"order 42\"}}}]"]]
+      },
+      {
+        "name": "gen_ai.tool.message",
+        "timeMs": 1798058234479.35,
+        "attributes": [
+          ["content", "[{\"toolResult\": {\"toolUseId\": \"call_1\", \"status\": \"success\", \"content\": [{\"text\": \"Order 42: shipped\"}]}}]"]
+        ]
+      }
+    ]
+  },
+  {
+    "traceId": "8eddc4de2e9678d52c774516f6e4eb20",
+    "spanId": "35cf8b94949ba7fc",
+    "parentSpanId": "3443a4f238e8a8a6",
+    "name": "chat",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "strands.telemetry.tracer",
+    "startMs": 1798058234479.457,
+    "durationMs": 0.181,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.event.start_time", "2026-12-23T20:37:14.479458+00:00"],
+      ["gen_ai.operation.name", "chat"],
+      ["gen_ai.system", "strands-agents"],
+      ["gen_ai.event.end_time", "2026-12-23T20:37:14.479626+00:00"],
+      ["gen_ai.usage.prompt_tokens", "1580"],
+      ["gen_ai.usage.input_tokens", "1580"],
+      ["gen_ai.usage.completion_tokens", "24"],
+      ["gen_ai.usage.output_tokens", "24"],
+      ["gen_ai.usage.total_tokens", "1604"],
+      ["gen_ai.response.finish_reasons", "[end_turn]"],
+      ["gen_ai.server.request.duration", "5"]
+    ],
+    "links": [],
+    "events": [
+      { "name": "gen_ai.system.message", "timeMs": 1798058234479.474, "attributes": [["content", "[{\"text\": \"You help customers.\"}]"]] },
+      { "name": "gen_ai.user.message", "timeMs": 1798058234479.481, "attributes": [["content", "[{\"text\": \"Where is order 42?\"}]"]] },
+      {
+        "name": "gen_ai.assistant.message",
+        "timeMs": 1798058234479.49,
+        "attributes": [["content", "[{\"toolUse\": {\"toolUseId\": \"call_1\", \"name\": \"search_orders\", \"input\": {\"query\": \"order 42\"}}}]"]]
+      },
+      {
+        "name": "gen_ai.tool.message",
+        "timeMs": 1798058234479.498,
+        "attributes": [
+          ["content", "[{\"toolResult\": {\"toolUseId\": \"call_1\", \"status\": \"success\", \"content\": [{\"text\": \"Order 42: shipped\"}]}}]"]
+        ]
+      },
+      {
+        "name": "gen_ai.choice",
+        "timeMs": 1798058234479.625,
+        "attributes": [
+          ["finish_reason", "end_turn"],
+          ["message", "[{\"text\": \"Order 42 left the warehouse this morning.\"}]"]
+        ]
+      }
+    ]
+  }
+]

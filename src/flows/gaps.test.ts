@@ -69,7 +69,7 @@ describe("Redis lists", () => {
     expect(more).toEqual([]);
     expect(gap).toMatchObject({ reason: "redis-list", under: "added an item to jobs in redis" });
     // The name is a hint, and the lines may be there already without any work to show for it.
-    expect(gap.text).toBe("A Redis list carries no trace. If a worker takes this item, its work shows only when your code passes the trace on.");
+    expect(gap.text).toBe('The Redis list "jobs" carries no trace. If a worker takes this item, its work shows only when your code passes the trace on.');
     expect(gap.snippet).toBe(
       `// where the job is added
 import { context, propagation } from "@opentelemetry/api";
@@ -108,6 +108,14 @@ finally:
   it("keeps the command and the list, in the words of the library", () => {
     expect(gapsIn("redis-list-node-redis")[0].snippet).toContain('await redis.lPush("node-redis-jobs", ');
     expect(gapsOf([command("rpush email-queue [1 other arguments]")])[0].snippet).toContain('await redis.rpush("email-queue", ');
+  });
+
+  it("names each list, because many commands can be one step", () => {
+    const commands = ["SET a", "LPUSH invoice-jobs", "LPUSH mail-jobs", "LPUSH mail-jobs", "DEL a", "EXPIRE a"].map((c) => command(`${c} [1 other arguments]`));
+    const steps = buildJourney(commands, [T1]);
+    expect(steps.map((s) => s.count)).toEqual([6]);
+    const gaps = findGaps(steps, {});
+    expect(gaps.map((g) => /list (\S+) carries/.exec(g.text)?.[1])).toEqual(['"invoice-jobs"', '"mail-jobs"']);
   });
 
   it("gives each side the lines of its own language", () => {
@@ -241,6 +249,41 @@ finally:
     });
   });
 
+  it("is taken by a worker in Node, whose clock can make that seem to come before the item was added", () => {
+    // As measured: Python's times have fractions, Node starts its spans in whole milliseconds.
+    const request = span({ spanId: "http", kind: "server", startMs: 1055.9, durationMs: 2.1, attributes: { "http.request.method": "POST" } });
+    const push = command("LPUSH ? ?", { parentSpanId: "http", startMs: 1057.126, durationMs: 0.4, scope: "opentelemetry.instrumentation.redis" });
+    const pop = command("BRPOP jobs 0", { service: "worker", traceId: "b".repeat(32), startMs: 900, durationMs: 156.8 });
+    const work = command("SET done:42 ?", { service: "worker", parentSpanId: "http", startMs: 1057, durationMs: 0.6 });
+    expect(gapsOf([request, push], {}, { taken: [pop] })).toHaveLength(1);
+    expect(gapsOf([request, push, work], {}, { taken: [pop] })).toEqual([]);
+    // More than its clock explains is another item, and earlier work.
+    expect(gapsOf([request, push], {}, { taken: [{ ...pop, durationMs: 155 }] })).toEqual([]);
+    expect(gapsOf([request, push, { ...work, startMs: 1056 }], {}, { taken: [pop] })).toHaveLength(1);
+  });
+
+  describe("inside a producer span of the service's own", () => {
+    // Its kind says so, but nothing says that it is a message.
+    const request = span({ spanId: "http", kind: "server", durationMs: 50, attributes: { "http.request.method": "POST" } });
+    const wrapper = span({ spanId: "send", parentSpanId: "http", kind: "producer", name: "send jobs", startMs: 1001, durationMs: 4 });
+    const push = command("LPUSH jobs [1 other arguments]", { parentSpanId: "send", startMs: 1002, durationMs: 2 });
+    const process = span({ parentSpanId: "send", kind: "consumer", name: "process jobs", service: "worker", startMs: 1005, durationMs: 9 });
+    const work = command("SET done:42 yes", { service: "worker", parentSpanId: process.spanId, startMs: 1006 });
+
+    it("goes on in the worker's consumer span, which was given that trace", () => {
+      expect(gapsOf([request, wrapper, push])).toHaveLength(1);
+      expect(gapsOf([request, wrapper, push, process, work])).toEqual([]);
+      // Also with one more span around the item.
+      const inner = span({ spanId: "inner", parentSpanId: "send", kind: "internal", name: "lpush", startMs: 1001 });
+      expect(gapsOf([request, wrapper, inner, { ...push, parentSpanId: "inner" }, process, work])).toEqual([]);
+    });
+
+    it("doesn't go on in the reader of another message", () => {
+      const other = span({ ...wrapper, spanId: "other", name: "send mail", attributes: {} });
+      expect(gapsOf([request, wrapper, push, other, { ...process, parentSpanId: "other" }, work])).toHaveLength(1);
+    });
+  });
+
   it("isn't continued by a call that a library reports inside a span of its own", () => {
     // As Node measured it: S3's span ends once it has the headers, and its request once the body was read.
     const request = span({ spanId: "http", kind: "server", startMs: 1000, durationMs: 48.5, attributes: { "http.request.method": "POST" } });
@@ -326,7 +369,7 @@ describe("BullMQ without its telemetry option", () => {
     const [gap, ...more] = gapsIn("bullmq");
     expect(more).toEqual([]);
     expect(gap).toMatchObject({ reason: "bullmq", under: "used redis (EVALSHA)" });
-    expect(gap.text).toBe("BullMQ passes the trace on only with its telemetry option, so what the worker does isn't shown.");
+    expect(gap.text).toBe('BullMQ passes the trace on only with its telemetry option, so what the worker of "emails" does isn\'t shown.');
     expect(gap.snippet).toBe(
       `// npm install bullmq-otel
 import { BullMQOtel } from "bullmq-otel";
@@ -395,7 +438,27 @@ describe("a message nobody was seen picking up", () => {
     expect(gapsOf([unread()], { api: "receiving", mailer: "receiving" }, { servicesAt: () => ["api", "mailer"] })).toEqual([]);
     // One that is set up and never sent anything may just have had nothing to do.
     expect(gapsOf([unread()], { mailer: "set-up" }, { servicesAt: () => ["mailer"] })).toEqual([]);
-    expect(gapsIn("bullmq-otel-queue-only")).toEqual([]);
+  });
+
+  it("unless a BullMQ worker without the telemetry option may have taken it", () => {
+    const [gap, ...more] = gapsIn("bullmq-otel-queue-only", { api: "receiving", worker: "receiving" });
+    expect(more).toEqual([]);
+    expect(gap).toMatchObject({
+      reason: "bullmq",
+      under: "nobody seen picking it up yet",
+      text: "Auxin sees who takes a BullMQ job only if the Worker has the telemetry option too. One without it may have taken this.",
+    });
+    expect(gap.snippet).toBe(
+      `// npm install bullmq-otel
+import { BullMQOtel } from "bullmq-otel";
+const telemetry = new BullMQOtel();
+new Worker("emails-half-traced", handleJob, { connection, telemetry });`,
+    );
+    // What the map knows of the queue says more.
+    const known = { servicesAt: () => ["mailer"] };
+    expect(gapsIn("bullmq-otel-queue-only", { mailer: "none" }, known)).toMatchObject([
+      { reason: "unread", text: expect.stringMatching(/^mailer uses BullMQ too/) },
+    ]);
   });
 
   it("unless a service that uses the queue sends no traces", () => {
@@ -436,6 +499,14 @@ describe("a call to a service without OpenTelemetry", () => {
     });
   const known: Known = { kinds: { billing: "node" }, servicesAt: (t) => (t.port === 4003 ? ["billing"] : []) };
 
+  it("isn't a question to a queue, whoever else uses that", () => {
+    const sqs = { "messaging.system": "aws_sqs", "messaging.destination.name": "emails", "rpc.system": "aws-api", "rpc.service": "SQS" };
+    for (const method of ["ReceiveMessage", "DeleteMessage"]) {
+      const ask = span({ attributes: { ...sqs, "rpc.method": method, "http.response.status_code": "200" } });
+      expect(gapsOf([ask], { mailer: "none" }, { servicesAt: () => ["mailer"] })).toEqual([]);
+    }
+  });
+
   it("says what is known about that service", () => {
     const text = (health: string) => gapsOf([call()], { billing: health }, known).map((g) => [g.reason, g.text]);
     expect(text("none")).toEqual([["no-otel", "Auxin found no OpenTelemetry in billing, so what it did here isn't shown."]]);
@@ -472,6 +543,28 @@ OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
     expect(gapsOf([call()], { billing: "off" }, known)[0].snippet).toBeUndefined();
   });
 
+  it("has lines for its terminal when it runs in one, which its variables and its command come from", () => {
+    const lines = (kind: string) => gapsOf([call()], { billing: "none" }, { ...known, kinds: { billing: kind }, outside: ["billing"] })[0].snippet;
+    expect(lines("node")).toBe(
+      `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node @opentelemetry/instrumentation
+# in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
+# then, in its terminal, set this variable and start it again with auxin run
+export NODE_OPTIONS="--require @opentelemetry/auto-instrumentations-node/register"
+# with "type": "module" in package.json, or .mjs files, also put this inside the quotes, after a space
+--experimental-loader=@opentelemetry/instrumentation/hook.mjs`,
+    );
+    expect(lines("python")).toBe(
+      `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
+opentelemetry-bootstrap -a install
+# in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
+# then, in its terminal, set this variable, or its output loses the lines of Flask and Celery
+export OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
+# and start it again with this before its own command
+auxin run -- opentelemetry-instrument`,
+    );
+    expect(lines("go")).toBeUndefined();
+  });
+
   it("names the switch when it has no lines for the service's language", () => {
     expect(gapsOf([call()], { billing: "none" }, { ...known, kinds: { billing: "go" } })).toEqual([
       {
@@ -502,9 +595,9 @@ it("shows only lines that were run against the real libraries", () => {
     .split("\n")
     .map((line) => line.trim().replace("emails-traced", "emails").replace("python-jobs", "jobs"));
   const shown = [
-    ...["redis-list", "bullmq", "sqs"].flatMap((name) => gapsIn(name)),
+    ...["redis-list", "bullmq", "bullmq-otel-queue-only", "sqs"].flatMap((name) => gapsIn(name)),
     ...gapsIn("python-redis-list", {}, { taken: recorded("list-readers") }),
-  ].flatMap((gap) => gap.snippet!.split("\n").map((line) => line.trim()));
+  ].flatMap((gap) => gap.snippet!.split("\n").map((line) => line.trim().replace("emails-half-traced", "emails")));
   // Comments, and the imports: the fixture's Node files use require.
   const code = shown.filter((line) => line && !/^(#|\/\/|import .* from |from .* import )/.test(line));
   expect(code.length).toBeGreaterThan(15);

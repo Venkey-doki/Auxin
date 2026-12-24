@@ -302,7 +302,7 @@ export const AREAS: FeatureArea[] = [
           {
             name: "To the end of the work",
             body: "Auxin follows messages through queues to the workers that read them, until the work goes quiet. If nobody picks one up, it says so.",
-            token: "nobody has picked it up yet",
+            token: "nobody seen picking it up yet",
           },
           {
             name: "Live progress for Node and Python",

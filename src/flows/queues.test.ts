@@ -6,6 +6,8 @@
 import { describe, expect, it } from "vitest";
 import type { Span } from "../lib/api";
 import { buildJourney } from "./journey";
+import { spanPath } from "./path";
+import { spanHops } from "./spans";
 import { hasUnreadMessages } from "./watch";
 
 const files = import.meta.glob<Span[]>("./fixtures/queues/*.json", { eager: true, import: "default" });
@@ -63,10 +65,25 @@ describe("BullMQ", () => {
     ]);
   });
 
+  it("shows a failed job as failed on the map and in run history as well", () => {
+    const spans = files["./fixtures/queues/bullmq-otel-failed.json"];
+    const { traceId } = spans.find((s) => s.kind === "server")!;
+    const { stops } = spanPath(buildJourney(spans, [traceId]), { service: (name) => name, target: (t) => t.tech }, false);
+    expect(stops.map((s) => [s.id, s.state])).toEqual([
+      ["api", "ok"],
+      ["bullmq", "ok"],
+      ["worker", "bad"],
+    ]);
+    expect(spanHops(spans, (name) => ({ id: name, alias: name })).map((h) => [h.alias, h.ok])).toEqual([
+      ["api", true],
+      ["worker", false],
+    ]);
+  });
+
   it("shows no worker without that option on the worker, and not even a message without it on the queue", () => {
     expect(told("bullmq-otel-queue-only")).toEqual({
       unread: true,
-      steps: ['api: sent a message to "emails-half-traced" (BullMQ)', "  api: nobody has picked it up yet"],
+      steps: ['api: sent a message to "emails-half-traced" (BullMQ)', "  api: nobody seen picking it up yet"],
     });
     expect(told("bullmq")).toEqual({ unread: false, steps: ["api: used redis (EVALSHA)"] });
   });
@@ -82,7 +99,7 @@ describe("work that joins the request only with lines of your own", () => {
   it("SQS in Python, when only botocore's instrumentation is there to send it: the message has no trace", () => {
     expect(told("python-sqs-botocore-only")).toEqual({
       unread: true,
-      steps: ['api: sent a message to "python-emails" (SQS)', "  api: nobody has picked it up yet"],
+      steps: ['api: sent a message to "python-emails" (SQS)', "  api: nobody seen picking it up yet"],
     });
   });
 

@@ -733,7 +733,7 @@ function endedEarly(out: StepOutcome): string | undefined {
   const why = spans.some((s) => s.inProgress)
     ? "Something was still running."
     : hasUnreadMessages(spans, [out.traceId ?? ""])
-      ? "Nobody has picked up a message this request sent."
+      ? "Nobody was seen picking up a message this request sent."
       : "Spans were still arriving.";
   return `Stopped listening after 2 minutes. ${why}`;
 }

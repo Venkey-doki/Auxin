@@ -178,6 +178,17 @@ describe("a Redis list", () => {
     expect(host.querySelector("pre")!.textContent).toContain('redis.lpush("jobs", json.dumps({**job, "trace": trace}))');
   });
 
+  it("is one too when the worker is in Node, whose clock can make it seem to take the item just before", async () => {
+    const steps = journeyOf(recorded("python-redis-list"));
+    const { startMs } = steps.find((s) => s.kind === "cache")!.spans[0];
+    receiver.otelRecent.mockResolvedValue([
+      summary({ traceId: "just-before", rootName: "redis-BRPOP", startMs: startMs - 100, durationMs: 99.2 }),
+      summary({ traceId: "earlier", rootName: "redis-BRPOP", startMs: startMs - 100, durationMs: 98 }),
+    ]);
+    await render(steps, "done");
+    expect(receiver.otelSpans.mock.calls).toEqual([[["just-before"]]]);
+  });
+
   it("isn't one just because an item was added", async () => {
     await render(journeyOf(recorded("python-redis-list")), "done");
     expect(receiver.otelRecent).toHaveBeenCalled();
@@ -203,6 +214,23 @@ const span = (p: Partial<Omit<Span, "attributes">> & { attributes: Record<string
   attributes: Object.entries(p.attributes),
 });
 
+it("two notes under one step open one by one, also when they read the same", async () => {
+  // Python's library keeps the lists to itself, so only the lines differ.
+  const commands = ["SET ? ?", "LPUSH ? ?", "RPUSH ? ?", "DEL ?", "EXPIRE ? ?"].map((text, i) =>
+    span({ spanId: `${i}`.repeat(16), scope: "opentelemetry.instrumentation.redis", attributes: { "db.system": "redis", "db.statement": text } }),
+  );
+  receiver.otelRecent.mockResolvedValue(summaries);
+  receiver.otelSpans.mockResolvedValue([
+    span({ traceId: "b".repeat(32), service: "mailer", attributes: { "db.system": "redis", "db.statement": "BRPOP ? ?" } }),
+  ]);
+  await render(buildJourney(commands, [T1]), "done");
+  expect(notes()).toHaveLength(2);
+  await press("How to show it");
+  const opened = [...host.querySelectorAll('[role="note"] button')].map((b) => b.getAttribute("aria-expanded")).filter(Boolean);
+  expect(opened).toEqual(["true", "false"]);
+  expect(host.querySelectorAll("pre")).toHaveLength(1);
+});
+
 describe("a service without OpenTelemetry", () => {
   const call = (server: string, port = "4003") =>
     buildJourney(
@@ -217,6 +245,13 @@ describe("a service without OpenTelemetry", () => {
     expect(host.querySelector("pre")!.textContent).toContain("opentelemetry-bootstrap -a install");
     // Without it the installed libraries have nowhere to send to.
     expect(host.querySelector("pre")!.textContent).toContain('turn on "Send OpenTelemetry traces to Auxin"');
+  });
+
+  it("that runs outside Auxin has lines for its own terminal", async () => {
+    useStore.setState({ runtime: { ...onlyApi, "/w/mailer": { status: "running", external: true, port: 4003 } } });
+    await render(call("localhost"), "done");
+    await press("How to show it");
+    expect(host.querySelector("pre")!.textContent).toContain("auxin run -- opentelemetry-instrument");
   });
 
   it("isn't named when another server or no running service of this workspace is at that address", async () => {
@@ -263,9 +298,26 @@ describe("a service without OpenTelemetry", () => {
     };
     await act(async () => useMap.setState({ discovery }));
     expect(notes()[0].textContent).toContain("mailer uses RabbitMQ too and sends no traces to Auxin. If it picked this up, that isn't shown.");
-    expect(notes()[0].closest('[role="listitem"]')!.textContent).toContain('"emails": nobody has picked it up yet');
+    expect(notes()[0].closest('[role="listitem"]')!.textContent).toContain('"emails": nobody seen picking it up yet');
     // One that isn't running picked nothing up.
     await act(async () => useStore.setState({ runtime: onlyApi }));
+    expect(notes()).toEqual([]);
+  });
+
+  it("isn't taken for one at another server of the same kind, also when you removed the right one from the map", async () => {
+    const sent = span({
+      kind: "producer",
+      attributes: { "messaging.system": "rabbitmq", "messaging.destination.name": "emails", "server.address": "localhost", "server.port": "5672" },
+    });
+    const server = (key: string, endpoint?: string) => ({ key, kind: "queue" as const, label: key, tech: "rabbitmq", endpoint, evidence: [] });
+    const discovery: Discovery = {
+      nodes: [server("rabbitmq", "localhost:5672"), server("broker")],
+      edges: [{ from: "mailer", to: "broker", kind: "queue", evidence: [{ source: "env", confidence: "inferred", detail: "mailer/.env:1  AMQP_URL" }] }],
+    };
+    useMap.setState({ discovery });
+    await render(buildJourney([sent], [T1]), "waiting");
+    expect(notes()).toEqual([]);
+    await act(async () => useMap.setState({ file: { ...emptyTopology(), removed: ["rabbitmq"] } }));
     expect(notes()).toEqual([]);
   });
 });

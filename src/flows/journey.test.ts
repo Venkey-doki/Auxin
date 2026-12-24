@@ -136,6 +136,128 @@ const httpClient = (url: string, status = "200"): Part => ({
   },
 });
 
+describe("why a step failed", () => {
+  const thrown = (message: string, type = "CardError"): Span["events"] => [
+    { name: "retrying", timeMs: 0, attributes: [["exception.message", "not this"]] },
+    {
+      name: "exception",
+      timeMs: 1,
+      attributes: [
+        ["exception.type", type],
+        ["exception.message", message],
+        ["exception.stacktrace", `${type}: ${message}\n    at pay (/app/pay.js:4:9)`],
+      ],
+    },
+  ];
+  const failed = (p: Part) => only({ kind: "internal", status: "error", ...p });
+
+  it("is what was thrown, when the status doesn't say", () => {
+    expect(failed({ events: thrown("card 4242 was declined by the bank") }).error).toBe("card 4242 was declined by the bank");
+    expect(failed({ events: thrown("", "TimeoutError") }).error).toBe("TimeoutError");
+    expect(failed({ events: thrown("declined"), statusMessage: "payment failed" }).error).toBe("payment failed");
+    // It says more than the answer's status does.
+    expect(failed({ ...httpServer("/pay", "500"), events: thrown("declined") }).error).toBe("declined");
+    // The last one is what ended it.
+    expect(failed({ events: [...thrown("first try")!, ...thrown("second try")!] }).error).toBe("second try");
+  });
+
+  it("isn't asked of a step that coped with it", () => {
+    expect(only({ kind: "internal", events: thrown("declined") })).toMatchObject({ state: "ok", error: undefined });
+  });
+});
+
+describe("asking a queue", () => {
+  const count = (n: string): Part => ({ ...sqsReceive, traceId: T1, attributes: { ...sqsReceive.attributes, "messaging.batch.message_count": n } });
+
+  it("that had nothing isn't told as a message", () => {
+    expect(only(count("0"))).toMatchObject({ kind: "called", text: 'asked "emails" (SQS) for messages, got none' });
+    expect(only({ ...count("0"), links: [{ traceId: T2, spanId: "earlier" }] }).kind).toBe("called");
+    expect(only(count("2"))).toMatchObject({ kind: "picked-up", text: 'picked up a message from "emails" (SQS)' });
+  });
+
+  // Python's boto3 has a span for each poll, with the request inside. Only the request knows of a message, by its id.
+  it.each([
+    [{}, 'read from "emails" (SQS)'],
+    [{ "messaging.message.id": "m-1" }, 'picked up a message from "emails" (SQS)'],
+  ])("whose answer is known only by a message's id: %o", (id, text) => {
+    const sqs = { "messaging.system": "aws.sqs", "messaging.destination": "emails" };
+    const steps = buildJourney(
+      [
+        span({ name: "emails receive", kind: "consumer", spanId: "receive", durationMs: 1000, attributes: { ...sqs, "messaging.operation": "receive" } }),
+        span({
+          name: "SQS.ReceiveMessage",
+          parentSpanId: "receive",
+          durationMs: 1000,
+          attributes: { ...sqs, "rpc.system": "aws-api", "rpc.service": "SQS", "rpc.method": "ReceiveMessage", ...id },
+        }),
+      ],
+      [T1],
+    );
+    expect(texts(steps)).toEqual([`api: ${text}`]);
+  });
+
+  it("that led to a message, by whoever sent it", () => {
+    const asked = { ...count(""), startMs: 10 };
+    expect(texts(buildJourney([span({ ...sqsSend, spanId: "send" }), span({ ...asked, parentSpanId: "send" })], [T1]))[2]).toBe(
+      'email-worker: picked up a message from "emails" (SQS)',
+    );
+    expect(only({ ...asked, links: [{ traceId: T2, spanId: "send" }] }).kind).toBe("picked-up");
+  });
+
+  // Libraries have the same kind of span for a message that was handled in it, for an empty queue, and for either.
+  it.each([
+    [
+      "a message handled with pika or aio-pika",
+      "emails receive",
+      { "messaging.system": "rabbitmq", "messaging.destination": "emails", "messaging.operation": "receive" },
+      '"emails" (RabbitMQ)',
+    ],
+    [
+      "messages from confluent-kafka's consume()",
+      "recv",
+      { "messaging.system": "kafka", "messaging.destination": "emails", "messaging.operation": "receive" },
+      '"emails" (Kafka)',
+    ],
+    [
+      "an empty queue, asked with .NET's RabbitMQ.Client 7.1 or 7.2",
+      "fetch (empty)",
+      {
+        "messaging.system": "rabbitmq",
+        "messaging.destination.name": "amq.default",
+        "messaging.operation.type": "receive",
+        "messaging.operation.name": "fetch (empty)",
+      },
+      '"amq.default" (RabbitMQ)',
+    ],
+    ["any poll of kafkajs without a count", "poll orders", kafka("poll").attributes, '"orders" (Kafka)'],
+  ])("by a span that doesn't say what came of it is told as just that: %s", (_, name, attributes, queue) => {
+    const p: Part = { name, kind: "consumer", service: "billing-worker", attributes };
+    expect(only(p)).toMatchObject({ kind: "called", text: `read from ${queue}`, state: "ok" });
+    expect(only({ ...p, kind: "client" })).toMatchObject({ kind: "called", text: `read from ${queue}` });
+    // Whether it was the queue or the work on a message that failed is for the reason to say.
+    const failed = only({ ...p, status: "error", statusMessage: "no such address" });
+    expect(failed).toMatchObject({ text: `read from ${queue}`, state: "error", error: "no such address" });
+  });
+
+  it("that brought another service's trace along is a message, however it was sent", () => {
+    const steps = buildJourney(
+      [
+        span({ ...httpServer("/signup"), spanId: "signup" }),
+        span({
+          name: "emails receive",
+          kind: "consumer",
+          service: "billing-worker",
+          parentSpanId: "signup",
+          startMs: 5,
+          attributes: { "messaging.system": "rabbitmq", "messaging.destination": "emails", "messaging.operation": "receive" },
+        }),
+      ],
+      [T1],
+    );
+    expect(steps[1]).toMatchObject({ kind: "picked-up", text: 'picked up a message from "emails" (RabbitMQ)' });
+  });
+});
+
 describe("journey wording", () => {
   it.each<[string, Part, string]>([
     ["ioredis", ioredis("set user:42 [1 other arguments]"), "stored user:42 in redis"],
@@ -160,7 +282,7 @@ describe("journey wording", () => {
     ],
     ["a hash", ioredis("hset user:42 name [1 other arguments]"), "stored user:42 in redis"],
     ["a list used as a queue", ioredis("lpush jobs [1 other arguments]"), "added an item to jobs in redis"],
-    ["taking from that list", ioredis("brpop jobs 0"), "took an item from jobs in redis"],
+    ["taking from that list", ioredis("brpop jobs 0"), "asked for an item from jobs in redis"],
     ["removing a key", ioredis("del user:42"), "deleted user:42 from redis"],
     ["removing part of a key", ioredis("srem online 42"), "removed an item from online in redis"],
     ["pub/sub", ioredis("publish news [1 other arguments]"), "published to news in redis"],
@@ -288,6 +410,7 @@ describe("journey wording", () => {
           "rpc.method": "ReceiveMessage",
           "messaging.system": "aws.sqs",
           "messaging.destination": "emails",
+          "messaging.message.id": "m-1",
         },
       },
       'picked up a message from "emails" (SQS)',
@@ -526,7 +649,7 @@ describe("journey shape", () => {
       state: "running",
       startMs: 26,
       endMs: null,
-      text: "nobody has picked it up yet",
+      text: "nobody seen picking it up yet",
       target: { label: "emails" },
       spans: [],
     });
@@ -572,7 +695,7 @@ describe("journey shape", () => {
     expect(texts(publish("arn:aws:sns:us-east-1:000000000000:signups"))).toEqual([
       "user-service: received POST /users",
       'user-service: sent a message to "signups" (SNS)',
-      "user-service: nobody has picked it up yet",
+      "user-service: nobody seen picking it up yet",
     ]);
   });
 
@@ -826,7 +949,7 @@ describe("journey shape", () => {
       ],
       [T1],
     );
-    expect(steps.map((s) => s.text)).toEqual(['sent a message to "emails" (BullMQ)', "nobody has picked it up yet"]);
+    expect(steps.map((s) => s.text)).toEqual(['sent a message to "emails" (BullMQ)', "nobody seen picking it up yet"]);
     expect(steps[0].spans).toHaveLength(2);
   });
 
@@ -874,7 +997,7 @@ describe("journey shape", () => {
     );
     expect(job.map((s) => [s.text, s.spans.length])).toEqual([
       ['sent a message to "emails" (BullMQ)', 2],
-      ["nobody has picked it up yet", 0],
+      ["nobody seen picking it up yet", 0],
     ]);
     const orm = { "db.system.name": "mongodb", "db.operation.name": "save", "db.collection.name": "users" };
     const saved = inside({ attributes: orm }, { attributes: { ...orm, "db.operation.name": "insert" } });
@@ -940,7 +1063,7 @@ describe("journey shape", () => {
       [0, "user-service", "received POST /users", 1],
       [1, "user-service", 'sent a message to "emails" (RabbitMQ)', 1],
     ];
-    const unread = [2, "user-service", "nobody has picked it up yet", 0];
+    const unread = [2, "user-service", "nobody seen picking it up yet", 0];
 
     // In the callback, on the edge of a clock tick, and after the callback waited for something else.
     for (const startMs of [8, 15, 36]) {
@@ -996,7 +1119,7 @@ describe("journey shape", () => {
     });
     const shown = (spans: Span[]) => buildJourney([server, ...spans], [T1]).map((s) => [s.depth, s.service, s.text]);
     const sent = [1, "user-service", 'sent a message to "emails" (RabbitMQ)'];
-    expect(shown([outer, inner]).slice(1)).toEqual([sent, [2, "user-service", "nobody has picked it up yet"]]);
+    expect(shown([outer, inner]).slice(1)).toEqual([sent, [2, "user-service", "nobody seen picking it up yet"]]);
     for (const parentSpanId of ["outer", "inner"]) {
       const reader = span({ kind: "consumer", service: "email-worker", parentSpanId, startMs: 31, attributes: emails });
       expect(shown([outer, inner, reader]).slice(1)).toEqual([
@@ -1016,7 +1139,7 @@ describe("journey shape", () => {
       { ...outer, spanId: "outer 2", parentSpanId: "inner", startMs: 7 },
       { ...inner, spanId: "inner 2", parentSpanId: "outer 2", startMs: 8 },
     ];
-    const both = [sent, [2, ...sent.slice(1)], [2, "user-service", "nobody has picked it up yet"], [3, "user-service", "nobody has picked it up yet"]];
+    const both = [sent, [2, ...sent.slice(1)], [2, "user-service", "nobody seen picking it up yet"], [3, "user-service", "nobody seen picking it up yet"]];
     expect(shown([outer, inner, ...next]).slice(1)).toEqual(both);
     expect(shown([outer, { ...outer, spanId: "outer 2", parentSpanId: "outer", startMs: 8 }]).slice(1)).toEqual(both);
     // The same goes for a message to elsewhere, whatever library sends it.
@@ -1240,7 +1363,7 @@ describe("journey shape", () => {
       'sent a message to "emails" (SQS)',
       'waited 100 ms in "emails"',
       'sent a message to "invoices" (Kafka)',
-      "nobody has picked it up yet",
+      "nobody seen picking it up yet",
     ]);
     expect(new Set(steps.map((s) => s.id)).size).toBe(4);
   });
@@ -1558,7 +1681,7 @@ describe("AI steps", () => {
     const stream: Part = { attributes: { "rpc.system": "grpc", "rpc.service": "chat.Chat", "rpc.method": "Stream" } };
     expect(during(stream)).toEqual([[0, "called chat.Chat (Stream)", 1], [1, "called models.example (POST)", 1], ...sent]);
     // Nor does it mean that somebody read the message being sent.
-    expect(during(sqsSend)).toEqual([[0, 'sent a message to "emails" (SQS)', 2], ...sent, [1, "nobody has picked it up yet", 0]]);
+    expect(during(sqsSend)).toEqual([[0, 'sent a message to "emails" (SQS)', 2], ...sent, [1, "nobody seen picking it up yet", 0]]);
   });
 
   it("one model call reported by two libraries counts once", () => {
@@ -1701,7 +1824,8 @@ describe("odd spans", () => {
       expect(steps.filter((s) => s.parentId && !shown.has(s.parentId))).toEqual([]);
       expect(spans.filter((s) => s.traceId === T1 && !behind.has(s))).toEqual([]);
     }
-  });
+    // It takes a quarter of a second, but a busy machine once needed more than the usual 5 s.
+  }, 60_000);
 
   it("the same span sent twice shows once, as last sent", () => {
     const s = span({ name: "work", kind: "internal" });

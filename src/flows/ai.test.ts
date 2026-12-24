@@ -7,6 +7,8 @@
  * - langfuse-5: langfuse 5.3.0 for Python, with its OpenAI wrapper
  * - openinference-0.1: openinference-instrumentation 0.1.86 and -openai 0.1.81
  * - pydantic-ai-2: pydantic-ai-slim 2.84.0 (GenAI names and some of its own), with its FunctionModel as the model
+ * - strands-1: strands-agents 1.71.0 with a model of its own, which puts what was said in events of the span. The one
+ *   called "latest" was run with OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental
  * To cover a newer SDK, capture it the same way; don't edit these by hand.
  */
 import { describe, expect, it } from "vitest";
@@ -18,6 +20,8 @@ import langfuse from "./fixtures/ai/langfuse-5.json";
 import openinference from "./fixtures/ai/openinference-0.1.json";
 import openllmetry from "./fixtures/ai/openllmetry-0.38.json";
 import pydanticAi from "./fixtures/ai/pydantic-ai-2.json";
+import strands from "./fixtures/ai/strands-1.json";
+import strandsLatest from "./fixtures/ai/strands-1-latest.json";
 
 const spansOf = (fixture: unknown) => [...(fixture as Span[])].sort((a, b) => a.startMs - b.startMs);
 const infos = (fixture: unknown) => spansOf(fixture).map((s) => [s.name, aiInfo(s)]);
@@ -227,6 +231,41 @@ describe("what real SDKs send", () => {
     // The conversation it keeps ends with the answer.
     expect(agent?.input).toContain(ANSWER);
   });
+
+  it.each([
+    ["an event for each message", strands],
+    ["events with several", strandsLatest],
+  ])("GenAI names with the texts in events, %s (Strands Agents)", (_, fixture) => {
+    const [agent, first, tool, second] = spansOf(fixture).flatMap((s) => aiInfo(s) ?? []);
+    expect([agent, first, tool, second].map((i) => i.role)).toEqual(["agent", "model", "tool", "model"]);
+    expect(agent.input).toContain(QUESTION);
+    expect(agent.output).toContain(ANSWER);
+    expect(first.input).toMatch(/You help customers\.[^]*Where is order 42\?/);
+    expect(first.input).not.toContain("search_orders");
+    expect(first.output).toMatch(/search_orders.*"query": ?"order 42"/);
+    // Not what else its events say, such as why it stopped.
+    expect(first.output).not.toMatch(/^tool_use$/m);
+    expect(tool.input).toContain('{"query": "order 42"}');
+    expect(tool.output).toContain("Order 42: shipped");
+    expect(second.input).toMatch(/Where is order 42\?[^]*search_orders[^]*shipped/);
+    expect(second.input).not.toContain(ANSWER);
+    expect(second.output).toContain(ANSWER);
+  });
+
+  it("the names GenAI had first for such events", () => {
+    const events: Span["events"] = [
+      { name: "gen_ai.content.prompt", timeMs: 0, attributes: [["gen_ai.prompt", QUESTION]] },
+      { name: "retrying", timeMs: 1, attributes: [["note", "once"]] },
+      { name: "gen_ai.content.completion", timeMs: 1, attributes: [["gen_ai.completion", ANSWER]] },
+    ];
+    const chat = { "gen_ai.operation.name": "chat" };
+    expect(aiInfo({ ...span(chat), events })).toEqual({ role: "model", input: QUESTION, output: ANSWER });
+    // An SDK that has them in both places says the same twice.
+    expect(aiInfo({ ...span({ ...chat, "gen_ai.input.messages": "[]", "gen_ai.output.messages": "[1]" }), events })).toMatchObject({
+      input: "[]",
+      output: "[1]",
+    });
+  });
 });
 
 describe("contentOf", () => {
@@ -240,15 +279,30 @@ describe("contentOf", () => {
     ["openinference-0.1", openinference],
     ["openllmetry-0.38", openllmetry],
     ["pydantic-ai-2", pydanticAi],
-  ])("finds every attribute with something said in it: %s", (_, fixture) => {
+    ["strands-1", strands],
+    ["strands-1-latest", strandsLatest],
+  ])("finds every attribute with something said in it, also in events: %s", (_, fixture) => {
     const spans = spansOf(fixture);
-    const missed = spans.flatMap((s) => s.attributes.filter(([k, v]) => said.test(v) && !contentOf(s).has(k)).map(([k]) => k));
+    const inside = (s: Span) => [s, ...(s.events ?? [])].flatMap((x) => x.attributes);
+    const missed = spans.flatMap((s) =>
+      inside(s)
+        .filter(([k, v]) => said.test(v) && !contentOf(s).has(k))
+        .map(([k]) => k),
+    );
     expect(missed).toEqual([]);
     expect(spans.some((s) => contentOf(s).size)).toBe(true);
     // What Auxin itself reads of a span, texts aside, is worth seeing at once.
     const wanted = /(model|name|role|type|kind|reasons?|(input|output|prompt|completion)_tokens|[._]id)$/;
     const read = spans.flatMap((s) => [...contentOf(s)].filter((k) => wanted.test(k)));
     expect(read).toEqual([]);
+  });
+
+  it("knows an AI library by its events as well, and hides nothing that an error says", () => {
+    const event = (name: string, attributes: Record<string, string>) => ({ name, timeMs: 0, attributes: Object.entries(attributes) });
+    const exception = event("exception", { "exception.type": "Error", "exception.message": "no", "exception.stacktrace": "Error: no" });
+    const events = [event("gen_ai.user.message", { role: "user", content: QUESTION }), exception];
+    expect(contentOf({ ...span({ note: "x" }), events })).toEqual(new Set(["note", "content"]));
+    expect(contentOf({ ...span({ note: "x" }), events: [exception] })).toEqual(new Set());
   });
 
   /** Whether an attribute of this name is hidden in a span of an AI library. */
