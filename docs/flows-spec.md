@@ -409,7 +409,11 @@ Requests are sent from **Rust**, not from the webview's `fetch`. That means:
 - **Content types:** JSON is pretty-printed with syntax colour (prototype), with copy/collapse/search. Other types show as text. Images and PDFs show a preview, or "binary, N KB" with a save button.
 
 **curl:**
-- Import uses `src/lib/curl.ts`, already built and tested. It recovers from unclosed quotes and warns about missing tokens, and about a body that is in a file (`-d @file`), which it doesn't read. As in curl, `-H 'Name:'` leaves a header out and `-H 'Name;'` sends it without a value.
+- Import (`src/lib/curl.ts`) reads commands from a terminal, API docs and a browser's "Copy as cURL", also Chrome's for the Windows command line:
+  - Options in every form: `-XPOST`, `-sSL`, `--request=POST`. An option that has no say in the request, such as `--retry 3` or `-o file`, is skipped with its value.
+  - Quotes as in bash, also `$'…'` with its escapes. The command ends at a pipe, `;` or `&&`, and at `--next`.
+  - `-G` puts the data into the URL's query, and `--data-urlencode` encodes it. As in curl, `-H 'Name:'` leaves a header out and `-H 'Name;'` sends it without a value.
+  - The preview says what it couldn't take over: an option such as `-F` or `-T`, by its name, and a body, headers or cookies that are in a file (`-d @file`), which it doesn't read. A quote left open is closed at the end of its line, and the preview says that too, and when an `Authorization` header has no token.
 - A pasted `localhost:<port>` URL is rewritten to `{{alias}}` (prototype behaviour). A pasted `Authorization` value is moved to a secret var (`{{token}}`, or `{{token2}}` when `token` already exists), so it never lands in git.
 - Export: "Copy as curl" gives a command for bash that sends what Auxin sends, with variables resolved. On Windows, a note next to the buttons says that it's for bash, such as Git Bash.
 - Secrets, and values extracted into token-like variables or under a secret's name, stay `{{name}}` in that command and in its preview, in form bodies too. "Copy with secrets" fills them in.

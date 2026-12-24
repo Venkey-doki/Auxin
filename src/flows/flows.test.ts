@@ -48,6 +48,129 @@ describe("curl import", () => {
     expect(warnings("--data-raw @a.json")).toBeUndefined();
     expect(warnings("-d a@b")).toBeUndefined();
   });
+
+  const request = { method: "GET", url: "http://a/b", headers: [] as [string, string][], body: "", warnings: undefined };
+
+  // prettier-ignore
+  it.each([
+    [`curl -XPOST http://a/b`, { method: "POST" }],
+    [`curl -sSL http://a/b`, {}],
+    [`curl -sSfLo /dev/null -w '%{http_code}' a/b`, {}],
+    [`curl -sSXPUT http://a/b -HX-A:1 -d'x=1'`, { method: "PUT", headers: [["X-A", "1"]], body: "x=1" }],
+    [`curl --request=POST --header='X-A: b=c' --data=x=1 --url=http://a/b`, { method: "POST", headers: [["X-A", "b=c"]], body: "x=1" }],
+    [`curl -uann:pw http://a/b`, { headers: [["Authorization", "Basic YW5uOnB3"]] }],
+    [`curl -u 'ann:pä€' http://a/b`, { headers: [["Authorization", "Basic YW5uOnDDpOKCrA=="]] }],
+    [`curl --oauth2-bearer abc http://a/b`, { headers: [["Authorization", "Bearer abc"]] }],
+    [`curl -A me -e 'http://r/;auto' -r 0-9 -b a=1 http://a/b`, { headers: [["User-Agent", "me"], ["Referer", "http://r/"], ["Range", "bytes=0-9"], ["Cookie", "a=1"]] }],
+    [`curl -b '{{cookie}}' http://a/b`, { headers: [["Cookie", "{{cookie}}"]] }],
+    // One header, as curl sends it. The flow file keeps one of each name.
+    [`curl -b a=1 -b b=2 http://a/b`, { headers: [["Cookie", "a=1; b=2"]] }],
+    // -X says the method, whatever else is there.
+    [`curl -I -X GET http://a/b`, {}],
+  ] as [string, Partial<typeof request>][])("reads short options that are joined, and values after a =: %s", (command, expected) => {
+    expect(parseCurl(command)).toEqual({ ...request, ...expected });
+  });
+
+  it.each([
+    "--retry 3 --retry-delay 1",
+    "--max-time 5 --connect-timeout 2 -m 5",
+    "-o out.json --output out.json -D headers.txt",
+    "-w '%{http_code}'",
+    "--cacert ca.pem --key k.pem --tls-max 1.2",
+    "-x http://proxy:3128 --proxy http://proxy:3128 --noproxy '*'",
+    "-c jar.txt -C - -z yesterday",
+    "--compressed --insecure -k -v --http1.1 --fail-with-body --no-progress-meter",
+    "--not-an-option --nor=this -",
+  ])("never takes an option or its value for the URL: %s", (options) => {
+    expect(parseCurl(`curl ${options} http://a/b`)).toEqual(request);
+    expect(parseCurl(`curl ${options}`)).toBeNull();
+  });
+
+  it("reads the text of a browser's copy for bash, with its escapes", () => {
+    const body = (text: string) => parseCurl(`curl 'http://a/b' \\\n  --data-raw ${text} \\\n  --insecure`)!.body;
+    expect(body(String.raw`$'{"text":"it\'s fine\u0021","n":1}'`)).toBe(`{"text":"it's fine!","n":1}`);
+    expect(body(String.raw`$'{"a":"x\\ny"}\n\tb \"q\"'`)).toBe('{"a":"x\\ny"}\n\tb "q"');
+    // Bytes of UTF-8, as a shell writes them, and single characters, as Firefox does.
+    expect(body(String.raw`$'\xc3\xa9 \303\251 \xe9 \ud83d\ude00'`)).toBe("é é é 😀");
+    expect(body(String.raw`$'a\qb'`)).toBe("a\\qb");
+    expect(body(String.raw`a$'\'b'"c"`)).toBe("a'bc");
+    expect(body("$x")).toBe("$x");
+  });
+
+  it("closes a $'…' that is left open at the end of its line, as other quotes", () => {
+    const r = parseCurl("curl http://a/b -H $'X-A: it\\'s \\\n  -d x")!;
+    expect(r).toMatchObject({ headers: [["X-A", "it's"]], body: "x", warnings: [expect.stringContaining("Line 1 has an unclosed single quote")] });
+  });
+
+  it("keeps a backslash in double quotes, unless it escapes something there", () => {
+    expect(parseCurl(String.raw`curl http://a/b -d "{\"a\":\"x\ny \\ \$5\"}"`)!.body).toBe(String.raw`{"a":"x\ny \ $5"}`);
+  });
+
+  it("takes away the backslashes that browsers put before brackets in a URL, unless -g says they are part of it", () => {
+    expect(parseCurl(String.raw`curl 'http://a/\{b\}?f\[x\]=1'`)!.url).toBe("http://a/{b}?f[x]=1");
+    expect(parseCurl(String.raw`curl -g 'http://a/?f\[x\]=1'`)!.url).toBe(String.raw`http://a/?f\[x\]=1`);
+  });
+
+  it("puts the data into the query with -G", () => {
+    const url = (args: string) => {
+      const r = parseCurl(`curl -G ${args}`)!;
+      expect(r).toMatchObject({ method: "GET", body: "", warnings: undefined });
+      return r.url;
+    };
+    expect(url(`http://a/b -d x=1 --data-urlencode 'q=a b'`)).toBe("http://a/b?x=1&q=a+b");
+    expect(url(`'http://a/b?z=0#top' -d x=1`)).toBe("http://a/b?z=0&x=1#top");
+    expect(url(`'http://a/b?' -d x=1`)).toBe("http://a/b?x=1");
+    expect(url(`http://a/b -d ''`)).toBe("http://a/b");
+    expect(parseCurl(`curl --get --head http://a/b -d x=1`)).toMatchObject({ method: "HEAD", url: "http://a/b?x=1" });
+  });
+
+  it("encodes --data-urlencode as curl does", () => {
+    const body = (value: string) => parseCurl(`curl http://a/b --data-urlencode ${value}`)!.body;
+    expect(body(`'q=a b&c!()*~é'`)).toBe("q=a+b%26c%21%28%29%2A~%C3%A9");
+    expect(body(`'a b'`)).toBe("a+b");
+    expect(body(`'=a=b'`)).toBe("a%3Db");
+    expect(body(`'q=\ud83d'`)).toBe("q=%EF%BF%BD");
+  });
+
+  it("names an option that it can't take over", () => {
+    const read = (args: string) => parseCurl(`curl ${args} http://a/b`)!;
+    expect(read("-F file=@a.png -F name=ann")).toMatchObject({ method: "POST", url: "http://a/b", warnings: [expect.stringMatching(/^-F /)] });
+    expect(read("--form 'secret=s3cret'").warnings).toEqual([expect.stringMatching(/^--form (?!.*s3cret)/)]);
+    expect(read("-T a.bin")).toMatchObject({ method: "PUT", warnings: [expect.stringMatching(/^-T /)] });
+    expect(read("--digest -u ann:pw").warnings).toEqual([expect.stringMatching(/^--digest /)]);
+    expect(read("-H @headers.txt").warnings).toEqual([expect.stringContaining("@headers.txt")]);
+    // Without a "=" it's a file of cookies.
+    expect(read("-b jar.txt")).toMatchObject({ headers: [], warnings: [expect.stringMatching(/^-b /)] });
+  });
+
+  it("stops where the command ends", () => {
+    for (const rest of ["| grep -d x", "|jq -r .a", "; curl -d x http://c", "&& echo -d x", "&"]) expect(parseCurl(`curl http://a/b ${rest}`)).toEqual(request);
+    expect(parseCurl("curl http://a/b?x=1&y=2;z")!.url).toBe("http://a/b?x=1&y=2;z");
+    const two = parseCurl("curl http://a/b --next -d x http://c")!;
+    expect(two).toMatchObject({ method: "GET", url: "http://a/b", body: "", warnings: [expect.stringContaining("Only the first one")] });
+  });
+
+  it("reads what Chrome copies for the Windows command line", () => {
+    const lines = [
+      String.raw`curl ^"http://a/b?q=100^%^25^&f^\[x^\]=1^" ^`,
+      String.raw`  -H ^"accept: */*^" ^`,
+      String.raw`  --data-raw ^"^{^\^"text^\^":^\^"it's a^\^\nb^\^",^\^"n^\^":1^}^"`,
+    ];
+    const expected = {
+      ...request,
+      method: "POST",
+      url: "http://a/b?q=100%25&f[x]=1",
+      headers: [["accept", "*/*"]],
+      body: String.raw`{"text":"it's a\nb","n":1}`,
+    };
+    expect(parseCurl(lines.join("\n"))).toEqual(expected);
+    expect(parseCurl(lines.join("\r\n"))).toEqual(expected);
+    // A line break in the text, and quotes without a ^, as older versions wrote them.
+    expect(parseCurl('curl "http://a/b" ^\r\n  --data-raw "a^\r\n\r\nb"')).toEqual({ ...request, method: "POST", body: "a\nb" });
+    expect(parseCurl("curl.exe http://a/b")).toEqual(request);
+    // A ^ in a command for bash is only that.
+    expect(parseCurl(`curl http://a/b -d '^"x^"'`)!.body).toBe('^"x^"');
+  });
 });
 
 describe("curl export", () => {
