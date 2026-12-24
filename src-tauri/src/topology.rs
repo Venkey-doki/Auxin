@@ -1467,6 +1467,14 @@ spring:
     }
 
     #[test]
+    fn quotes_in_a_text_dont_hide_what_comes_after_it() {
+        let json = r#"{ "quote": "\"", "path": "C:\\", "latest": "redis://localhost:6379" }"#;
+        assert_eq!(from_files(&[("api/config/latest.json", json)]).0, ["redis@localhost:6379"]);
+        let python = "QUOTE = '\"'\nNOTE = '''it's\nhere'''\nCACHE = 'redis://localhost:6379'\n";
+        assert_eq!(from_files(&[("api/settings.py", python)]).1, ["api→redis@localhost:6379  [config] api/settings.py:4  CACHE = 'redis://localhost:6379'"]);
+    }
+
+    #[test]
     fn a_large_config_file_is_read_fast() {
         let rows: Vec<String> =
             (0..4_000).map(|i| format!(r#"{{"id":{i},"password":"x","image":"https://cdn.shop.io/{i}.png","cache":"redis://h:{i}"}}"#)).collect();

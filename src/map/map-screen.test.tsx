@@ -85,9 +85,9 @@ it("calls a link by the names of its services, also once one of them is gone", (
 });
 
 it("lists a node you removed by its name, with the address if it goes by one", () => {
-  scan([{ ...compose("ext:anthropic"), label: "Anthropic" }, compose(node.key, "localhost:6379"), compose("cache")]);
-  for (const name of ["Anthropic", node.key, "cache"]) click(button(`Remove ${name} from the map`));
-  expect(infrastructure()).toContain("Removed by youAnthropicredis · localhost:6379cacheScanning");
+  scan([{ ...compose("ext:openai"), label: "OpenAI" }, compose(node.key, "localhost:6379"), compose("cache")]);
+  for (const name of ["OpenAI", node.key, "cache"]) click(button(`Remove ${name} from the map`));
+  expect(infrastructure()).toContain("Removed by youOpenAIredis · localhost:6379cacheScanning");
 });
 
 describe("a server seen in traces, on the Map screen", () => {
