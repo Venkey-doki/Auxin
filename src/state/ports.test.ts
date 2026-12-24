@@ -51,6 +51,15 @@ describe("composeUp", () => {
       ["docker compose -f db.yml up -d db & docker compose up web", [["db"], ["web"]]],
       ["docker compose up -d web& docker compose logs -f", [["web"]]],
       ["docker compose up web &", [["web"]]],
+      // What only waits for the others isn't what a line comes down to.
+      ["docker compose up web & wait", [["web"]]],
+      ["npm run seed & docker compose up web & wait $!", [["web"]]],
+      [`sh -c "docker compose up web & wait"`, [["web"]]],
+      ["(docker compose up web & wait)", [["web"]]],
+      ["docker compose up web & pause", [["web"]]],
+      ["docker compose up web & npm run dev & wait", []],
+      ["docker compose up web & wait-on tcp:3000", []],
+      ["docker compose up web & ./wait.sh", []],
       ["npm start", []],
     ];
     const found = (cmd: string) => composeUps(cmd).map((up) => up.services);
@@ -93,6 +102,7 @@ describe("publishedPorts", () => {
   it("are those of a container that a command comes down to", () => {
     expect(publishedPorts("docker run -p 5433:5432 postgres")).toEqual([[5433, 5432]]);
     expect(publishedPorts("npm run build & docker run -p 5433:5432 postgres 2>&1")).toEqual([[5433, 5432]]);
+    expect(publishedPorts("docker run -p 5433:5432 postgres & wait")).toEqual([[5433, 5432]]);
     expect(publishedPorts("docker run -d -p 5433:5432 postgres & npm run dev")).toBeNull();
     expect(portFromCommand("docker run -d -p 5433:5432 postgres & npm run dev -- --port 3000")).toBe(3000);
   });
@@ -159,6 +169,7 @@ describe("lineOf", () => {
       ["make db | tail -n 1 && docker compose up", false, false, false, true],
       ["make db & docker compose up", false, false, false, true],
       ["docker compose up -d & docker compose logs -f", true, true, false, false],
+      ["docker compose up & wait", true, true, false, true],
       ["docker compose up -d; ./seed.sh", false, true, false, false],
       ["cd infra; docker compose up -d; docker compose run --rm migrate", false, true, false, false],
       ["cd infra && docker compose up -d || docker compose up -d --build", false, false, false, false],

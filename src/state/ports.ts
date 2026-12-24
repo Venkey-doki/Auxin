@@ -39,11 +39,14 @@ function plainLine(cmd: string): string {
   return inQuotes(cmd).replace(JOINED, "$1 ");
 }
 
+/** What does nothing but wait, for the commands before it or for a key: "docker compose up & wait". */
+const WAITS = /^\s*(wait|pause)(?![\w.-])/;
+
 /** Whether a command comes down to containers. "docker compose up -d && npm run dev" comes down to what follows them. */
 function runsContainers(cmd: string): boolean {
   const parts = plainLine(cmd)
     .split(/&&|\|\||[;&]/)
-    .filter((part) => /\w/.test(part)); // "{ docker compose up; }"
+    .filter((part) => /\w/.test(part) && !WAITS.test(part)); // "{ docker compose up; }"
   return /\b(docker|podman)(-compose)?\s/.test(parts.pop() ?? "");
 }
 
@@ -146,7 +149,9 @@ function startsNothing(part: string): boolean {
   if (/\b(docker|podman)(-compose)?\s+\S/.test(part)) return !/\s(up|start|run|restart|scale|watch)\b|\bcompose\b.*\screate\b/.test(part);
   // "source dev.env" sets variables, but "source db.sh" can do anything.
   if (/^\s*(source|\.)\s+(?!\S*env)/.test(part)) return false;
-  return !/\w/.test(part) || changesShell(part) || /^\s*(true|test|\[|echo|sleep|mkdir|cp|rm|cat|grep|head|sed|awk|tail|tee)(\s|$)/.test(part);
+  return (
+    !/\w/.test(part) || WAITS.test(part) || changesShell(part) || /^\s*(true|test|\[|echo|sleep|mkdir|cp|rm|cat|grep|head|sed|awk|tail|tee)(\s|$)/.test(part)
+  );
 }
 
 /** Where a compose command has its service, by its port rule. A container's log only names the port it has inside. */
