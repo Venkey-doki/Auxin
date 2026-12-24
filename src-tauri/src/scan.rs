@@ -61,11 +61,13 @@ const NESTED_PARENTS: &[&str] = &["apps", "services", "packages", "backend", "se
 /// The names under which Compose looks for its file.
 const COMPOSE_FILES: &[&str] = &["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
 
+const JAVA_BUILDS: &[&str] = &["pom.xml", "build.gradle", "build.gradle.kts"];
+
 /// The Makefile targets that make a folder a service, the likeliest first.
 const RUN_TARGETS: &[&str] = &["dev", "run", "start", "serve", "up", "local"];
 
 /// Folders of a repo that by their name only hold samples or tests.
-const SAMPLE_DIRS: &[&str] = &["example", "examples", "samples", "fixtures", "test", "tests", "e2e", "docs"];
+const SAMPLE_DIRS: &[&str] = &["example", "examples", "sample", "samples", "fixtures", "test", "tests", "__tests__", "e2e", "docs"];
 
 pub fn scan(root: &Path) -> Vec<DetectedService> {
     let mut found = Vec::new();
@@ -109,7 +111,7 @@ fn scan_inside(dir: &Path, root: &Path, is_python: bool, found: &mut Vec<Detecte
         }
         let svc = detect(&d);
         let goes_on = depth_left > 0 && svc.as_ref().is_none_or(has_only_compose) && !NESTED_PARENTS.contains(&name.as_str());
-        if let Some(svc) = svc.filter(|s| stands_alone(&d, s, is_python)) {
+        if let Some(svc) = svc.filter(|s| stands_alone(&d, root, s, is_python)) {
             push_with_nested(svc, &d, found);
         }
         if goes_on {
@@ -131,18 +133,38 @@ fn push_with_nested(svc: DetectedService, dir: &Path, found: &mut Vec<DetectedSe
     }
 }
 
-/// Whether `svc`, in the folder `dir` of a workspace that is a service too, is one of its own: it can be started, and is no
-/// part of the workspace's own code.
-fn stands_alone(dir: &Path, svc: &DetectedService, is_python: bool) -> bool {
+/// Whether `svc`, in the folder `dir` of a workspace `root` that is a service too, is one of its own: it can be started, and
+/// is no part of the workspace's own code.
+fn stands_alone(dir: &Path, root: &Path, svc: &DetectedService, is_python: bool) -> bool {
     let Some(command) = &svc.default_command else { return false };
-    let is_library = command == "cargo run"
-        && dir.join("src/lib.rs").is_file()
-        && !dir.join("src/main.rs").is_file()
-        && !dir.join("src/bin").is_dir()
-        && !read(&dir.join("Cargo.toml")).is_some_and(|t| t.contains("[[bin]]"));
+    let is_library = match command.as_str() {
+        "cargo run" => {
+            dir.join("src/lib.rs").is_file()
+                && !dir.join("src/main.rs").is_file()
+                && !dir.join("src/bin").is_dir()
+                && !read(&dir.join("Cargo.toml")).is_some_and(|t| t.contains("[[bin]]"))
+        }
+        // Only a module of the workspace's own build: a repo of its own may start in a way that isn't known here.
+        "go run ." => root.join("go.mod").is_file() && !dir.join("cmd").is_dir() && !has_code(dir, false, &["go"], &["package main"]),
+        c if c.ends_with("spring-boot:run") || c.ends_with("bootRun") => {
+            JAVA_BUILDS.iter().any(|f| root.join(f).is_file()) && !has_code(&dir.join("src/main"), true, &["java", "kt"], &["void main(", "fun main("])
+        }
+        _ => false,
+    };
     // A main.py without a manifest can also be a module of the workspace, or a script.
     let only_code = svc.suggestions.iter().all(|s| s.source.ends_with(".py")) && !has_python_manifest(dir);
     !is_library && !(only_code && (is_python || ["src", "scripts", "tools"].contains(&file_name(dir).as_str())))
+}
+
+/// Whether a file in `dir` with one of these extensions has one of these texts.
+fn has_code(dir: &Path, deep: bool, exts: &[&str], texts: &[&str]) -> bool {
+    fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        let path = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            return deep && has_code(&path, deep, exts, texts);
+        }
+        path.extension().is_some_and(|x| exts.iter().any(|e| x == *e)) && read(&path).is_some_and(|code| texts.iter().any(|t| code.contains(t)))
+    })
 }
 
 /// The folders in `dir` that can be services, by name.
@@ -770,6 +792,8 @@ mod tests {
             ("Examples/package.json", DEV),
             ("examples/shop/package.json", DEV),
             ("fixtures/package.json", DEV),
+            ("sample/package.json", DEV),
+            ("__tests__/package.json", DEV),
             ("test/package.json", DEV),
             ("tests/requirements.txt", "pytest\n"),
             ("tests/app.py", ""),
@@ -789,6 +813,40 @@ mod tests {
         assert_eq!(found, [".: uvicorn app.main:app --reload", "cli: cargo run", "web: npm run dev"]);
         for own in [("Makefile", "run:\n\tpython src/main.py\n"), ("package.json", DEV), ("compose.yaml", "")] {
             assert_eq!(listed(&[own, ("src/main.py", "print(1)\n"), ("scripts/run.py", ""), ("tools/app.py", "")]).len(), 1, "{}", own.0);
+        }
+    }
+
+    #[test]
+    fn the_libraries_of_a_java_or_go_build_are_not_services() {
+        let java = [
+            ("web/pom.xml", ""),
+            ("web/src/main/java/io/shop/Web.java", "class Web { public static void main(String[] args) {} }"),
+            ("jobs/build.gradle.kts", ""),
+            ("jobs/src/main/kotlin/Jobs.kt", "fun main() {}"),
+            ("common/pom.xml", ""),
+            ("common/src/main/java/io/shop/Money.java", "class Money {}"),
+            ("common/src/test/java/io/shop/Try.java", "class Try { static void main(String[] args) {} }"),
+            ("buildSrc/build.gradle", ""),
+            // Says itself how to start it.
+            ("proxy/pom.xml", ""),
+            ("proxy/Makefile", "run:\n\tdocker run proxy\n"),
+        ];
+        let programs = ["jobs: gradle bootRun", "proxy: make run", "web: mvn spring-boot:run"];
+        assert_eq!(listed(&[&java[..], &[("pom.xml", "")]].concat()), [&[".: mvn spring-boot:run"], &programs[..]].concat());
+        assert_eq!(listed(&[&java[..], &[("build.gradle", "")]].concat()), [&[".: gradle bootRun"], &programs[..]].concat());
+        let go = [
+            ("mail/go.mod", ""),
+            ("mail/mail.go", "// Sends mail.\npackage main\n"),
+            ("pay/go.mod", ""),
+            ("pay/cmd/server/main.go", "package main\n"),
+            ("sdk/go.mod", ""),
+            ("sdk/sdk.go", "package sdk\n"),
+        ];
+        assert_eq!(listed(&[&go[..], &[("go.mod", "")]].concat()), [".: go run .", "mail: go run .", "pay: go run ."]);
+        // A repo of its own is listed however it's built, because Auxin can't tell how it starts.
+        let found = listed(&[&java[..], &go[..], &[("compose.yaml", "")]].concat());
+        for name in ["common: mvn spring-boot:run", "buildSrc: gradle bootRun", "sdk: go run ."] {
+            assert!(found.contains(&name.to_string()), "{found:?}");
         }
     }
 
