@@ -477,6 +477,12 @@ describe("the curl command", () => {
     expect(command({ kind: "text", text: "%7B%7Bpin%7D%7D" })).toContain("--data-raw '%7B%7Bpin%7D%7D'");
   });
 
+  it("still shows when a value in the URL ends in half an emoji", () => {
+    // Services that cut a text at a length send this.
+    const title = "cut \ud83d";
+    expect(command({}, [], { url: "http://a/?q={{title}}&r=é", extracted: { title } })).toBe("curl -X POST 'http://a/?q=cut%20\ud83d&r=%C3%A9'");
+  });
+
   it("says on Windows which shell the command is for", () => {
     command({ kind: "none" });
     expect(text()).not.toContain("Git Bash");
