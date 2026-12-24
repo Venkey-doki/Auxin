@@ -392,6 +392,32 @@ describe("the journey of a request without a response", () => {
   });
 });
 
+describe("the curl command", () => {
+  const command = (body: Partial<FlowStep["body"]>, headers: FlowStep["headers"] = []) => {
+    const sent: FlowStep = { ...step, headers, body: { kind: "none", text: "", form: [], file: "", ...body } };
+    mount({ res }, { ...doc, steps: [sent] });
+    useFlows.setState({ envs: { local: { ...parseEnv("local"), vars: { plan: "pro" }, secrets: { pin: "1234" } } } });
+    act(() => root.render(<StepDetail doc={doc} step={sent} locked={false} onRemove={() => undefined} />));
+    tab("curl");
+    return host.querySelector("pre")!.textContent;
+  };
+
+  it("sends what Auxin sends, with its content type", () => {
+    const json = command({ kind: "json", text: '{"plan":"{{plan}}","pin":"{{pin}}"}' });
+    expect(json).toContain("-H 'Content-Type: application/json'");
+    expect(json).toContain(`--data-raw '{"plan":"pro","pin":"{{pin}}"}'`);
+  });
+
+  it("keeps the content type you chose", () => {
+    const own = command({ kind: "json", text: "{}" }, [{ key: "content-type", value: "application/ld+json" }]);
+    expect(own.match(/content-type: .*'/gi)).toEqual(["content-type: application/ld+json'"]);
+  });
+
+  it("sends a file's content, not its name", () => {
+    expect(command({ kind: "file", file: "payloads/a.json" })).toContain("--data-binary '@/w/payloads/a.json'");
+  });
+});
+
 describe("a body from a file", () => {
   it.each([
     { system: "Windows", workspace: "C:\\shop", inside: "C:\\shop\\payloads\\a.json", outside: "C:\\other\\a.json" },

@@ -102,10 +102,12 @@ export function parseCurl(input: string): ParsedRequest | null {
   return { method: method || (data.length ? "POST" : "GET"), url, headers, body: data.join("&"), warnings: warnings.length ? warnings : undefined };
 }
 
-export function toCurl(r: ParsedRequest): string {
+/** `file` is the path of the file that holds the body, if one does. */
+export function toCurl(r: ParsedRequest & { file?: string }): string {
   const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
   const parts = [`curl -X ${r.method} ${q(r.url)}`];
   r.headers.forEach(([k, v]) => parts.push(`-H ${q(`${k}: ${v}`)}`));
-  if (r.body) parts.push(`--data-raw ${q(r.body)}`);
+  if (r.file) parts.push(`--data-binary ${q(`@${r.file}`)}`);
+  else if (r.body) parts.push(`--data-raw ${q(r.body)}`);
   return parts.join(" \\\n  ");
 }

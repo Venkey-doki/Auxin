@@ -12,6 +12,7 @@ import { api } from "../lib/api";
 import { toCurl } from "../lib/curl";
 import { FILE_MANAGER, formatClock, isAbsolute, joinPath, pathInside, SERVICE_COLORS } from "../lib/util";
 import { selectServices, startService, toast, useStore } from "../state/store";
+import { prepareRequest } from "./engine";
 import { JourneyView, type JourneyViewProps } from "./JourneyView";
 import { allSteps, CHECK_OPS, outsideWorkspace, type BodyKind, type Check, type CheckOp, type FlowDoc, type FlowStep } from "./model";
 import { formatBytes, formatMs, Json, KVTable, METHOD_COLOR, METHODS, Tabs, VarInput } from "./parts";
@@ -474,17 +475,11 @@ function CurlExport({ doc, step }: { doc: FlowDoc; step: FlowStep }) {
   const extracted = useFlows((s) => s.extracted[doc.path]);
   const src = varSources(doc, extracted);
   const root = useFlows((s) => s.root);
+  const named = Object.fromEntries(Object.keys(src.secrets).map((name) => [name, `{{${name}}}`]));
   const build = (withSecrets: boolean) => {
-    const sub = (t: string) => (withSecrets ? resolve(t, src).text : resolveHidingSecrets(t, src));
-    const body =
-      step.body.kind === "json" || step.body.kind === "text"
-        ? sub(step.body.text)
-        : step.body.kind === "form"
-          ? step.body.form.map((f) => `${encodeURIComponent(f.key)}=${encodeURIComponent(sub(f.value))}`).join("&")
-          : step.body.kind === "file" && step.body.file
-            ? `@${isAbsolute(step.body.file) ? step.body.file : joinPath(root ?? "", step.body.file)}`
-            : "";
-    return toCurl({ method: step.method, url: sub(step.url), headers: step.headers.filter((h) => h.key.trim()).map((h) => [h.key, sub(h.value)]), body });
+    const { method, url, headers, bodyText } = prepareRequest(step, withSecrets ? src : { ...src, secrets: named }, false);
+    const file = (step.body.kind === "file" && step.body.file) || undefined;
+    return toCurl({ method, url, headers, body: bodyText, file: file && !isAbsolute(file) ? joinPath(root ?? "", file) : file });
   };
   const copy = async (withSecrets: boolean) => {
     await navigator.clipboard?.writeText(build(withSecrets));
