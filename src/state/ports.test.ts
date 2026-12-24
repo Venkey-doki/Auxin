@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api";
 import type { Service } from "../lib/types";
-import { composeUp, composeUps, lineOf } from "./ports";
+import { composeUp, composeUps, lineOf, portFromCommand, publishedPorts } from "./ports";
 
 vi.mock("../lib/api", () => ({ api: { composeContainers: vi.fn(async () => ({})) } }));
 
@@ -48,10 +48,28 @@ describe("composeUp", () => {
       ["cd infra && docker compose up -d cache && docker compose up -d db", [["cache"], ["db"]]],
       ["docker compose pull && docker compose up -d web && docker compose logs -f", [["web"]]],
       ["docker compose down; docker compose up", [[]]],
+      ["docker compose -f db.yml up -d db & docker compose up web", [["db"], ["web"]]],
+      ["docker compose up -d web& docker compose logs -f", [["web"]]],
+      ["docker compose up web &", [["web"]]],
       ["npm start", []],
     ];
     const found = (cmd: string) => composeUps(cmd).map((up) => up.services);
     for (const [cmd, services] of commands) expect(found(cmd), cmd).toEqual(services);
+  });
+
+  it("knows an '&' that doesn't come between commands", () => {
+    const commands: [string, string[]][] = [
+      ["docker compose up web 2>&1", ["docker", "compose"]],
+      ["docker compose up web >&2", ["docker", "compose"]],
+      ["docker compose up web &> up.log", ["docker", "compose"]],
+      ["docker compose up web &>> up.log", ["docker", "compose"]],
+      [`docker compose -f "R&D/dev.yml" up web`, ["docker", "compose", "-f", "R&D/dev.yml"]],
+      [`docker compose -f 'my docker/R&D;1|2/dev.yml' up web`, ["docker", "compose", "-f", "my docker/R&D;1|2/dev.yml"]],
+      [`sh -c 'docker compose -f "R&D/dev.yml" up web'`, ["docker", "compose", "-f", "R&D/dev.yml"]],
+      [`sh -c "make db & docker compose up web"`, ["docker", "compose"]],
+      [`docker compose up web 2>&1 & echo "up & away" 2>&1 && docker compose logs`, ["docker", "compose"]],
+    ];
+    for (const [cmd, command] of commands) expect(composeUps(cmd), cmd).toEqual([{ command, services: ["web"], env: [] }]);
   });
 
   it("leaves other commands alone", () => {
@@ -61,10 +79,22 @@ describe("composeUp", () => {
       "docker run -p 80:80 compose up",
       "docker start db",
       "docker compose up -d && npm run dev",
+      "docker compose up -d & npm run dev",
+      "docker compose up -d&npm run dev",
+      `sh -c "docker compose up -d & npm run dev"`,
       "npm run compose up",
     ]) {
       expect(composeUp(cmd), cmd).toBeNull();
     }
+  });
+});
+
+describe("publishedPorts", () => {
+  it("are those of a container that a command comes down to", () => {
+    expect(publishedPorts("docker run -p 5433:5432 postgres")).toEqual([[5433, 5432]]);
+    expect(publishedPorts("npm run build & docker run -p 5433:5432 postgres 2>&1")).toEqual([[5433, 5432]]);
+    expect(publishedPorts("docker run -d -p 5433:5432 postgres & npm run dev")).toBeNull();
+    expect(portFromCommand("docker run -d -p 5433:5432 postgres & npm run dev -- --port 3000")).toBe(3000);
   });
 });
 
@@ -128,6 +158,7 @@ describe("lineOf", () => {
       ["make db; docker compose up", false, false, false, true],
       ["make db | tail -n 1 && docker compose up", false, false, false, true],
       ["make db & docker compose up", false, false, false, true],
+      ["docker compose up -d & docker compose logs -f", true, true, false, false],
       ["docker compose up -d; ./seed.sh", false, true, false, false],
       ["cd infra; docker compose up -d; docker compose run --rm migrate", false, true, false, false],
       ["cd infra && docker compose up -d || docker compose up -d --build", false, false, false, false],
@@ -145,6 +176,7 @@ describe("whether Compose can be asked about a command", () => {
     // cmd has other signs for what it reads itself.
     { platform: "Win32", command: "docker compose -f infra\\dev.yml up -d", asked: "infra\\dev.yml" },
     { platform: "Win32", command: 'docker compose -f "C:\\My Shop\\dev.yml" up -d', asked: "C:\\My Shop\\dev.yml" },
+    { platform: "Win32", command: "copy dev.env infra\\& docker compose -f infra\\dev.yml up -d", asked: "infra\\dev.yml" },
     { platform: "Win32", command: "docker compose -f %DIR%\\dev.yml up -d" },
     { platform: "Win32", command: "docker compose -f infra^&more\\dev.yml up -d" },
   ])("on $platform: $command", async ({ platform, command, asked }) => {

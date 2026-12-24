@@ -24,16 +24,25 @@ export function toldPort(cmd: string, env: [string, string][] = [], found: numbe
   return portFromCommand(cmd) ?? (Number(env.find(([k]) => k === "PORT")?.[1]) || found);
 }
 
-/** A line in which "&", "|" and ";" only stand between commands: not in "2>&1", nor in quotes, unless a command is in them: sh -c "…". */
+/** An "&" that doesn't stand between commands: "2>&1", "&> up.log", or one that is part of a name. */
+const JOINED = isWindows ? /([<>|^])&|&(?=>)/g : /([<>|\\])&|&(?=>)/g;
+
+/**
+ * A line, no longer or shorter, in which "&", "|" and ";" only stand between commands: not in "2>&1", nor in quotes, unless
+ * a command is in them: sh -c "…".
+ */
 function plainLine(cmd: string): string {
-  const quotes = cmd.replace(/"[^"]*"|'[^']*'/g, (quoted) => (/\b(docker|podman)\b/.test(quoted) ? quoted : quoted.replace(/[&|;]/g, " ")));
-  return quotes.replace(/([<>|])&|&(?=>)/g, "$1");
+  const inQuotes = (text: string): string =>
+    text.replace(/"[^"]*"|'[^']*'/g, (quoted) =>
+      /\b(docker|podman)(-compose)?\s/.test(quoted) ? quoted[0] + inQuotes(quoted.slice(1, -1)) + quoted[0] : quoted.replace(/[&|;]/g, " "),
+    );
+  return inQuotes(cmd).replace(JOINED, "$1 ");
 }
 
 /** Whether a command comes down to containers. "docker compose up -d && npm run dev" comes down to what follows them. */
 function runsContainers(cmd: string): boolean {
   const parts = plainLine(cmd)
-    .split(/&&|\|\||;/)
+    .split(/&&|\|\||[;&]/)
     .filter((part) => /\w/.test(part)); // "{ docker compose up; }"
   return /\b(docker|podman)(-compose)?\s/.test(parts.pop() ?? "");
 }
@@ -57,8 +66,14 @@ const CHANGES_SHELL = /(?:^|[;&|({"']|\b(?:then|do|else)\s)\s*(?:cd|pushd|export
 const TAKES_VALUE =
   /^(-[cfpt]|--(context|config|file|project-name|project-directory|profile|env-file|ansi|progress|parallel|scale|timeout|attach|no-attach|exit-code-from|pull|wait-timeout))$/;
 
-/** Between the commands in a line. */
-const SEPARATOR = /&&|\|\|?|;/;
+/** The commands in a line, as they are written there. */
+function commandsIn(cmd: string): string[] {
+  let at = 0;
+  const parts = plainLine(cmd)
+    .split(/(&&|\|\|?|[;&])/)
+    .map((part) => cmd.slice(at, (at += part.length)));
+  return parts.filter((_, i) => i % 2 === 0);
+}
 
 /** Of two in a line, the last: the first has done its work when that begins. */
 export function composeUp(cmd: string): ComposeUp | null {
@@ -69,7 +84,7 @@ export function composeUp(cmd: string): ComposeUp | null {
 export function composeUps(cmd: string): ComposeUp[] {
   const unquoted = (s: string) => s.replace(/["']/g, "");
   const ups: ComposeUp[] = [];
-  for (const part of runsContainers(cmd) ? cmd.split(SEPARATOR) : []) {
+  for (const part of runsContainers(cmd) ? commandsIn(cmd) : []) {
     const found = /^(.*?)\b((?:docker|podman)(?:-compose)?)\s(.*)/.exec(part.replace(/[(){}]|\s[\d&]*>.*/g, " "));
     if (!found) continue;
     const [, before, program, rest] = found;
