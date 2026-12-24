@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "../lib/api";
+import type { Service } from "../lib/types";
 import { composeUp, composeUps, lineOf } from "./ports";
+
+vi.mock("../lib/api", () => ({ api: { composeContainers: vi.fn(async () => ({})) } }));
 
 describe("composeUp", () => {
   it("finds which files, project and Docker a command goes by, and the services it names", () => {
@@ -128,5 +132,28 @@ describe("lineOf", () => {
       ["cd infra; docker compose up -d; docker compose run --rm migrate", false, true, false, false],
       ["cd infra && docker compose up -d || docker compose up -d --build", false, false, false, false],
     ]);
+  });
+});
+
+describe("whether Compose can be asked about a command", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    { platform: "MacIntel", command: "docker compose -f infra/dev.yml up -d", asked: "infra/dev.yml" },
+    { platform: "MacIntel", command: "docker compose -f infra\\&more/dev.yml up -d" },
+    { platform: "MacIntel", command: "docker compose -f $DIR/dev.yml up -d" },
+    // cmd has other signs for what it reads itself.
+    { platform: "Win32", command: "docker compose -f infra\\dev.yml up -d", asked: "infra\\dev.yml" },
+    { platform: "Win32", command: 'docker compose -f "C:\\My Shop\\dev.yml" up -d', asked: "C:\\My Shop\\dev.yml" },
+    { platform: "Win32", command: "docker compose -f %DIR%\\dev.yml up -d" },
+    { platform: "Win32", command: "docker compose -f infra^&more\\dev.yml up -d" },
+  ])("on $platform: $command", async ({ platform, command, asked }) => {
+    vi.stubGlobal("navigator", { platform });
+    vi.resetModules();
+    vi.mocked(api.composeContainers).mockClear();
+    const { containersOf } = await import("./ports");
+    const found = await containersOf({ command, cwd: "shop", env: [] } as unknown as Service);
+    if (!asked) return expect(found).toBeNull();
+    expect(api.composeContainers).toHaveBeenCalledWith("shop", ["docker", "compose", "-f", asked], [], []);
   });
 });

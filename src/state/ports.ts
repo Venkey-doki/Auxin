@@ -1,6 +1,7 @@
 /** Which port a service uses: what its command says, and what it really has open. */
 import { api, type Container, type ContainerFacts, type Containers, type Listening, type Published } from "../lib/api";
 import type { ReadyRule, Service } from "../lib/types";
+import { isWindows } from "../lib/util";
 
 /* ---------- what a command says ---------- */
 
@@ -185,8 +186,9 @@ export async function containersOf(svc: Service): Promise<Containers | null | un
 
 /** The containers of the services that a compose command names, or of its whole project. Null if Compose can't say. */
 async function askCompose({ command, cwd, env }: Service, up: ComposeUp, project = false): Promise<Containers | null> {
-  // What a shell makes of these is beyond us.
-  const forShell = [...up.command, ...up.env.map(([, value]) => value)].some((word) => /[$`*\\]|^~/.test(word));
+  // What a shell makes of these is beyond us. For Windows' own, a backslash is just part of a path.
+  const signs = isWindows ? /[%^]/ : /[$`*\\]|^~/;
+  const forShell = [...up.command, ...up.env.map(([, value]) => value)].some((word) => signs.test(word));
   if (forShell || CHANGES_SHELL.test(command) || /\bpodman\b/.test(command)) return null;
   // What a named service depends on can be of a profile that is only active with it.
   const [asked, services] = project ? [[...up.command, "--profile", "*"], []] : [up.command, up.services];
