@@ -501,8 +501,9 @@ fn make_targets(dir: &Path) -> Vec<String> {
 
 /// Whether a make target sounds like something that keeps running, such as `worker` or `migrate-watch`.
 fn may_run_on(target: &str) -> bool {
+    const OTHERS: &[&str] = &["build", "check", "clean", "down", "format", "fmt", "install", "lint", "logs", "stop", "test", "tests"];
     let is = |words: &[&str]| target.split(['-', '_']).any(|w| words.contains(&w));
-    (is(RUN_TARGETS) || is(&["server", "watch", "worker"])) && !is(&["build", "check", "clean", "format", "fmt", "install", "lint", "test", "tests"])
+    (is(RUN_TARGETS) || is(&["server", "watch", "worker"])) && !is(OTHERS)
 }
 
 fn find_venv(dir: &Path) -> Option<PathBuf> {
@@ -890,7 +891,7 @@ mod tests {
 
     #[test]
     fn suggests_make_targets_that_may_run_for_long_without_taking_one_for_the_default() {
-        const TARGETS: &str = "PORT := 80\nbuild: gen\nworker:\nmigrate-watch: gen\nrun_api:\nrun-tests:\nupdate:\nserver:\n\tgo run .\nfmt:\nlint-watch:\n";
+        const TARGETS: &str = "PORT := 80\nbuild: gen\nstop-server:\ndev-down:\nserver-logs:\nworker:\nmigrate-watch: gen\nrun_api:\nrun-tests:\nupdate:\nserver:\n\tgo run .\nfmt:\nlint-watch:\n";
         let found = scan_files(&[
             ("api/Makefile", &format!("dev:\n{TARGETS}")),
             ("jobs/Makefile", TARGETS),
