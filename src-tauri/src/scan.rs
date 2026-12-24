@@ -58,14 +58,28 @@ const SKIP_DIRS: &[&str] =
 /// Containers that commonly hold several services in a monorepo.
 const NESTED_PARENTS: &[&str] = &["apps", "services", "packages", "backend", "servers"];
 
+/// Folders of a repo that by their name only hold samples or tests.
+const SAMPLE_DIRS: &[&str] = &["example", "examples", "samples", "fixtures", "test", "tests", "e2e", "docs"];
+
 pub fn scan(root: &Path) -> Vec<DetectedService> {
     let mut found = Vec::new();
     if let Some(svc) = detect(root) {
-        // The root itself is one service (single-repo workspace). Still look for
-        // monorepo children below it.
+        // Either a single repo, or a folder of repos with a compose file for the databases or a package.json for some
+        // tools next to them.
+        let is_python = has_python_manifest(root) || svc.suggestions.iter().any(|s| s.source.ends_with(".py"));
         found.push(svc);
         for parent in NESTED_PARENTS {
             scan_children(&root.join(parent), &mut found, 0);
+        }
+        for d in folders_in(root) {
+            // A link to another folder of the workspace is no service of its own.
+            let is_link = d.is_symlink() && fs::canonicalize(&d).ok().zip(fs::canonicalize(root).ok()).is_some_and(|(to, root)| to.starts_with(root));
+            if is_link || SAMPLE_DIRS.contains(&file_name(&d).to_lowercase().as_str()) {
+                continue;
+            }
+            if let Some(svc) = detect(&d).filter(|s| stands_alone(&d, s, is_python)) {
+                push_with_nested(svc, &d, &mut found);
+            }
         }
     } else {
         scan_children(root, &mut found, 1);
@@ -76,22 +90,46 @@ pub fn scan(root: &Path) -> Vec<DetectedService> {
 }
 
 fn scan_children(dir: &Path, found: &mut Vec<DetectedService>, depth_left: u8) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !is_skipped(p)).collect();
-    dirs.sort();
-    for d in dirs {
-        if is_venv(&d) {
-            continue;
-        }
+    for d in folders_in(dir) {
         if let Some(svc) = detect(&d) {
-            found.push(svc);
-            for parent in NESTED_PARENTS {
-                scan_children(&d.join(parent), found, 0);
-            }
+            push_with_nested(svc, &d, found);
         } else if depth_left > 0 {
             scan_children(&d, found, depth_left - 1);
         }
     }
+}
+
+fn push_with_nested(svc: DetectedService, dir: &Path, found: &mut Vec<DetectedService>) {
+    found.push(svc);
+    for parent in NESTED_PARENTS {
+        scan_children(&dir.join(parent), found, 0);
+    }
+}
+
+/// Whether `svc`, in the folder `dir` of a workspace that is a service too, is one of its own: it can be started, and is no
+/// part of the workspace's own code.
+fn stands_alone(dir: &Path, svc: &DetectedService, is_python: bool) -> bool {
+    let Some(command) = &svc.default_command else { return false };
+    let is_library = command == "cargo run"
+        && dir.join("src/lib.rs").is_file()
+        && !dir.join("src/main.rs").is_file()
+        && !dir.join("src/bin").is_dir()
+        && !read(&dir.join("Cargo.toml")).is_some_and(|t| t.contains("[[bin]]"));
+    // A main.py without a manifest can also be a module of the workspace, or a script.
+    let only_code = svc.suggestions.iter().all(|s| s.source.ends_with(".py")) && !has_python_manifest(dir);
+    !is_library && !(only_code && (is_python || ["src", "scripts", "tools"].contains(&file_name(dir).as_str())))
+}
+
+/// The folders in `dir` that can be services, by name.
+fn folders_in(dir: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    let mut dirs: Vec<PathBuf> = entries.filter(|p| p.is_dir() && !is_skipped(p) && !is_venv(p)).collect();
+    dirs.sort();
+    dirs
+}
+
+fn has_python_manifest(dir: &Path) -> bool {
+    ["requirements.txt", "pyproject.toml", "setup.py", "Pipfile", "manage.py"].iter().any(|m| dir.join(m).is_file())
 }
 
 fn is_skipped(p: &Path) -> bool {
@@ -307,11 +345,9 @@ fn detect_node(dir: &Path, b: &mut Builder) {
 
 /// Returns a port found in a self-launching entry point (`uvicorn.run(..., port=8000)`).
 fn detect_python(dir: &Path, b: &mut Builder) -> Option<u16> {
-    let markers = ["requirements.txt", "pyproject.toml", "setup.py", "Pipfile", "manage.py"];
     let entries = ["main_local.py", "app.py", "main.py", "server.py", "run.py", "wsgi.py", "serve.py"];
-    let has_marker = markers.iter().any(|m| dir.join(m).is_file());
     let has_entry = entries.iter().any(|e| dir.join(e).is_file());
-    if !has_marker && !has_entry {
+    if !has_python_manifest(dir) && !has_entry {
         return None;
     }
     b.kind("python");
@@ -634,6 +670,116 @@ mod tests {
             fs::write(p, text).unwrap();
         }
         dir
+    }
+
+    /// The services in a workspace with these files, as `folder: default command`.
+    fn listed(files: &[(&str, &str)]) -> Vec<String> {
+        let dir = workspace(files);
+        let mut list: Vec<String> = scan(dir.path())
+            .into_iter()
+            .map(|s| {
+                let folder = crate::deps::rel_path(dir.path(), Path::new(&s.path));
+                format!("{}: {}", if folder.is_empty() { "." } else { &folder }, s.default_command.unwrap_or("-".into()))
+            })
+            .collect();
+        list.sort();
+        list
+    }
+
+    const DEV: &str = r#"{"scripts":{"dev":"node ."}}"#;
+
+    #[test]
+    fn lists_the_services_below_a_workspace_that_is_one_itself() {
+        let below = [
+            ("api-gateway/package.json", DEV),
+            ("Orders/go.mod", "module orders\n"),
+            ("worker/main.py", "print(1)\n"),
+            // Folders for services can be one too, and each has more in it.
+            ("backend/package.json", DEV),
+            ("backend/auth/package.json", DEV),
+            ("services/pay/package.json", DEV),
+            // As in any other service's folder.
+            ("shop/package.json", DEV),
+            ("shop/apps/web/package.json", DEV),
+        ];
+        let expected = [
+            "Orders: go run .",
+            "api-gateway: npm run dev",
+            "backend/auth: npm run dev",
+            "backend: npm run dev",
+            "services/pay: npm run dev",
+            "shop/apps/web: npm run dev",
+            "shop: npm run dev",
+            "worker: python main.py",
+        ];
+        for (own, command) in [
+            (("docker-compose.yml", "services:\n  db:\n    image: postgres:16\n"), "docker compose up"),
+            (("package.json", r#"{"devDependencies":{"husky":"^9","prettier":"^3"}}"#), "-"),
+            (("Makefile", "up:\n\tdocker compose up\n"), "make up"),
+            (("package.json", DEV), "npm run dev"),
+        ] {
+            let found = listed(&[&[own], &below[..]].concat());
+            assert_eq!(found, [&[format!(".: {command}")], &expected.map(String::from)[..]].concat(), "{}", own.0);
+        }
+    }
+
+    #[test]
+    fn the_folders_of_a_single_repo_are_not_services() {
+        let found = listed(&[
+            ("requirements.txt", "fastapi\n"),
+            // Modules of the service itself.
+            ("app/main.py", "app = FastAPI()\n"),
+            ("src/main.py", "print(1)\n"),
+            ("scripts/run.py", "print(1)\n"),
+            // Nothing to start.
+            ("lib/package.json", r#"{"scripts":{"build":"tsc","test":"vitest"}}"#),
+            ("sdk/pyproject.toml", "[project]\n"),
+            ("core/Cargo.toml", "[package]\n"),
+            ("core/src/lib.rs", ""),
+            // Samples and tests, whatever they can do.
+            ("docs/package.json", DEV),
+            ("Examples/package.json", DEV),
+            ("examples/shop/package.json", DEV),
+            ("fixtures/package.json", DEV),
+            ("test/package.json", DEV),
+            ("tests/requirements.txt", "pytest\n"),
+            ("tests/app.py", ""),
+            ("e2e/package.json", DEV),
+            // Skipped anywhere.
+            ("node_modules/package.json", DEV),
+            ("build/package.json", DEV),
+            (".github/package.json", DEV),
+            ("py-env/pyvenv.cfg", ""),
+            ("py-env/app.py", ""),
+            // These can be started.
+            ("web/package.json", DEV),
+            ("cli/Cargo.toml", "[package]\n"),
+            ("cli/src/lib.rs", ""),
+            ("cli/src/main.rs", "fn main() {}\n"),
+        ]);
+        assert_eq!(found, [".: uvicorn app.main:app --reload", "cli: cargo run", "web: npm run dev"]);
+        for own in [("Makefile", "run:\n\tpython src/main.py\n"), ("package.json", DEV), ("compose.yaml", "")] {
+            assert_eq!(listed(&[own, ("src/main.py", "print(1)\n"), ("scripts/run.py", ""), ("tools/app.py", "")]).len(), 1, "{}", own.0);
+        }
+    }
+
+    #[test]
+    fn folders_found_before_are_still_found_whatever_they_are_called() {
+        let files = [("services/docs/package.json", DEV), ("services/test/package.json", "{}"), ("e2e/package.json", DEV), ("team/api/package.json", DEV)];
+        assert_eq!(listed(&files), ["e2e: npm run dev", "services/docs: npm run dev", "services/test: -", "team/api: npm run dev"]);
+        let with_compose = [&files[..], &[("compose.yaml", "")]].concat();
+        assert_eq!(listed(&with_compose), [".: docker compose up", "services/docs: npm run dev", "services/test: -"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_that_is_listed_adds_no_second_entry() {
+        let dir = workspace(&[("package.json", DEV), ("services/api/package.json", DEV), ("web/package.json", DEV)]);
+        for (to, link) in [("services/api", "api"), (".", "current"), ("web", "a-web")] {
+            std::os::unix::fs::symlink(dir.path().join(to), dir.path().join(link)).unwrap();
+        }
+        let names: Vec<String> = scan(dir.path()).into_iter().map(|s| crate::deps::rel_path(dir.path(), Path::new(&s.path))).collect();
+        assert!(names.len() == 3 && names.contains(&"services/api".into()) && names.contains(&"web".into()), "{names:?}");
     }
 
     #[test]
