@@ -64,8 +64,8 @@ interface ComposeUp {
 
 /** What has a shell run the rest of a command elsewhere, or with other variables: "export TAG=dev && ". */
 const CHANGES_SHELL = /(?:^|[;&|({"']|\b(?:then|do|else)\s)\s*(?:cd|pushd|export|source|\.|set|unset|eval)\s/;
-/** The same for cmd, which ignores case and needs no space: "SET TAG=dev&& ", "cd..\infra && ". */
-const CHANGES_CMD = /(?:^|[&|(@"']|\b(?:do|else)\s)\s*(?:cd|chdir|pushd|set)(?![\w-])/i;
+/** The same for cmd, which ignores case, needs no space and has no "then": "SET TAG=dev&& ", "cd..\infra && ", "if exist x cd x && ". */
+const CHANGES_CMD = /(?:^|[&|(@"']|\b(?:do|else|if\s[^&|]*)\s)\s*(?:cd|chdir|pushd|set)(?![\w-])/i;
 const changesShell = (cmd: string) => CHANGES_SHELL.test(cmd) || (isWindows && CHANGES_CMD.test(cmd));
 
 /** A batch file that cmd runs before an "up" can do that too, and anything else: "call env.bat && ". */

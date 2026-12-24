@@ -208,6 +208,7 @@ describe("whether Compose can be asked about a command", () => {
   it.each([
     ...["cd infra", "CD infra", "Cd /d D:\\infra", "cd/d infra", "cd..", "cd..\\infra", "cd\\infra", "cd/", "chdir infra", "ChDir ..\\infra", "PUSHD infra"],
     ...["set TAG=dev", "SET TAG=dev", 'Set "TAG=dev"', "set/p TAG=<tag.txt", "@set TAG=dev", "(SET TAG=dev)", "if exist x (echo x) else SET TAG=dev"],
+    ...["if exist dev.env set TAG=dev", "(IF NOT defined TAG SET TAG=dev)", "if exist infra cd infra", 'if "%TAG%"=="" set/p TAG=<tag.txt'],
     ...["call env.bat", "CALL env", "env.bat", "ENV.CMD dev", ".\\scripts\\env.bat", '"C:\\My Shop\\env.bat" dev', "env.bat 2>&1"],
   ])("cmd may run it elsewhere, or with other variables, after %s", async (before) => {
     const { containersOf } = await portsOn("Win32");
