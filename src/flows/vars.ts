@@ -51,7 +51,8 @@ export function resolve(text: string, src: VarSources): { text: string; missing:
 export const SENSITIVE_KEY = /token|secret|passw|api[-_]?key|authorization|cookie|session|jwt|credential|private[-_]?key/i;
 
 /** Whether a variable holds a secret: one of the environment's, or a value that a response gave for a token or the like. */
-export const isSecret = (name: string, src: VarSources) => name in src.secrets || (!!src.extra && name in src.extra && SENSITIVE_KEY.test(name));
+export const isSecret = (name: string, src: Pick<VarSources, "secrets" | "extra">) =>
+  name in src.secrets || (!!src.extra && name in src.extra && SENSITIVE_KEY.test(name));
 
 /** Like `resolve`, but keeps secrets as `{{name}}`. */
 export function resolveHidingSecrets(text: string, src: VarSources): string {

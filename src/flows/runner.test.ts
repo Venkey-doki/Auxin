@@ -337,6 +337,71 @@ describe("review regressions", () => {
     expect(JSON.stringify(rec)).not.toContain("tok_live");
   });
 
+  describe("a token taken from a response", () => {
+    const login = (body: string, headers: [string, string][] = []) => res(200, {}, { bodyText: body, headers });
+    const extract = [
+      { key: "accessToken", value: "body.value" },
+      { key: "sessionId", value: "header.x-session" },
+    ];
+    const saved = () => JSON.parse(http.writes.filter(([p]) => p.startsWith("runs/")).pop()![1]) as RunRecord;
+
+    it("is hidden wherever the record has it, also in that response, and still works in the requests after it", async () => {
+      const token = "tok-abcdef-123456";
+      http.handler = async (r) =>
+        r.url.endsWith("/login")
+          ? login(`{"value":"${token}","user":"ann"}`, [["x-session", "sess-98765432"]])
+          : login(`{"you sent":"${token} and sess-98765432"}`, [["x-echo", `Bearer ${token}`]]);
+      const doc = setup([
+        step({ id: "a", url: "{{gw}}/login", extract }),
+        step({ id: "b", url: "{{gw}}/me?t={{accessToken}}", headers: [{ key: "X-Session", value: "{{sessionId}}" }] }),
+      ]);
+      const { record } = (await runFlow(doc.path))!;
+      for (const text of [JSON.stringify(record), JSON.stringify(saved())]) {
+        expect(text).not.toContain(token);
+        expect(text).not.toContain("sess-98765432");
+      }
+      expect(JSON.parse(record.steps[0].response!.body!)).toEqual({ value: "••••••", user: "ann" });
+      expect(record.steps[0].response!.headers).toEqual([["x-session", "••••••"]]);
+      expect(JSON.parse(record.steps[1].response!.body!)).toEqual({ "you sent": "•••••• and ••••••" });
+      expect(record.steps[1].response!.headers).toEqual([["x-echo", "Bearer ••••••"]]);
+      // On screen the response is what came back.
+      expect(out("a").res!.bodyText).toContain(token);
+      expect(out("a").res!.headers).toEqual([["x-session", "sess-98765432"]]);
+
+      const sent = () => http.sent.map((r) => [r.url, r.headers.find(([k]) => k === "X-Session")?.[1]]);
+      const both = [
+        ["http://localhost:4000/login", undefined],
+        [`http://localhost:4000/me?t=${token}`, "sess-98765432"],
+      ];
+      expect(sent()).toEqual(both);
+      // A replay takes its own token from the response, not from the record.
+      http.sent = [];
+      await replayRun(doc.path, saved());
+      expect(sent()).toEqual(both);
+    });
+
+    it("stays hidden once a later request has replaced it", async () => {
+      http.handler = async (r) => login(r.url.endsWith("/login") ? '{"value":"first-token"}' : '{"value":"second-token"}');
+      const doc = setup(["login", "refresh"].map((id) => step({ id, url: `{{gw}}/${id}`, extract: extract.slice(0, 1) })));
+      const { record } = (await runFlow(doc.path))!;
+      expect(record.steps.map((s) => JSON.parse(s.response!.body!))).toEqual([{ value: "••••••" }, { value: "••••••" }]);
+    });
+
+    it("counts as a secret when it goes by the name of one", async () => {
+      http.handler = async (r) => login(r.url.endsWith("/login") ? '{"value":"rotated-98765"}' : "your pin is rotated-98765");
+      const doc = setup([
+        step({ id: "a", url: "{{gw}}/login", extract: [{ key: "pin", value: "body.value" }] }),
+        step({ id: "b", url: "{{gw}}/x?p={{pin}}", method: "POST", body: { kind: "text", text: "{{pin}}", form: [], file: "" } }),
+      ]);
+      useFlows.setState((s) => ({ envs: { local: { ...s.envs.local, secrets: { pin: "1234-old" } } } }));
+      const { record } = (await runFlow(doc.path))!;
+      expect(http.sent[1]).toMatchObject({ url: "http://localhost:4000/x?p=rotated-98765", body: { value: "rotated-98765" } });
+      expect(out("b")).toMatchObject({ url: "http://localhost:4000/x?p=••••••", body: "••••••" });
+      expect(JSON.stringify(record)).not.toContain("rotated-98765");
+      expect(record.steps[1].response!.body).toBe("your pin is ••••••");
+    });
+  });
+
   it("refuses single sends during a run, and Cancel during a run stops the run without poisoning later sends", async () => {
     let n = 0;
     http.handler = async () => {
