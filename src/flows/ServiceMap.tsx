@@ -15,7 +15,7 @@ import { autoLayout, GraphCanvas, graphEdgeId, type EdgeRun, type GraphNode, typ
 import { edgeKey, keepEdge, kindTo, removeEdge, serviceKey } from "../map/model";
 import { discover, editTopology, knownNodes, useMap, useTopology } from "../map/store";
 import { selectServices, serviceForSpan, useStore } from "../state/store";
-import { allSteps, type FlowDoc } from "./model";
+import { allSteps, type FlowDoc, type FlowService } from "./model";
 import { hopPath, spanPath, type Path } from "./path";
 import { journeyOf } from "./runner";
 import { rk, serviceIdFor, updateFlow, useFlows } from "./store";
@@ -42,6 +42,7 @@ export function ServiceMap({ doc, openId, height, setHeight }: { doc: FlowDoc; o
         const service = services.find((s) => s.id === serviceIdFor(f.ref));
         const port = service ? (runtime[service.id]?.port ?? service.portHint ?? undefined) : undefined;
         const running = !!service && runtime[service.id]?.status === "running";
+        const folder = f.ref === "." ? "The workspace folder" : f.ref;
         return {
           id: f.alias,
           label: f.alias,
@@ -50,7 +51,7 @@ export function ServiceMap({ doc, openId, height, setHeight }: { doc: FlowDoc; o
           lang: service?.kind,
           color: service?.color,
           tag: !service ? { text: "missing", bad: true } : running ? undefined : { text: "stopped" },
-          title: service ? `${f.ref} · ${running ? "running" : "stopped"}` : `${f.ref} isn't in this workspace`,
+          title: service ? `${folder} · ${running ? "running" : "stopped"}` : `${folder} isn't a service in this workspace`,
           x: f.x,
           y: f.y,
         };
@@ -103,11 +104,12 @@ export function ServiceMap({ doc, openId, height, setHeight }: { doc: FlowDoc; o
   const labelOf = (id: string) => infra.get(id)?.label ?? id;
 
   const toggleService = (svc: Service) => {
-    const ref = root ? serviceKey(svc, root) : svc.path;
-    if (doc.services.some((x) => x.ref === ref)) {
-      updateFlow(doc.path, (f) => ({ ...f, services: f.services.filter((x) => x.ref !== ref) }));
+    const isIt = (x: FlowService) => serviceIdFor(x.ref) === svc.id;
+    if (doc.services.some(isIt)) {
+      updateFlow(doc.path, (f) => ({ ...f, services: f.services.filter((x) => !isIt(x)) }));
       return;
     }
+    const ref = root ? serviceKey(svc, root) : svc.path;
     const taken = new Set(doc.services.map((x) => x.alias));
     let alias = svc.name;
     for (let i = 2; taken.has(alias); i++) alias = `${svc.name}-${i}`;

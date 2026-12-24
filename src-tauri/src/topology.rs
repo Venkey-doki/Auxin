@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceRef {
-    /// Folder path relative to the root (`api-gateway`, `apps/web`).
+    /// Folder path relative to the root (`api-gateway`, `apps/web`), `.` for the root itself.
     pub key: String,
     /// Absolute folder.
     pub path: String,
@@ -163,9 +163,9 @@ impl Graph<'_> {
         self.services.iter().any(|s| s.key == key)
     }
 
-    /// The service whose key's last segment is `name`.
+    /// The service whose folder is called `name`.
     fn service_named(&self, name: &str) -> Option<&str> {
-        self.services.iter().find(|s| s.key.rsplit('/').next().is_some_and(|l| l.eq_ignore_ascii_case(name))).map(|s| s.key.as_str())
+        self.services.iter().find(|s| Path::new(&s.path).file_name().is_some_and(|f| f.eq_ignore_ascii_case(name))).map(|s| s.key.as_str())
     }
 
     /// The node or service another container reaches by `host`. A name of its own wins over a `container_name`.
@@ -900,6 +900,21 @@ mod tests {
         assert_eq!(d.edges.len(), 1);
         assert_eq!((d.edges[0].from.as_str(), d.edges[0].to.as_str(), d.edges[0].kind.as_str()), ("apps/web", "db", "database"));
         assert_eq!(d.edges[0].evidence[0].detail, "compose.yaml:5  links: [\"db:database\"]");
+    }
+
+    #[test]
+    fn workspace_that_is_a_service_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Shop");
+        write(&root, "compose.yaml", "services:\n  shop:\n    image: node:20\n    depends_on: [db]\n  db:\n    image: postgres:16\n");
+        write(&root, ".env", "REDIS_URL=redis://localhost:6379\n");
+        write(&root, "worker/.env", "SHOP_URL=http://shop:3000\n");
+        let own = ServiceRef { key: ".".into(), path: root.to_string_lossy().into(), port: None };
+        let d = discover(&root, &[own, svc(&root, "worker", None)], false);
+        let nodes: Vec<&str> = d.nodes.iter().map(|n| n.key.as_str()).collect();
+        assert_eq!(nodes, ["db", "redis@localhost:6379"]);
+        assert_eq!(summary(&d).1, [".→db", ".→redis@localhost:6379", "worker→."]);
+        assert_eq!(edge(&d, ".", "redis@localhost:6379").evidence[0].detail, ".env:1  REDIS_URL=redis://localhost:6379");
     }
 
     #[test]

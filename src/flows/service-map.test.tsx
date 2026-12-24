@@ -329,6 +329,43 @@ describe("what a request used, on the map", () => {
     expect(listed.map((b) => `${b.textContent.trim()}: ${b.querySelector("svg") ? "in" : "out"}`).sort()).toEqual(["gw: in", "gw: out", "w: in"]);
   });
 
+  it.each([
+    { saved: "C:\\shop\\gw", root: "C:\\shop", path: "C:\\shop\\gw", key: "gw" },
+    { saved: "/shop/gw", root: "/shop", path: "/shop/gw", key: "gw" },
+    { saved: "/shop/gw", root: "/shop/", path: "/shop/gw", key: "gw" },
+    { saved: "/shop", root: "/shop", path: "/shop", key: "." },
+  ])("the menu takes a service out that has the ref $saved, and puts it back as $key", ({ saved, root: workspace, path, key }) => {
+    const config = useStore.getState().config;
+    act(() => {
+      useStore.setState({
+        config: { ...config, workspaces: [{ ...config.workspaces[0], root: workspace }] },
+        detected: [{ ...detected("gw"), id: path, path }],
+      });
+      useFlows.setState({ root: workspace, flows: { [doc.path]: { ...doc, services: [{ ref: saved, alias: "gw" }] } } });
+    });
+    open("a");
+    const click = (label: string) => act(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === label)!.click());
+    const services = () => useFlows.getState().flows[doc.path].services;
+    click("Services");
+    click("gw");
+    expect(services()).toEqual([]);
+    open("a");
+    click("gw");
+    expect(services()).toEqual([{ ref: key, alias: "gw" }]);
+  });
+
+  it("says in words which folder is the workspace's own", () => {
+    const own = { ...detected("w"), id: "/w", path: "/w" };
+    const titles = (services: DetectedService[]) => {
+      act(() => useStore.setState({ detected: services }));
+      act(() => useFlows.setState({ flows: { [doc.path]: { ...doc, services: [".", "gw"].map((ref) => ({ ref, alias: ref })) } } }));
+      open("a");
+      return [...host.querySelectorAll("[title]")].map((e) => (e as HTMLElement).title).filter((t) => /stopped|service in/.test(t));
+    };
+    expect(titles([own, detected("gw")])).toEqual(["The workspace folder · stopped", "gw · stopped"]);
+    expect(titles([])).toEqual(["The workspace folder isn't a service in this workspace", "gw isn't a service in this workspace"]);
+  });
+
   it("tells a server from a service of the flow with the same name", () => {
     act(() => useMap.setState({ observed: [], discovery: { nodes: [redis("worker")], edges: [] } }));
     // The service's own key is its folder, so both are on the project map.

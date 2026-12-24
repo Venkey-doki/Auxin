@@ -528,7 +528,7 @@ export async function runFlow(path: string, opts: RunOptions = {}): Promise<Fini
   const replay = opts.replay;
   const current = get().flows[path];
   // A replay runs the flow as it was saved in that run.
-  const doc = replay?.snapshot ? parseFlow(path, JSON.stringify(replay.snapshot)) : current;
+  const doc = replay?.snapshot ? parseFlow(path, JSON.stringify(replay.snapshot), get().root ?? "") : current;
   if (!doc || !doc.steps.length || isRunning(path)) return;
   const steps = allSteps(doc.steps);
   // A single send still in flight would overwrite its step's result mid-run.

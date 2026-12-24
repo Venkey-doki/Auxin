@@ -15,7 +15,7 @@
  * Every step is an HTTP request (`type: "http"`). Queue steps
  * (`queue.publish`, `queue.consume`) from older versions are dropped on load.
  */
-import { isAbsolute } from "../lib/util";
+import { basename, folderAt, folderKey, isAbsolute } from "../lib/util";
 
 export interface KV {
   key: string;
@@ -109,7 +109,7 @@ export type FlowItem = FlowStep | FlowBlock;
 export type Lane = { block: null } | { block: string; lane: "then" | "else" | "steps" };
 
 export interface FlowService {
-  /** Folder path relative to the workspace root. */
+  /** Folder path relative to the workspace root, "." for the root itself. */
   ref: string;
   /** Name used in {{variables}} and on the canvas. */
   alias: string;
@@ -386,7 +386,7 @@ export function serializeBody(b: StepBody): { ok: true; value: unknown } | { ok:
   }
 }
 
-export function parseFlow(path: string, text: string): FlowDoc {
+export function parseFlow(path: string, text: string, root = ""): FlowDoc {
   const raw = JSON.parse(text) as Record<string, unknown>;
   const trace = (raw.trace ?? {}) as Record<string, unknown>;
   return {
@@ -397,12 +397,15 @@ export function parseFlow(path: string, text: string): FlowDoc {
     rest: pick(raw, FLOW_KEYS),
     services: (Array.isArray(raw.services) ? raw.services : [])
       .filter((x: Record<string, unknown>) => x && typeof x.ref === "string")
-      .map((x: Record<string, unknown>) => ({
-        ref: String(x.ref),
-        alias: String(x.alias ?? String(x.ref).split("/").pop()),
-        ...(typeof x.x === "number" ? { x: x.x } : {}),
-        ...(typeof x.y === "number" ? { y: x.y } : {}),
-      })),
+      .map((x: Record<string, unknown>) => {
+        const ref = folderKey(root, String(x.ref));
+        return {
+          ref,
+          alias: String(x.alias ?? basename(folderAt(root, ref))),
+          ...(typeof x.x === "number" ? { x: x.x } : {}),
+          ...(typeof x.y === "number" ? { y: x.y } : {}),
+        };
+      }),
     ...legacyLinks(raw),
     steps: objects(raw.steps)
       .filter((x) => !isQueueStep(x))

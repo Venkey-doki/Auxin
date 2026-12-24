@@ -4,6 +4,8 @@ import {
   composedContainer,
   deniedContainer,
   detectPorts,
+  folderAt,
+  folderKey,
   isAbsolute,
   joinPath,
   pathInside,
@@ -173,6 +175,32 @@ describe("paths", () => {
     ["C:\\w\\shop", "apps/api", "C:\\w\\shop\\apps\\api"],
     ["C:\\", "api", "C:\\api"],
   ])("%s and %s make %s", (folder, inside, path) => expect(joinPath(folder, inside)).toBe(path));
+
+  it.each([
+    ["/w/shop", "/w/shop/apps/api", "apps/api"],
+    ["/w/shop", "/w/shop/api/", "api"],
+    ["/w/shop", "/w/shop", "."],
+    ["/w/shop", "/w/shop/", "."],
+    ["/w/shop/", "/w/shop", "."],
+    ["C:\\w\\shop", "C:\\w\\shop\\apps\\api", "apps/api"],
+    ["C:\\w\\shop", "c:/w/shop/", "."],
+    // Elsewhere, on another system, or what files have already.
+    ["/w/shop", "/w/auth", "/w/auth"],
+    ["/w/shop", "C:\\w\\shop\\api", "C:\\w\\shop\\api"],
+    ["/w/shop", "apps/api", "apps/api"],
+    ["/w/shop", "w/shop/api", "w/shop/api"],
+    ["/w/shop", ".", "."],
+    // Without a workspace there is nothing to go by.
+    ["", "/w/shop", "/w/shop"],
+  ])("files in %s call %s %s", (root, path, key) => expect(folderKey(root, path)).toBe(key));
+
+  it.each([
+    ["/w/shop", ".", "/w/shop"],
+    ["/w/shop/", ".", "/w/shop/"],
+    ["C:\\w\\shop", ".", "C:\\w\\shop"],
+    ["C:\\w\\shop", "apps/api", "C:\\w\\shop\\apps\\api"],
+    ["/w/shop", "/w/auth", "/w/auth"],
+  ])("in %s, %s is the folder %s", (root, key, path) => expect(folderAt(root, key)).toBe(path));
 
   it("knows a folder's name", () => {
     expect(["/w/shop", "/w/shop/", "C:\\w\\shop", "C:\\w\\shop\\", "/"].map(basename)).toEqual(["shop", "shop", "shop", "shop", "/"]);

@@ -89,7 +89,8 @@ What needs a rule of its own:
 | Flow schema (for editors) | `<workspace>/.auxin/schema/flow-2.json` | yes |
 
 - Paths inside flow files are relative to the workspace root, so a teammate's checkout in a different folder works unchanged.
-- A service is referred to by its folder path relative to the root (e.g. `api-gateway`). It is never referred to by its absolute path, which is today's internal service id.
+- A service is referred to by its folder path relative to the root (e.g. `api-gateway`), or by `.` if it is the workspace's own folder. The same goes for `.auxin/topology.json`. Only a service outside the workspace goes by its absolute path, so a teammate has it only if it's in the same place there.
+- Files from earlier versions can have absolute paths inside the workspace. They are read as the relative ones, and written that way when the file is next saved.
 - Files are written atomically (temp file, then rename), as `auxin.json` is today.
 - Auxin watches `.auxin/flows/` and reloads when a file changes on disk, for example after a `git pull`.
 
