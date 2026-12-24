@@ -392,7 +392,7 @@ const DETECTED = [
   { name: "billing-worker", cmd: "uvicorn main:app --reload", kind: "python · .venv", color: "#e0b46c" },
   { name: "queue-router", cmd: "go run .", kind: "go", color: "#4fc8d8" },
   { name: "pricing-model", cmd: "python main_local.py", kind: "python · .venv", color: "#9fd36c" },
-  { name: "db-migrations", cmd: "make migrate-watch", kind: "make", color: "#f08a9b" },
+  { name: "db-migrations", cmd: "make run", kind: "make", color: "#f08a9b" },
   { name: "web-console", cmd: "npm run dev", kind: "node · vite", color: "#6fd6bd" },
 ];
 

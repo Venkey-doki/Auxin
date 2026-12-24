@@ -58,6 +58,12 @@ const SKIP_DIRS: &[&str] =
 /// Containers that commonly hold several services in a monorepo.
 const NESTED_PARENTS: &[&str] = &["apps", "services", "packages", "backend", "servers"];
 
+/// The names under which Compose looks for its file.
+const COMPOSE_FILES: &[&str] = &["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
+
+/// The Makefile targets that make a folder a service, the likeliest first.
+const RUN_TARGETS: &[&str] = &["dev", "run", "start", "serve", "up", "local"];
+
 /// Folders of a repo that by their name only hold samples or tests.
 const SAMPLE_DIRS: &[&str] = &["example", "examples", "samples", "fixtures", "test", "tests", "e2e", "docs"];
 
@@ -164,6 +170,11 @@ impl Builder {
             self.suggestions.push(CommandSuggestion { label: label.into(), command, source: source.into() });
         }
     }
+    fn push_make(&mut self, targets: &[&String]) {
+        for t in targets {
+            self.push(format!("make {t}"), format!("make {t}"), "Makefile");
+        }
+    }
     fn kind(&mut self, k: &'static str) {
         if self.kind.is_none() {
             self.kind = Some(k);
@@ -179,19 +190,23 @@ fn detect(dir: &Path) -> Option<DetectedService> {
     // explicit Procfile / package script / Makefile target beats a guess.
     detect_procfile(dir, &mut b);
     detect_node(dir, &mut b);
-    let has_make = detect_makefile(dir, &mut b);
+    let make = make_targets(dir);
+    let runs: Vec<&String> = RUN_TARGETS.iter().filter_map(|t| make.iter().find(|m| m == t)).collect();
+    b.push_make(&runs);
     let python_port = detect_python(dir, &mut b);
     detect_simple(dir, &mut b);
-    if dir.join("docker-compose.yml").is_file() || dir.join("compose.yaml").is_file() || dir.join("docker-compose.yaml").is_file() {
+    if COMPOSE_FILES.iter().any(|f| dir.join(f).is_file()) {
         b.kind("docker");
         b.push("docker compose up", "docker compose up", "docker-compose");
     }
-    if has_make {
+    if !runs.is_empty() {
         b.kind("make");
     }
 
     let kind = b.kind?;
     let default_command = b.suggestions.first().map(|s| s.command.clone());
+    // Only offered: `make worker` can run for long, but doesn't tell that the folder is a service.
+    b.push_make(&make.iter().filter(|t| may_run_on(t)).collect::<Vec<_>>());
     let langfuse_js = has_node_dep(dir, |n| n == "langfuse" || n.starts_with("@langfuse/"));
     let path = dir.to_string_lossy().into_owned();
     Some(DetectedService {
@@ -433,25 +448,20 @@ fn detect_simple(dir: &Path, b: &mut Builder) {
     }
 }
 
-/// Returns whether the Makefile has a runnable target.
-fn detect_makefile(dir: &Path, b: &mut Builder) -> bool {
-    let Some(text) = read(&dir.join("Makefile")) else { return false };
-    let targets: Vec<&str> = text
-        .lines()
+fn make_targets(dir: &Path) -> Vec<String> {
+    let text = read(&dir.join("Makefile")).unwrap_or_default();
+    text.lines()
         .filter(|l| !l.starts_with('\t') && !l.starts_with('.') && !l.starts_with('#'))
         .filter_map(|l| l.split_once(':').map(|(t, rest)| (t.trim(), rest)))
         .filter(|(t, rest)| !rest.starts_with('=') && !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_'))
-        .map(|(t, _)| t)
-        .collect();
-    let runnable = ["dev", "run", "start", "serve", "up", "local"];
-    let mut any = false;
-    for t in runnable {
-        if targets.contains(&t) {
-            b.push(format!("make {t}"), format!("make {t}"), "Makefile");
-            any = true;
-        }
-    }
-    any
+        .map(|(t, _)| t.to_string())
+        .collect()
+}
+
+/// Whether a make target sounds like something that keeps running, such as `worker` or `migrate-watch`.
+fn may_run_on(target: &str) -> bool {
+    let is = |words: &[&str]| target.split(['-', '_']).any(|w| words.contains(&w));
+    (is(RUN_TARGETS) || is(&["server", "watch", "worker"])) && !is(&["build", "check", "clean", "format", "fmt", "install", "lint", "test", "tests"])
 }
 
 fn find_venv(dir: &Path) -> Option<PathBuf> {
@@ -769,6 +779,39 @@ mod tests {
         assert_eq!(listed(&files), ["e2e: npm run dev", "services/docs: npm run dev", "services/test: -", "team/api: npm run dev"]);
         let with_compose = [&files[..], &[("compose.yaml", "")]].concat();
         assert_eq!(listed(&with_compose), [".: docker compose up", "services/docs: npm run dev", "services/test: -"]);
+    }
+
+    #[test]
+    fn finds_a_compose_file_by_each_name_that_compose_knows() {
+        for name in ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"] {
+            assert_eq!(listed(&[(&format!("infra/{name}"), "services: {}\n")]), ["infra: docker compose up"], "{name}");
+        }
+        assert!(listed(&[("infra/compose.json", "{}"), ("other/my-compose.yml", "")]).is_empty());
+    }
+
+    #[test]
+    fn suggests_make_targets_that_may_run_for_long_without_taking_one_for_the_default() {
+        const TARGETS: &str = "PORT := 80\nbuild: gen\nworker:\nmigrate-watch: gen\nrun_api:\nrun-tests:\nupdate:\nserver:\n\tgo run .\nfmt:\nlint-watch:\n";
+        let found = scan_files(&[
+            ("api/Makefile", &format!("dev:\n{TARGETS}")),
+            ("jobs/Makefile", TARGETS),
+            ("jobs/go.mod", "module jobs\n"),
+            ("lib/Makefile", TARGETS),
+            ("lib/pyproject.toml", "[project]\n"),
+            // None of these says that there is a service.
+            ("tools/Makefile", TARGETS),
+        ]);
+        let of =
+            |s: &DetectedService| (s.name.clone(), s.default_command.clone(), s.suggestions.iter().map(|c| c.command.clone()).collect::<Vec<_>>().join(", "));
+        let row = |name: &str, default: Option<&str>, all: &str| (name.to_string(), default.map(String::from), all.to_string());
+        assert_eq!(
+            found.iter().map(of).collect::<Vec<_>>(),
+            [
+                row("api", Some("make dev"), "make dev, make worker, make migrate-watch, make run_api, make server"),
+                row("jobs", Some("go run ."), "go run ., make worker, make migrate-watch, make run_api, make server"),
+                row("lib", None, "make worker, make migrate-watch, make run_api, make server"),
+            ]
+        );
     }
 
     #[cfg(unix)]

@@ -35,7 +35,8 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
         </p>
         <p>
           Auxin reads every repo and lists the services it found in the sidebar, each with a status mark, its colour and a two-digit number. It reads
-          package.json scripts, Procfiles, Makefile targets, Python entry points and virtualenvs, go.mod and Cargo.toml. A service it missed can be added with{" "}
+          package.json scripts, Procfiles, Python entry points and virtualenvs, go.mod, Cargo.toml, Maven and Gradle builds, compose files, and Makefiles with a
+          target called <C>dev</C>, <C>run</C>, <C>start</C>, <C>serve</C>, <C>up</C> or <C>local</C>. A service it missed can be added with{" "}
           <B>Add service folder</B> (the <B>+</B> beside Services), and <B>Rescan folder</B> picks up new repos.
         </p>
         <p>You can open several workspaces and switch between them from the top of the sidebar.</p>
