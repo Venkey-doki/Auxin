@@ -114,12 +114,18 @@ fn link(tool: &Path, command: &Path) -> io::Result<()> {
     fs::write(command, script(tool, env::var_os("LOCALAPPDATA").as_deref()))
 }
 
+/// In a script, a % by itself would begin the name of a variable.
+#[cfg(any(windows, test))]
+fn literal(path: &Path) -> String {
+    path.display().to_string().replace('%', "%%")
+}
+
 #[cfg(any(windows, test))]
 fn script(tool: &Path, local: Option<&OsStr>) -> String {
     // Scripts are read in an old code page, where the user's name may turn into something else.
     let tool = match local.and_then(|local| tool.strip_prefix(local).ok()) {
-        Some(rest) => format!("%LOCALAPPDATA%\\{}", rest.display()),
-        None => tool.display().to_string(),
+        Some(rest) => format!("%LOCALAPPDATA%\\{}", literal(rest)),
+        None => literal(tool),
     };
     format!("@\"{tool}\" %*\r\n")
 }
@@ -286,5 +292,21 @@ mod tests {
         let local = Some(OsStr::new("/Users/Zoë/Local"));
         assert_eq!(script(Path::new("/Users/Zoë/Local/Auxin.exe"), local), "@\"%LOCALAPPDATA%\\Auxin.exe\" %*\r\n");
         assert_eq!(script(Path::new("/Programs/Auxin.exe"), local), "@\"/Programs/Auxin.exe\" %*\r\n");
+        // One % would begin a variable's name.
+        assert_eq!(script(Path::new("/100% Apps/Auxin.exe"), None), "@\"/100%% Apps/Auxin.exe\" %*\r\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_command_runs_the_tool_and_gives_its_exit_code() {
+        let base = tempfile::tempdir().unwrap();
+        let app = base.path().join("100% Apps");
+        fs::create_dir(&app).unwrap();
+        // In place of the tool, a program that is sure to be there.
+        fs::copy(env::var_os("ComSpec").unwrap(), app.join(TOOL)).unwrap();
+        install(&app.join("auxin.exe"), base.path(), base.path(), OsStr::new("")).unwrap();
+        let command = base.path().join(".local").join("bin").join(COMMAND);
+        let ran = std::process::Command::new(command).args(["/d", "/c", "exit 7"]).status().unwrap();
+        assert_eq!(ran.code(), Some(7));
     }
 }

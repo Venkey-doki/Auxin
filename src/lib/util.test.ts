@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { composedContainer, detectPorts, refusedPort, shortPath, takenPorts, unfinishedContainer } from "./util";
+import { basename, composedContainer, detectPorts, isAbsolute, joinPath, pathInside, refusedPort, shortPath, takenPorts, unfinishedContainer } from "./util";
 
 describe("detectPorts", () => {
   it("finds the port a server announces", () => {
@@ -121,6 +121,40 @@ describe("takenPorts", () => {
       ["Backup of port 5432: snapshot already taken", []],
     ];
     for (const [line, ports] of lines) expect(takenPorts(line), line).toEqual(ports);
+  });
+});
+
+describe("paths", () => {
+  it.each([
+    ["/w/shop", "/w/shop/apps/api", "apps/api"],
+    ["/w/shop/", "/w/shop/api", "api"],
+    ["/w/shop", "/w/shop", ""],
+    ["/", "/w", "w"],
+    ["/w/shop", "/w/shop-api", undefined],
+    ["/w/shop", "/w", undefined],
+    // Two different folders there, one and the same on Windows.
+    ["/w/shop", "/w/Shop/api", undefined],
+    ["C:\\w\\shop", "C:\\w\\shop\\apps\\api", "apps/api"],
+    ["C:\\", "C:\\shop", "shop"],
+    ["C:\\w\\shop", "c:/W/Shop/Apps", "Apps"],
+    ["C:\\w\\shop", "D:\\w\\shop\\api", undefined],
+    ["\\\\nas\\w", "\\\\nas\\w\\api", "api"],
+  ])("in %s, %s is %s", (folder, path, inside) => expect(pathInside(folder, path)).toBe(inside));
+
+  it.each([
+    ["/w/shop", "apps/api", "/w/shop/apps/api"],
+    ["/", "api", "/api"],
+    ["C:\\w\\shop", "apps/api", "C:\\w\\shop\\apps\\api"],
+    ["C:\\", "api", "C:\\api"],
+  ])("%s and %s make %s", (folder, inside, path) => expect(joinPath(folder, inside)).toBe(path));
+
+  it("knows a folder's name", () => {
+    expect(["/w/shop", "/w/shop/", "C:\\w\\shop", "C:\\w\\shop\\", "/"].map(basename)).toEqual(["shop", "shop", "shop", "shop", "/"]);
+  });
+
+  it("knows a whole path of either system from a part of one", () => {
+    expect(["/w", "C:\\w", "c:/w", "\\\\nas\\w", "\\w"].every(isAbsolute)).toBe(true);
+    expect(["w", "./w", "w/c:"].some(isAbsolute)).toBe(false);
   });
 });
 

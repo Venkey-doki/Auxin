@@ -5,6 +5,7 @@
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { create } from "zustand";
 import { api } from "../lib/api";
+import { isAbsolute, joinPath } from "../lib/util";
 import { activeWorkspace, navigate, selectServices, toast, updateActiveWorkspace, useStore } from "../state/store";
 import flowSchema from "./flow-2.schema.json";
 import {
@@ -376,9 +377,9 @@ export async function createEnv(name: string) {
 
 /* ---------- variables ---------- */
 
-/** Workspace service id for a flow's service ref (refs are relative to the root). */
+/** Workspace service id for a flow's service ref: relative to the root, unless it's the root itself or elsewhere. */
 export function serviceIdFor(ref: string): string {
-  return `${get().root}/${ref}`;
+  return isAbsolute(ref) ? ref : joinPath(get().root ?? "", ref);
 }
 
 /** `envName` defaults to the active environment; a run can use another. */

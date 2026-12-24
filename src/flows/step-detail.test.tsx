@@ -3,13 +3,15 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../lib/api", () => ({ api: { saveConfig: vi.fn(async () => undefined) } }));
+vi.mock("../lib/api", () => ({ api: { saveConfig: vi.fn(async () => undefined), filePreview: vi.fn(async () => ["{}", 2]) } }));
+const picked = vi.hoisted(() => ({ file: "" }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => picked.file) }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 import type { Span } from "../lib/api";
 import { useStore } from "../state/store";
-import { blankStep, newFlow, parseEnv, type FlowDoc } from "./model";
+import { blankStep, newFlow, parseEnv, type FlowDoc, type FlowStep } from "./model";
 import type { StepOutcome } from "./runner";
 import { StepDetail } from "./StepDetail";
 import { rk, useFlows } from "./store";
@@ -387,5 +389,34 @@ describe("the journey of a request without a response", () => {
     expect(host.querySelector('[aria-label="Journey"]')!.textContent).toContain("Still running");
     show({ state: "error", error: "timed out", journeyState: "live", spans: [span({ spanId: "SELECT accounts" })] });
     expect(host.querySelector('[aria-label="Journey"]')!.textContent).toContain("Still listening");
+  });
+});
+
+describe("a body from a file", () => {
+  it.each([
+    { system: "Windows", workspace: "C:\\shop", inside: "C:\\shop\\payloads\\a.json", outside: "C:\\other\\a.json" },
+    { system: "other systems", workspace: "/shop", inside: "/shop/payloads/a.json", outside: "/other/a.json" },
+  ])("is kept in a way that works for the whole team on $system", async ({ workspace, inside, outside }) => {
+    const draw = () => {
+      const flow = useFlows.getState().flows[doc.path];
+      act(() => root.render(<StepDetail doc={flow} step={flow.steps[0] as FlowStep} locked={false} onRemove={() => undefined} />));
+    };
+    mount({ res }, { ...doc, steps: [{ ...step, body: { kind: "file", text: "", form: [], file: "" } }] });
+    act(() => useFlows.setState({ root: workspace }));
+    draw();
+    const choose = async (file: string) => {
+      picked.file = file;
+      await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent.includes("Choose"))!.click());
+      draw();
+      return host.querySelector<HTMLInputElement>('[aria-label="Body file"]')!.value;
+    };
+    tab("Body");
+    expect(await choose(inside)).toBe("payloads/a.json");
+    expect(text()).not.toContain("outside the workspace");
+    tab("curl");
+    expect(text()).toContain(`@${inside}`);
+    tab("Body");
+    expect(await choose(outside)).toBe(outside);
+    expect(text()).toContain("outside the workspace");
   });
 });

@@ -39,13 +39,19 @@ fn launch() -> io::Result<()> {
 
 /// The app is installed next to this tool, which people run through a link.
 #[cfg(not(target_os = "macos"))]
-fn launch() -> io::Result<()> {
-    let me = std::env::current_exe()?.canonicalize()?;
+fn app() -> io::Result<std::path::PathBuf> {
+    let me = std::env::current_exe()?;
+    // Not on Windows, where that link is a script. This would give `\\?\C:\…`, which few programs understand, and the app
+    // would put it into that script.
+    #[cfg(unix)]
+    let me = me.canonicalize()?;
     let app = me.with_file_name(format!("auxin{}", std::env::consts::EXE_SUFFIX));
-    if app == me {
-        return Err(io::ErrorKind::NotFound.into());
-    }
-    let mut command = Command::new(app);
+    if app == me { Err(io::ErrorKind::NotFound.into()) } else { Ok(app) }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn launch() -> io::Result<()> {
+    let mut command = Command::new(app()?);
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     // Its own process group, so Ctrl-C here doesn't close the app.
     #[cfg(unix)]
@@ -68,6 +74,15 @@ fn wait(address: &Path, limit: Duration) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_app_gets_a_path_that_other_programs_understand() {
+        // It puts its own path into the `auxin` command, which is a script there.
+        let app = app().unwrap();
+        assert_eq!(app, std::env::current_exe().unwrap().with_file_name("auxin.exe"));
+        assert!(!app.to_string_lossy().starts_with(r"\\?\"), "{}", app.display());
+    }
 
     #[test]
     fn waiting_for_the_app_ends() {

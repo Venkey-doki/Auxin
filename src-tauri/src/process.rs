@@ -2,6 +2,8 @@
 //! streams their output to the UI in batches, and makes sure nothing outlives
 //! the app.
 
+#[cfg(windows)]
+use crate::job;
 use crate::langfuse_proxy::Proxies;
 use crate::no_proxy;
 use crate::otel::OtelState;
@@ -111,7 +113,8 @@ impl<R: Runtime> Manager<R> {
         let mut env = vec![("AUXIN_LIVE_PORTS", ports.join(","))];
         for (name, language, value) in [
             ("NODE_OPTIONS", "Node", node_options(own("NODE_OPTIONS").unwrap_or_default(), &node)),
-            ("PYTHONPATH", "Python", python_path(own("PYTHONPATH").unwrap_or_default(), &python)),
+            // Python runs only the first `sitecustomize` it finds. The helper takes its folder off again and runs the next one.
+            ("PYTHONPATH", "Python", with_first(&python, own("PYTHONPATH").unwrap_or_default())),
         ] {
             // Loaders of .env files leave a variable alone that is set already, so setting it here would take the
             // file's value away. Setting it to that value and more would be wrong where nothing loads the file.
@@ -149,8 +152,9 @@ impl<R: Runtime> Manager<R> {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(venv) = &spec.venv {
-            let path = shell_env().iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.as_str()).unwrap_or("");
-            cmd.env("VIRTUAL_ENV", venv).env("PATH", format!("{venv}/bin:{path}")).env_remove("PYTHONHOME");
+            let programs = Path::new(venv).join(if cfg!(windows) { "Scripts" } else { "bin" });
+            let path = find_var(shell_env(), "PATH").unwrap_or_default();
+            cmd.env("VIRTUAL_ENV", venv).env("PATH", with_first(&programs, path)).env_remove("PYTHONHOME");
         }
         for (k, v) in &spec.env {
             if !k.trim().is_empty() {
@@ -180,7 +184,9 @@ impl<R: Runtime> Manager<R> {
         if self.closing.load(Ordering::SeqCst) {
             return Err("Auxin is closing".into());
         }
-        let mut child: Child = cmd.spawn().map_err(|e| format!("could not start: {e}"))?;
+        let mut child: Child = without_window(&mut cmd).spawn().map_err(|e| format!("could not start: {e}"))?;
+        #[cfg(windows)]
+        job::hold(&child);
         let pid = child.id();
         let stop_requested = Arc::new(AtomicBool::new(false));
 
@@ -237,6 +243,8 @@ impl<R: Runtime> Manager<R> {
         flag.store(true, Ordering::SeqCst);
         self.emit_status(id, "stopping", Some(pid), None);
         terminate_group(pid);
+        #[cfg(windows)]
+        self.end_input(|service| service == id);
         // Escalate if it ignores SIGTERM.
         let app = self.app.clone();
         let id = id.to_string();
@@ -278,12 +286,23 @@ impl<R: Runtime> Manager<R> {
                 terminate_group(pid);
             }
         }
+        #[cfg(windows)]
+        self.end_input(|_| true);
         let deadline = Instant::now() + Duration::from_millis(2500);
         while Instant::now() < deadline && !self.procs.lock().unwrap().is_empty() {
             thread::sleep(Duration::from_millis(100));
         }
         for (pid, _) in pids {
             kill_group(pid);
+        }
+    }
+
+    /// After a Ctrl-C, cmd asks whether to go on with a script such as npm's. It doesn't wait for an answer if there is
+    /// nothing more to read.
+    #[cfg(windows)]
+    fn end_input(&self, of: impl Fn(&str) -> bool) {
+        for (_, r) in self.procs.lock().unwrap().iter_mut().filter(|(id, _)| of(id)) {
+            r.stdin = None;
         }
     }
 
@@ -296,7 +315,13 @@ use tauri::Manager as _;
 
 /// What the service would get for this variable: its own, or else the shell's.
 fn own_var<'a>(spec: &'a StartSpec, name: &str) -> Option<&'a str> {
-    spec.env.iter().rev().chain(shell_env()).find(|(k, _)| k.trim() == name).map(|(_, v)| v.as_str())
+    find_var(spec.env.iter().rev().chain(shell_env()), name)
+}
+
+/// On Windows, a name's case doesn't count: what everyone calls PATH is "Path" there.
+fn find_var<'a>(vars: impl IntoIterator<Item = &'a (String, String)>, name: &str) -> Option<&'a str> {
+    let is_it = |k: &str| if cfg!(windows) { k.eq_ignore_ascii_case(name) } else { k == name };
+    vars.into_iter().find(|(k, _)| is_it(k.trim())).map(|(_, v)| v.as_str())
 }
 
 /// Writes a start helper unless it is there already. In one step, as other programs may be loading it.
@@ -325,12 +350,21 @@ fn node_options(own: &str, helper: &Path) -> String {
     format!("--require={path} {own}").trim_end().to_string()
 }
 
-/// `own`, a value for `PYTHONPATH`, with the helper's folder before everything in it: Python runs only the first
-/// `sitecustomize` it finds. The helper takes the folder off again and runs the next one.
-fn python_path(own: &str, folder: &Path) -> String {
+/// `own`, a value for `PATH` or the like, with this folder before everything in it.
+fn with_first(folder: &Path, own: &str) -> String {
     let sep = if cfg!(windows) { ";" } else { ":" };
     let folder = folder.to_string_lossy();
     if own.is_empty() { folder.into_owned() } else { format!("{folder}{sep}{own}") }
+}
+
+/// For a program that nobody is to see: Windows opens a window for each one that an app without a console starts.
+pub fn without_window(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
+    }
+    command
 }
 
 fn shell_command(command: &str) -> Command {
@@ -343,8 +377,11 @@ fn shell_command(command: &str) -> Command {
     }
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         let mut c = Command::new("cmd");
-        c.arg("/C").arg(command);
+        // As it was typed: `arg` would put a backslash before each quote in it, which cmd takes for part of the command.
+        // With /S, cmd takes off the outer quotes and no others. /D is for no AutoRun, as that is for terminals.
+        c.raw_arg(format!("/D /S /C \"{command}\""));
         c
     }
 }
@@ -370,18 +407,18 @@ fn group_remains(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn group_remains(_pid: u32) -> bool {
-    false
+fn group_remains(pid: u32) -> bool {
+    job::remains(pid)
 }
 
 #[cfg(windows)]
 fn terminate_group(pid: u32) {
-    let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T"]).status();
+    job::interrupt(pid);
 }
 
 #[cfg(windows)]
 fn kill_group(pid: u32) {
-    let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status();
+    job::kill(pid);
 }
 
 /// Whether a process is there and hasn't ended. One that its parent hasn't asked about since it ended is still listed.
@@ -649,9 +686,9 @@ mod tests {
     #[test]
     fn a_python_path_keeps_what_was_on_it() {
         let folder = Path::new("/Application Support/python");
-        assert_eq!(python_path("", folder), "/Application Support/python");
+        assert_eq!(with_first(folder, ""), "/Application Support/python");
         // An empty part is the current folder, so none may be added or lost.
-        assert_eq!(python_path("src:../lib:", folder), "/Application Support/python:src:../lib:");
+        assert_eq!(with_first(folder, "src:../lib:"), "/Application Support/python:src:../lib:");
     }
 
     #[test]
@@ -693,7 +730,7 @@ mod tests {
         std::fs::write(&file, "an older version").unwrap();
         manager.start(spec("shell", &[], true)).unwrap();
         let shell = |name: &str| shell_env().iter().find(|(k, _)| k == name).map_or("", |(_, v)| v);
-        assert_eq!(said("shell"), format!("{}|{}|{port},{proxy}", node_options(shell("NODE_OPTIONS"), &file), python_path(shell("PYTHONPATH"), &python)));
+        assert_eq!(said("shell"), format!("{}|{}|{port},{proxy}", node_options(shell("NODE_OPTIONS"), &file), with_first(&python, shell("PYTHONPATH"))));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), NODE_HELPER);
     }
 
@@ -1087,5 +1124,165 @@ mod tests {
         let manager = Manager::new(app.handle().clone());
         let err = manager.start(StartSpec { id: "x".into(), command: "true".into(), cwd: "/definitely/not/here".into(), ..Default::default() }).unwrap_err();
         assert!(err.contains("folder not found"));
+    }
+}
+
+/// With `cmd` and its programs, what `tests` checks with a shell.
+#[cfg(all(test, windows))]
+mod on_windows {
+    use super::*;
+    use tauri::Listener;
+    use tauri::test::MockRuntime;
+
+    struct Auxin {
+        dir: tempfile::TempDir,
+        manager: Arc<Manager<MockRuntime>>,
+        /// What the services print, and Auxin about them.
+        lines: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Auxin {
+        fn open() -> Auxin {
+            let app = tauri::test::mock_app();
+            let manager = Arc::new(Manager::new(app.handle().clone()));
+            app.manage(manager.clone());
+            let lines = Arc::<Mutex<Vec<String>>>::default();
+            let sink = lines.clone();
+            app.listen("auxin://logs", move |e| {
+                let batch: Vec<serde_json::Value> = serde_json::from_str(e.payload()).unwrap();
+                sink.lock().unwrap().extend(batch.iter().map(|line| line["text"].as_str().unwrap().to_string()));
+            });
+            Auxin { dir: tempfile::tempdir().unwrap(), manager, lines }
+        }
+
+        fn write(&self, file: &str, text: &str) {
+            let file = self.dir.path().join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+
+        /// Starts a service with this command in the temporary folder.
+        fn start(&self, command: &str, spec: StartSpec) -> u32 {
+            let cwd = self.dir.path().to_string_lossy().into();
+            self.manager.start(StartSpec { id: "s".into(), command: command.into(), cwd, ..spec }).unwrap()
+        }
+
+        /// The first line that starts like this, without that.
+        fn line(&self, start: &str) -> String {
+            // One that Tauri keeps back comes with the next event, as `tests::Lines` says.
+            let next = || self.manager.app.emit("auxin://logs", [(); 0]).unwrap();
+            let found = || self.lines.lock().unwrap().iter().find_map(|line| line.strip_prefix(start).map(String::from));
+            wait_until(start, || {
+                next();
+                found().is_some()
+            });
+            found().unwrap()
+        }
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(Instant::now() < deadline, "no {what}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_command_runs_as_it_was_typed() {
+        let auxin = Auxin::open();
+        auxin.write(r"My Tools\say.cmd", "@echo said %1 and %2\r\n");
+        auxin.start(r#""My Tools\say.cmd" "x  y" z&& exit 3"#, StartSpec::default());
+        assert_eq!(auxin.line("said "), r#""x  y" and z"#);
+        auxin.line("Process exited with code 3");
+    }
+
+    #[test]
+    fn a_wrapper_of_the_project_runs() {
+        let auxin = Auxin::open();
+        // For other systems' shells, and for cmd.
+        auxin.write("gradlew", "#!/bin/sh\n");
+        auxin.write("gradlew.bat", "@echo task %1\r\n");
+        auxin.start(r".\gradlew bootRun", StartSpec::default());
+        assert_eq!(auxin.line("task "), "bootRun");
+    }
+
+    /// Not a test by itself, but the service of those below, by starting this very program again. It does with a
+    /// Ctrl-C what its first word says.
+    #[test]
+    fn service() {
+        let Ok(kind) = std::env::var("AUXIN_TEST_SERVICE") else { return };
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetConsoleCtrlHandler(handler: Option<extern "system" fn(u32) -> i32>, add: i32) -> i32;
+        }
+        extern "system" fn tidy(_: u32) -> i32 {
+            println!("cleaning up");
+            thread::sleep(Duration::from_millis(500));
+            println!("cleaned up");
+            std::process::exit(0)
+        }
+        extern "system" fn deaf(_: u32) -> i32 {
+            println!("ignored");
+            1
+        }
+        // SAFETY: the handler is a plain function that is always there.
+        unsafe { SetConsoleCtrlHandler(Some(if kind == "tidy" { tidy } else { deaf }), 1) };
+        println!("{kind} {}", std::process::id());
+        thread::sleep(Duration::from_secs(60));
+    }
+
+    impl Auxin {
+        /// Starts such a service, and gives its own process id: Auxin only knows that of the cmd before it.
+        fn start_service(&self, kind: &str) -> u32 {
+            let command = format!("\"{}\" --exact process::on_windows::service --nocapture", std::env::current_exe().unwrap().display());
+            self.start(&command, StartSpec { env: vec![("AUXIN_TEST_SERVICE".into(), kind.into())], ..Default::default() });
+            self.line(&format!("{kind} ")).parse().unwrap()
+        }
+    }
+
+    #[test]
+    fn a_service_can_clean_up_when_it_is_stopped() {
+        let auxin = Auxin::open();
+        let pid = auxin.start_service("tidy");
+        auxin.manager.stop("s").unwrap();
+        auxin.line("cleaned up");
+        wait_until("end", || !is_running(pid) && auxin.manager.running().is_empty());
+        auxin.line("Stopped");
+    }
+
+    #[test]
+    fn a_service_that_does_not_stop_is_killed() {
+        let auxin = Auxin::open();
+        let pid = auxin.start_service("deaf");
+        auxin.manager.stop("s").unwrap();
+        auxin.line("ignored");
+        assert!(is_running(pid));
+        wait_until("end", || !is_running(pid) && auxin.manager.running().is_empty());
+    }
+
+    #[test]
+    fn quitting_ends_every_service() {
+        let auxin = Auxin::open();
+        let pid = auxin.start_service("deaf");
+        auxin.manager.shutdown_all();
+        wait_until("end", || !is_running(pid));
+    }
+
+    #[test]
+    fn a_variable_is_found_whatever_its_case() {
+        let vars = [("Path".to_string(), r"C:\Windows".to_string())];
+        assert_eq!(find_var(&vars, "PATH"), Some(r"C:\Windows"));
+        assert_eq!(find_var(&vars, "PATHEXT"), None);
+    }
+
+    #[test]
+    fn the_programs_of_a_virtualenv_come_first() {
+        let auxin = Auxin::open();
+        let venv = auxin.dir.path().join(".venv");
+        auxin.write(r".venv\Scripts\python.cmd", "@echo python of %VIRTUAL_ENV%\r\n@echo path %PATH%\r\n");
+        auxin.start("python", StartSpec { venv: Some(venv.to_string_lossy().into()), ..Default::default() });
+        assert_eq!(Path::new(&auxin.line("python of ")), venv);
+        assert_eq!(auxin.line("path "), format!(r"{}\Scripts;{}", venv.display(), std::env::var("PATH").unwrap()));
     }
 }

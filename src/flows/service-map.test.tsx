@@ -295,6 +295,40 @@ describe("what a request used, on the map", () => {
     expect(useMap.getState().file).toMatchObject({ edges: [], removed: ["gw→cache"] });
   });
 
+  it.each([
+    { system: "Windows", workspace: "C:\\shop", path: (name: string) => `C:\\shop\\apps\\${name}` },
+    { system: "other systems", workspace: "/shop", path: (name: string) => `/shop/apps/${name}` },
+  ])("finds the services of a flow that a team shares on $system, and adds more in the same way", ({ workspace, path }) => {
+    const at = (name: string) => ({ ...detected(name), id: path(name), path: path(name) });
+    const config = useStore.getState().config;
+    act(() => {
+      useStore.setState({ config: { ...config, workspaces: [{ ...config.workspaces[0], root: workspace }] }, detected: [at("gw"), at("worker")] });
+      useFlows.setState({ root: workspace, flows: { [doc.path]: { ...doc, services: [{ ref: "apps/gw", alias: "gw" }] } } });
+    });
+    open("a");
+    expect(host.textContent).not.toContain("missing");
+    const click = (label: string) => act(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === label)!.click());
+    const services = () => useFlows.getState().flows[doc.path].services.map((s) => s.ref);
+    click("Services");
+    click("worker");
+    expect(services()).toEqual(["apps/gw", "apps/worker"]);
+    click("gw");
+    expect(services()).toEqual(["apps/worker"]);
+  });
+
+  it("knows which services are in the flow: also the workspace's own folder, and not one that is only called the same", () => {
+    const [own, nested] = [detected("w"), detected("gw")].map((d, i) => ({ ...d, path: ["/w", "/w/apps/gw"][i], id: ["/w", "/w/apps/gw"][i] }));
+    act(() => {
+      useStore.setState({ detected: [own, detected("gw"), nested] });
+      useFlows.setState({ flows: { [doc.path]: { ...doc, services: ["/w", "gw"].map((ref) => ({ ref, alias: ref })) } } });
+    });
+    open("a");
+    expect(host.textContent).not.toContain("missing");
+    act(() => [...host.querySelectorAll("button")].find((b) => b.textContent.trim() === "Services")!.click());
+    const listed = [...document.querySelectorAll('[role="menuitem"], [role="menu"] button')].filter((b) => /^(w|gw)$/.test(b.textContent.trim()));
+    expect(listed.map((b) => `${b.textContent.trim()}: ${b.querySelector("svg") ? "in" : "out"}`).sort()).toEqual(["gw: in", "gw: out", "w: in"]);
+  });
+
   it("tells a server from a service of the flow with the same name", () => {
     act(() => useMap.setState({ observed: [], discovery: { nodes: [redis("worker")], edges: [] } }));
     // The service's own key is its folder, so both are on the project map.

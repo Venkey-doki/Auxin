@@ -3,7 +3,7 @@ import { Check, Code2, EyeOff, FolderSearch, Plus, RotateCcw, Save, Trash2, X } 
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
 import type { Service } from "../lib/types";
-import { FILE_MANAGER, SERVICE_COLORS, shortPath } from "../lib/util";
+import { basename, FILE_MANAGER, SERVICE_COLORS, shortPath } from "../lib/util";
 import {
   activeWorkspace,
   canShowLive,
@@ -281,7 +281,7 @@ function ServiceSettings({ service }: { service: Service }) {
               className={inputClass}
               defaultValue={override?.name ?? ""}
               key={service.id + "name"}
-              placeholder={service.path.split("/").pop()}
+              placeholder={basename(service.path)}
               onBlur={(e) => commit({ name: e.target.value })}
             />
           </Field>

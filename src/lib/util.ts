@@ -82,8 +82,33 @@ export function shortPath(path: string): string {
   return path.replace(/^\/(Users|home)\/[^/]+/, "~");
 }
 
+/** Windows' own begin with a drive, as in "C:\shop", or with a server, as in "\\nas\shop". */
+const isWindowsPath = (path: string) => /^([a-z]:|\\\\)/i.test(path);
+
+/** Also of another system, as files that a team shares can have one from there. */
+export const isAbsolute = (path: string) => /^([\\/]|[a-z]:)/i.test(path);
+
+/** The folders on the way to a path, and its own name. */
+const partsOf = (path: string) => path.split(isWindowsPath(path) ? /[\\/]+/ : /\/+/).filter(Boolean);
+
 export function basename(path: string): string {
-  return path.replace(/\/+$/, "").split("/").pop() || path;
+  return partsOf(path).pop() ?? path;
+}
+
+/**
+ * Where a path is in a folder, as the files that a team shares have it: with "/" on every system. Empty for the folder
+ * itself, undefined for what isn't in it. On Windows, case doesn't count, and terminals show a path as it was typed.
+ */
+export function pathInside(folder: string, path: string): string | undefined {
+  const [outer, inner] = [partsOf(folder), partsOf(path)];
+  const same = (a: string, b = "") => a === b || (isWindowsPath(path) && a.toLowerCase() === b.toLowerCase());
+  return outer.every((part, i) => same(part, inner[i])) ? inner.slice(outer.length).join("/") : undefined;
+}
+
+/** The whole path of what `pathInside` gives, as the system writes it. */
+export function joinPath(folder: string, inside: string): string {
+  const separator = isWindowsPath(folder) ? "\\" : "/";
+  return [folder.replace(/[\\/]+$/, ""), ...inside.split("/")].join(separator);
 }
 
 export const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);

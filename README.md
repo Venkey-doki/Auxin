@@ -17,7 +17,7 @@ A desktop app for running a stack of local microservices from one window, instea
   - run history with each request's journey, comparisons against the previous run, trends and replay (`.auxin/runs/`, git-ignored).
 - **Traces**: a built-in OpenTelemetry receiver on `127.0.0.1:4318`. Services with an OpenTelemetry SDK are pointed at it when Auxin starts them. The Traces screen lists the latest traces, also those no flow started, and says which services send them. A service that uses the Langfuse SDK has a switch for its traces, off by default: without Langfuse keys they go to Auxin, with no Langfuse server needed; with keys they still go to its Langfuse, and Auxin shows them too. This needs the Python SDK 3 or later, or `@langfuse/otel` for JavaScript.
 - **Logs**: follow-tail with a "N new" jump pill, a filter, an errors-only toggle, timestamps, wrap, ANSI colours, and stdin input for the selected service.
-- **No orphans**: every service runs in its own process group. Stop kills the whole tree (SIGTERM, then SIGKILL after 5 s), and quitting Auxin stops everything, also with Ctrl-C or a plain `kill`.
+- **No orphans**: every service runs in its own process group. Stop kills the whole tree (SIGTERM, or Ctrl-C on Windows, then SIGKILL after 5 s), and quitting Auxin stops everything, also with Ctrl-C or a plain `kill`.
 
 Shortcuts: `⌘K` jump to anything · `⌘1`–`⌘9` open service by its number · `⌘0` Running now · `⌘B` sidebar · in a flow, `⌘↵` sends the open request and `⌘⇧↵` runs the flow.
 
@@ -58,7 +58,7 @@ AUXIN_SCAN_ROOT=~/code cargo test --manifest-path src-tauri/Cargo.toml scan_prin
 ## Layout
 
 - `src-tauri/src/scan.rs`: service detection and command suggestions
-- `src-tauri/src/process.rs`: spawning, process groups, batched log streaming, login-shell env capture
+- `src-tauri/src/process.rs`: spawning, process groups (on Windows jobs, in `job.rs`), batched log streaming, login-shell env capture
 - `src-tauri/src/lib.rs`: Tauri commands, config persistence (`~/Library/Application Support/io.github.venkey-doki.auxin/auxin.json`; copied once from the old `com.auxin.app` folder), shutdown on exit
 - `src-tauri/helpers/`: the files loaded into Node and Python services that show their steps while they run (§5.0 of `docs/flows-spec.md`)
 - `src-tauri/src/http.rs`: HTTP client for flows (reqwest; cancel, cookie jars, large bodies)

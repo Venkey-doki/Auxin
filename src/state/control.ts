@@ -3,7 +3,7 @@ import { flowIssues, harmlessGot, isRunning, runFlow, type StepOutcome } from ".
 import { activeEnvName, rereadFiles, useFlows } from "../flows/store";
 import { api, type ControlRequest } from "../lib/api";
 import type { Group, Service } from "../lib/types";
-import { uid } from "../lib/util";
+import { pathInside, uid } from "../lib/util";
 import { getLogsSince, getMerged, onLogLines } from "./logs";
 import {
   activeWorkspace,
@@ -251,12 +251,12 @@ function ranIn({ cwd, name }: Args): Service | undefined {
     return first;
   }
   if (typeof cwd !== "string") throw new Refusal("bad_args", '"cwd" has to be a folder.');
-  const own = services.find((s) => s.path === cwd);
+  const own = services.find((s) => pathInside(s.path, cwd) === "");
   if (own) return own;
-  const [told, another] = services.filter((s) => s.cwd === cwd);
+  const [told, another] = services.filter((s) => pathInside(s.cwd, cwd) === "");
   if (another) throw new Refusal("bad_args", `More than one service runs in this folder. Say which with --name, for example --name "${told.name}".`);
   // Else the folder is inside a service's, and the innermost one counts.
-  const around = services.filter((s) => cwd.startsWith(s.path) && /[\\/]/.test(cwd[s.path.length]));
+  const around = services.filter((s) => pathInside(s.path, cwd) !== undefined);
   return told ?? around.sort((a, b) => b.path.length - a.path.length)[0];
 }
 

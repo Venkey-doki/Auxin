@@ -15,6 +15,7 @@
  * Every step is an HTTP request (`type: "http"`). Queue steps
  * (`queue.publish`, `queue.consume`) from older versions are dropped on load.
  */
+import { isAbsolute } from "../lib/util";
 
 export interface KV {
   key: string;
@@ -247,7 +248,7 @@ export function newStepId(): string {
 
 /** Absolute or `..` paths; the backend refuses to send these (and symlinks out). */
 export function outsideWorkspace(file: string): boolean {
-  return file.startsWith("/") || file.split("/").includes("..");
+  return isAbsolute(file) || file.split(/[\\/]/).includes("..");
 }
 
 export function emptyBody(): StepBody {

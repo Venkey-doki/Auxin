@@ -6,6 +6,8 @@ mod control_tests;
 mod deps;
 mod http;
 mod install_cli;
+#[cfg(windows)]
+mod job;
 mod langfuse_proxy;
 mod netpolicy;
 mod no_proxy;
@@ -339,6 +341,13 @@ fn save_config(app: AppHandle, json: String) -> Result<(), String> {
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
 }
 
+/// VS Code's command. On Windows it's a script, and without the extension only programs are found.
+fn vs_code(folder: &str, env: &[(String, String)]) -> std::process::Command {
+    let mut code = std::process::Command::new(if cfg!(windows) { "code.cmd" } else { "code" });
+    process::without_window(&mut code).arg(folder).env_clear().envs(env.iter().cloned());
+    code
+}
+
 #[tauri::command]
 fn open_in_editor(path: String) -> Result<(), String> {
     open_in_code(&path, process::shell_env(), |folder| tauri_plugin_opener::open_path(folder, None::<&str>).map_err(|e| e.to_string()))
@@ -346,12 +355,15 @@ fn open_in_editor(path: String) -> Result<(), String> {
 
 /// Opens a folder in VS Code, or without that in what the system opens folders with, such as Finder.
 fn open_in_code(folder: &str, env: &[(String, String)], open: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
-    let code = std::process::Command::new("code").arg(folder).env_clear().envs(env.iter().cloned()).spawn();
-    if code.is_ok() { Ok(()) } else { open(folder) }
+    if vs_code(folder, env).spawn().is_ok() { Ok(()) } else { open(folder) }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    if job::only_interrupts() {
+        return;
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -474,6 +486,16 @@ mod tests {
             std::fs::read_to_string(&opened).ok()
         });
         assert_eq!((seen.as_deref(), &elsewhere[..]), (Some("/w/my shop"), &["/w/before".to_string()][..]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn vs_codes_command_is_found_on_windows() {
+        let bin = tempfile::tempdir().unwrap();
+        std::fs::write(bin.path().join("code.cmd"), "@echo %1> \"%~dp0opened\"\r\n").unwrap();
+        let path = ("PATH".to_string(), bin.path().to_string_lossy().into_owned());
+        assert!(vs_code(r"C:\w\my shop", &[process::shell_env().clone(), vec![path]].concat()).status().unwrap().success());
+        assert_eq!(std::fs::read_to_string(bin.path().join("opened")).unwrap().trim(), r#""C:\w\my shop""#);
     }
 
     #[test]
