@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { confirm } from "@tauri-apps/plugin-dialog";
-import { api, type OtelStatus } from "../lib/api";
+import { api, type Container, type OtelStatus } from "../lib/api";
 import type { Config, DetectedService, Group, GroupLayout, ProcStatus, ReadyRule, Runtime, Service, ServiceOverride, View, Workspace } from "../lib/types";
 import { basename, composedContainer, detectPorts, hashColor, refusedPort, takenPorts, uid, unfinishedContainer } from "../lib/util";
 import { launchStages, normalizeStages, type LaunchResult } from "./launch";
@@ -13,6 +13,7 @@ import {
   containersOn,
   hasPort,
   isDebugger,
+  isNoneOfIts,
   isUp,
   lackedPort,
   LAST_LINES_MS,
@@ -26,6 +27,7 @@ import {
   publishes,
   ruledPort,
   toldPort,
+  upHasNamedAll,
   whyNotUp,
   type Expected,
   type Look,
@@ -299,9 +301,10 @@ export async function boot() {
       if (ready?.kind === "log" && run && printedIn(run, e, ready.text)) run.said = ready.text;
       takenPorts(e.plain).forEach((port) => run?.taken.add(port));
       const container = composedContainer(e.plain);
-      if (container) {
-        run?.containers.add(container);
-        run?.unfinished.delete(container);
+      if (container && run) {
+        run.containers.add(container);
+        run.unfinished.delete(container);
+        run.attached ||= run.unnamedSince != null;
       }
       const unfinished = unfinishedContainer(e.plain);
       if (unfinished) run?.unfinished.add(unfinished);
@@ -529,6 +532,8 @@ interface Run {
   unfinished: Set<string>;
   /** Since when it's plain that Compose won't name them, if it hasn't: since it attached to them, or its output can't be seen. */
   unnamedSince?: number;
+  /** Whether it has named one since it attached to them. */
+  attached?: boolean;
   /** The containers it was ready with. */
   readyWith?: Set<string>;
   /** Whether the port shown for it is known to be its own. */
@@ -1126,8 +1131,11 @@ async function containersFor(svc: Service, { told: [port], outside }: Expected, 
   // If another program runs the command, Compose is asked without the variables that one sets, maybe about another project.
   // So it can't say whose container has the port of a port rule. The command's own output can.
   const its = port && up.wrapped ? null : await containersOf(svc);
-  // A terminal outside Auxin can set some too, but its output can't be seen. So what Compose lists there counts if it has the port.
-  if (!port || (its && (!outside || Object.values(its).some((container) => hasPort(container, port))))) return { containers: its, disputed: false };
+  // Compose only lists what the last "up" names, not what those services depend on, nor what another "up" in the line
+  // has started. And a terminal outside Auxin can set some variables too. So then it only counts if it has the port.
+  const listsAll = !outside && !up.services.length && composeUps(svc.command).length < 2;
+  const mayHavePort = (container: Container) => hasPort(container, port) || (!outside && !container.ports);
+  if (!port || (its && (listsAll || Object.values(its).some(mayHavePort)))) return { containers: its, disputed: false };
   // Docker still knows which container has that port, but not whose it is.
   const all = await containersOn(port, svc);
   if (!all) return { containers: null, disputed: !before }; // one that is open before the start isn't its own
@@ -1143,19 +1151,18 @@ async function containersFor(svc: Service, { told: [port], outside }: Expected, 
   const own = Object.entries(all).filter(([container]) => isIts(container));
   // One that was left running is up at once, while the command may still fail over another, such as a job.
   if (isLive(r) && upFor(r) < ALIVE_MS) own.forEach(([, container]) => (container.state = "down"));
-  const disputed = own.length < Object.keys(all).length && (before || !run || !hasNamedAll(run, svc, port));
+  // Before the start Compose has named none, but it may know that the one on that port is of another project.
+  const known = async () => (before ? await isNoneOfIts(port, svc) : !!run && hasNamedAll(run, svc, port));
+  const disputed = own.length < Object.keys(all).length && !(await known());
   return { containers: Object.fromEntries(own), disputed };
 }
 
-/**
- * Whether Compose has named all of a service's containers that run, so that one it hasn't named is someone else's. It
- * does so before it starts any.
- */
+/** Whether it's known by now which containers are a service's own, so that another one that has its port is someone else's. */
 function hasNamedAll(run: Run, { id, command }: Service, port: number): boolean {
   if (!run.containers.size || run.unfinished.size) return false;
-  // Of two "up" in a line, the first may have named these, while the last has yet to begin, or failed before it named any.
-  // It got further if Docker wouldn't give it the port, or if all went well.
-  return composeUps(command).length < 2 || run.taken.has(port) || (get().runtime[id]?.status === "exited" && !/[;|]/.test(command));
+  // Docker wouldn't give it the port.
+  if (run.taken.has(port)) return true;
+  return upHasNamedAll(command, { finished: get().runtime[id]?.status === "exited", attached: !!run.attached });
 }
 
 let tick: Promise<unknown> | undefined;

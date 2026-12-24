@@ -48,6 +48,9 @@ const CHANGES_SHELL = /(?:^|[;&|({"']|\b(?:then|do|else)\s)\s*(?:cd|pushd|export
 const TAKES_VALUE =
   /^(-[cfpt]|--(context|config|file|project-name|project-directory|profile|env-file|ansi|progress|parallel|scale|timeout|attach|no-attach|exit-code-from|pull|wait-timeout))$/;
 
+/** Between the commands in a line. */
+const SEPARATOR = /&&|\|\|?|;/;
+
 /** Of two in a line, the last: the first has done its work when that begins. */
 export function composeUp(cmd: string): ComposeUp | null {
   return composeUps(cmd).pop() ?? null;
@@ -57,7 +60,7 @@ export function composeUp(cmd: string): ComposeUp | null {
 export function composeUps(cmd: string): ComposeUp[] {
   const unquoted = (s: string) => s.replace(/["']/g, "");
   const ups: ComposeUp[] = [];
-  for (const part of runsContainers(cmd) ? cmd.split(/&&|\|\|?|;/) : []) {
+  for (const part of runsContainers(cmd) ? cmd.split(SEPARATOR) : []) {
     const found = /^(.*?)\b((?:docker|podman)(?:-compose)?)\s(.*)/.exec(part.replace(/[(){}]|\s[\d&]*>.*/g, " "));
     if (!found) continue;
     const [, before, program, rest] = found;
@@ -73,6 +76,36 @@ export function composeUps(cmd: string): ComposeUp[] {
     ups.push({ command: [program, ...args.slice(0, verb)], services: services.map((i) => args[i]), env, wrapped });
   }
   return ups;
+}
+
+/**
+ * Whether the last "up" in a line has named its containers, when the output names some. It names those that run before
+ * it starts any, so another one that has its port is someone else's. But the names may also come from something before it,
+ * such as "docker compose run migrate", while the "up" has yet to begin, or failed before it named any. `attached`:
+ * whether some came after "Attaching to".
+ */
+export function upHasNamedAll(cmd: string, { finished, attached }: { finished: boolean; attached: boolean }): boolean {
+  const parts = cmd.split(SEPARATOR);
+  const isUp = (part: string) => composeUps(part).length > 0;
+  const last = parts.map(isUp).lastIndexOf(true);
+  // "start" doesn't name those that run already.
+  if (parts.some((part) => /\b(docker|podman)(-compose)?\s.*\bstart\b/.test(part))) return false;
+  // If all went well, each "up" has named its own, unless that was hidden.
+  if (finished && !/[;|>]|progress/i.test(cmd)) return true;
+  // What comes after "&&" only runs once the "up" has done its work.
+  const others = parts.filter((_, i) => i < last || (i > last && /;|\|\|/.test(cmd)));
+  if (others.every(startsNothing)) return true;
+  const attaches = (part: string) => isUp(part) && !/\sup\b.*\s(-\w*d|--detach|--wait)/.test(part);
+  // A script could run anything, also an "up" that attaches.
+  const known = (part: string) => startsNothing(part) || /\b(docker|podman)(-compose|\s.*\bcompose)\s/.test(part);
+  return attached && attaches(parts[last]) && others.every((part) => known(part) && !attaches(part));
+}
+
+/** Whether a command in a line can't start containers, nor have Compose name any: "cd infra", "docker compose pull". */
+function startsNothing(part: string): boolean {
+  // Not "make docker" or "./docker/seed.sh".
+  if (/\b(docker|podman)(-compose)?\s+\S/.test(part)) return !/\s(up|start|run|restart|scale|watch)\b|\bcompose\b.*\screate\b/.test(part);
+  return CHANGES_SHELL.test(part) || /^\s*(true|test|\[|echo|sleep|mkdir|cp|rm)(\s|$)/.test(part);
 }
 
 /** Where a compose command has its service, by its port rule. A container's log only names the port it has inside. */
@@ -126,13 +159,25 @@ export async function openPorts(): Promise<number[]> {
 }
 
 /** The containers that a service starts with compose. Null if that can't be told, undefined for other services. */
-export async function containersOf({ command, cwd, env }: Service): Promise<Containers | null | undefined> {
-  const up = composeUp(command);
-  if (!up) return undefined;
+export async function containersOf(svc: Service): Promise<Containers | null | undefined> {
+  const up = composeUp(svc.command);
+  return up ? askCompose(svc, up) : undefined;
+}
+
+/** The containers of the services that a compose command names, or of its whole project. Null if Compose can't say. */
+async function askCompose({ command, cwd, env }: Service, up: ComposeUp, project = false): Promise<Containers | null> {
   // What a shell makes of these is beyond us.
   const forShell = [...up.command, ...up.env.map(([, value]) => value)].some((word) => /[$`*\\]|^~/.test(word));
   if (forShell || CHANGES_SHELL.test(command) || /\bpodman\b/.test(command)) return null;
-  return api.composeContainers(cwd, up.command, up.services, [...env, ...up.env]).catch(() => null);
+  // What a named service depends on can be of a profile that is only active with it.
+  const [asked, services] = project ? [[...up.command, "--profile", "*"], []] : [up.command, up.services];
+  return api.composeContainers(cwd, asked, services, [...env, ...up.env]).catch(() => null);
+}
+
+/** Whether Compose knows that a port isn't that of any container that a service's command can start. */
+export async function isNoneOfIts(port: number, svc: Service): Promise<boolean> {
+  const projects = await Promise.all(composeUps(svc.command).map((up) => (up.wrapped ? null : askCompose(svc, up, true))));
+  return projects.every((its) => its && Object.values(its).every((container) => container.ports && !hasPort(container, port)));
 }
 
 export function hasPort({ ports }: Container, port: number): boolean {

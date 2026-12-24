@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { composeUp, composeUps } from "./ports";
+import { composeUp, composeUps, upHasNamedAll } from "./ports";
 
 describe("composeUp", () => {
   it("finds which files, project and Docker a command goes by, and the services it names", () => {
@@ -61,5 +61,67 @@ describe("composeUp", () => {
     ]) {
       expect(composeUp(cmd), cmd).toBeNull();
     }
+  });
+});
+
+describe("upHasNamedAll", () => {
+  /** What there is to go by, apart from the names: nothing, that all went well, or that one was named after "Attaching to". */
+  const STAGES = [
+    { finished: false, attached: false },
+    { finished: true, attached: false },
+    { finished: false, attached: true },
+  ];
+  const table = (commands: [string, boolean, boolean, boolean][]) => {
+    for (const [cmd, ...told] of commands)
+      expect(
+        STAGES.map((stage) => upHasNamedAll(cmd, stage)),
+        cmd,
+      ).toEqual(told);
+  };
+
+  it("takes the names for those of the only command that gives any", () => {
+    table([
+      ["docker compose up", true, true, true],
+      ["cd infra && docker compose up -d", true, true, true],
+      ['sh -c "cd infra && docker compose up"', true, true, true],
+      ["set -a; . ./dev.env; docker compose up", true, true, true],
+      ["dotenv -- docker compose up", true, true, true],
+      ["cd infra && docker compose down && docker compose pull && docker compose up", true, true, true],
+      ["docker network create shop 2> /dev/null || true; docker compose up -d", true, true, true],
+      ["mkdir -p data && [ -f .env ] || cp .env.example .env; docker compose up", true, true, true],
+      ["cd infra && docker compose up 2>&1 | tee up.log", true, true, true],
+      // What follows only runs once that has worked.
+      ["cd infra && docker compose up -d && docker compose run --rm migrate", true, true, true],
+      ["cd infra && docker compose up -d && ./wait.sh && docker compose logs -f", true, true, true],
+      ["cd infra && docker compose up; docker compose down", true, true, true],
+    ]);
+  });
+
+  it("doesn't if something else in the line may give some", () => {
+    table([
+      ["cd infra && docker compose up -d cache && docker compose up -d db", false, true, false],
+      ["cd infra && docker compose up -d && cd ../app && docker compose up", false, true, true],
+      ["cd infra && docker compose up migrate && docker compose up", false, true, false],
+      ["cd infra && docker compose run --rm migrate && docker compose up -d", false, true, false],
+      ["cd infra && docker compose run --rm migrate && docker compose up", false, true, true],
+      ["cd infra && docker-compose restart cache && docker-compose up", false, true, true],
+      ["cd infra && docker compose create && docker compose up --wait", false, true, false],
+      ["make migrate && docker compose up", false, true, false],
+      ["make docker && docker compose up", false, true, false],
+      ["./docker/seed.sh && docker compose up", false, true, false],
+      ["npm run docker:compose:seed && docker compose up", false, true, false],
+      ["npm run build && docker compose up -d", false, true, false],
+      ["cd infra; docker compose up -d; docker compose run --rm migrate", false, false, false],
+      ["cd infra && docker compose up -d || docker compose up -d --build", false, false, false],
+    ]);
+  });
+
+  it("doesn't if one of them doesn't name all that run", () => {
+    table([
+      ["cd infra && docker compose start", false, false, false],
+      ["cd infra && docker compose start db && docker compose up -d cache", false, false, false],
+      ["cd infra && docker compose --progress quiet up -d db && docker compose up -d cache", false, false, false],
+      ["cd infra && docker compose up -d db 2> up.log && docker compose up -d cache", false, false, false],
+    ]);
   });
 });
