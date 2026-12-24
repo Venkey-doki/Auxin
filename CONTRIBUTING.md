@@ -2,7 +2,7 @@
 
 ## Set up
 
-Requirements: Rust (stable), Node 20+, and on macOS the Xcode Command Line Tools. `npm test` also needs `python3`, which those tools include.
+Requirements: Rust (stable), Node 22.12 or newer, and on macOS the Xcode Command Line Tools. `npm test` also needs `python3`, which those tools include.
 
 ```bash
 npm install          # also installs the git hooks (lefthook)

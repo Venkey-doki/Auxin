@@ -49,10 +49,10 @@ const STEPS: Record<OS, { title: string; body: ReactNode; cmd?: string[] }[]> = 
 };
 
 const PREREQS: Record<OS, string> = {
-  mac: "Xcode Command Line Tools (xcode-select --install), Rust (rustup.rs) and Node 20 or newer.",
-  windows: "Microsoft C++ Build Tools with the Desktop development with C++ workload, Rust (rustup.rs) and Node 20 or newer.",
+  mac: "Xcode Command Line Tools (xcode-select --install), Rust (rustup.rs) and Node 22.12 or newer.",
+  windows: "Microsoft C++ Build Tools with the Desktop development with C++ workload, Rust (rustup.rs) and Node 22.12 or newer.",
   linux:
-    "Rust (rustup.rs), Node 20 or newer, and the WebKitGTK packages: libwebkit2gtk-4.1-dev, libxdo-dev, libssl-dev, libayatana-appindicator3-dev, librsvg2-dev.",
+    "Rust (rustup.rs), Node 22.12 or newer, and the WebKitGTK packages: libwebkit2gtk-4.1-dev, libxdo-dev, libssl-dev, libayatana-appindicator3-dev, librsvg2-dev.",
 };
 
 export function Download() {

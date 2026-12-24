@@ -28,7 +28,7 @@ function installLines(rel: ReleaseState, os: OS | null): Line[] {
   if (!rel || !file || !os)
     return [
       { kind: "c", text: rel ? `# Auxin ${rel.version}: pick your file on the download page` : "# no release published yet. Build it from source" },
-      ...(rel ? [] : [{ kind: "c" as const, text: "# (needs Rust and Node 20+):" }, ...SOURCE_COMMANDS.map((text) => ({ kind: "cmd" as const, text }))]),
+      ...(rel ? [] : [{ kind: "c" as const, text: "# (needs Rust and Node 22.12+):" }, ...SOURCE_COMMANDS.map((text) => ({ kind: "cmd" as const, text }))]),
     ];
   const head: Line = { kind: "c", text: `# Auxin ${rel.version} for ${OS_NAME[os]}, ${file.label} (${formatSize(file.asset.size)})` };
   if (os === "mac")

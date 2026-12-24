@@ -1,6 +1,6 @@
 # Flows — implementation spec
 
-Status: **implemented (all phases, 2026-10-24)**; differences from this draft are listed in §13 · 2026-10-24 · design reference: the `?prototype=flows` prototype (`src/prototype/`).
+Status: **implemented (all phases, 2026-10-24)**; differences from this draft are listed in §13.
 
 ## 1. What a flow is
 
@@ -180,7 +180,7 @@ Each run is saved as a version 2 record: status and timing per request; the requ
 
 **Trends.** Run history opens with a trends table: for the whole run and each request, a sparkline of its time in each saved run (oldest on the left, red dots for failed runs, the latest run highlighted; hover a point for the run's time and date), the median (p50) and 95th percentile (p95), and how many runs failed out of those that sent it. Runs that skipped a request leave a gap. Stopped runs leave a gap in the whole-run row, since their time is when Stop was pressed. It's computed from the saved records; nothing extra is stored.
 
-**Running in another environment.** With more than one environment, the arrow next to *Run flow* runs the flow once in another one without changing the one picked in the top bar. Variables, secrets, service URLs, brokers and network rules all come from that environment; the run summary and its history record name it.
+**Running in another environment.** With more than one environment, the arrow next to *Run flow* runs the flow once in another one without changing the one picked in the top bar. Variables, secrets, service URLs and network rules all come from that environment; the run summary and its history record name it.
 
 **Switching workspaces.** Each workspace keeps its flows, results, runs and map while you're in another one, and the request you had open in each flow. A run still going when you switch keeps running and saves its history to its own workspace; its log trace and spans are skipped unless you're back by the time a request's log lines are matched, and collecting spans for earlier requests stops, since the logs and spans on screen belong to the workspace you switched to.
 
@@ -256,7 +256,7 @@ During tracing (§5), if a request id Auxin sent to A shows up in B's logs, that
 
 ### 4.4 Connection sampling (phase 4b, optional)
 
-While a flow runs, Auxin runs `lsof -a -p <pid> -iTCP -sTCP:ESTABLISHED -n -P` every 250 ms on each flow service's process group (`netstat`/`Get-NetTCPConnection` on Windows). A connection from A's process to B's port is strong, language-agnostic evidence: `source: "connection"`.
+While a flow runs on macOS or Linux, Auxin runs `lsof -nP -a -iTCP -sTCP:ESTABLISHED -g <process groups>` every 250 ms for the flow's services. On Windows nothing is sampled. A connection from A's process to B's port is strong, language-agnostic evidence: `source: "connection"`.
 
 ### 4.5 Rules
 
@@ -268,7 +268,7 @@ While a flow runs, Auxin runs `lsof -a -p <pid> -iTCP -sTCP:ESTABLISHED -n -P` e
 
 ### 5.0 OpenTelemetry spans (when services send them)
 
-Auxin has a built-in OTLP/HTTP trace receiver on `127.0.0.1:4318` (traces only; metrics and logs are accepted and dropped). It takes `application/x-protobuf` and `application/json` bodies only, and refuses any request with an `Origin` header, so a web page in your browser can't post spans to it. If another program already has 4318 (say your own Jaeger or collector), it uses `4319`, and only services Auxin starts reach it.
+Auxin has a built-in OTLP/HTTP trace receiver on `127.0.0.1:4318` (traces only; metrics and logs are accepted and dropped). It takes `application/x-protobuf` and `application/json` bodies only, and refuses any request with an `Origin` header, so a web page in your browser can't post spans to it. A batch of traces over 8 MB, counted unzipped, is refused whole with a 413, and Auxin shows nothing of it. If another program already has 4318 (say your own Jaeger or collector), it uses `4319`, and only services Auxin starts reach it.
 
 - **No code change for services that already use an OpenTelemetry SDK.** Auxin detects one from the service's dependencies (`@opentelemetry/*`, `opentelemetry` in Python requirements, `go.opentelemetry.io`, `io.opentelemetry`, .NET `OpenTelemetry`). When it starts such a service it sets `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:<port>`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, `OTEL_SERVICE_NAME=<service name>` and `OTEL_BSP_SCHEDULE_DELAY=200` (finished spans are sent within 200 ms instead of the usual 5 s); variables set on the service in Auxin win. If the service has a proxy set (`HTTP_PROXY` or `ALL_PROXY`), Auxin adds `127.0.0.1` to its `NO_PROXY`, because Python and others would send its traces to the proxy instead. Most `.env` loaders (dotenv, python-dotenv) leave variables that are already set alone, so Auxin's would win over the `.env`. To avoid that, Auxin reads the service's `.env`, `.env.local` and `.env.development` (unless it is a named pipe, as some secret managers provide it, which would make Auxin wait for them): a service whose file sets `OTEL_EXPORTER_OTLP_ENDPOINT` (or `…_TRACES_ENDPOINT`) starts with the switch off, an `OTEL_SERVICE_NAME` there is passed on unchanged and used to match its spans, and an `OTEL_BSP_SCHEDULE_DELAY` there is passed on unchanged too. A per-service switch (*Send OpenTelemetry traces to Auxin*) turns this on or off; it can also be turned on for a service Auxin didn't detect.
 - **The Langfuse SDK, without a Langfuse server.** A service that depends on it (`langfuse` or `@langfuse/*` in `package.json`, `langfuse` in Python requirements) gets a switch, *Receive Langfuse traces in Auxin*, off by default. When on, Auxin starts the service with `LANGFUSE_BASE_URL`, `LANGFUSE_HOST` and `LANGFUSE_BASEURL` set to its receiver (SDK versions differ in which one they read, and one that finds none sends to Langfuse's cloud), placeholder keys, `OTEL_SERVICE_NAME` and `OTEL_BSP_SCHEDULE_DELAY=200`. The SDK then posts traces to `/api/public/otel/v1/traces`. A service with its own Langfuse key (in its `.env` files, your shell or its variables in Auxin), or with a Langfuse address set in Auxin, never gets this switch, only the next one; Auxin checks only that a key exists. Its `.env` files are the three above. A Python service without a `.env` of its own also has the nearest one in the folders above it, such as the root of a monorepo, because `load_dotenv()` finds it there. Python SDK 2 and the old `langfuse` npm package use a format Auxin doesn't read.
@@ -358,12 +358,11 @@ Each line in the window gets the best of three tiers:
 | 2 | contains a correlation value (see below) | **value**, highlighted |
 | 3 | no match, but in the window and from a flow service | **nearby**, hidden behind "Show nearby lines (N)" |
 
-Correlation values are values ≥ 6 characters taken from:
-- the request URL path and query,
-- the request body and response body: UUIDs, hex/base62 ids, integers with ≥ 5 digits, and every `extract` value,
-- any field named `id`, `*Id`, `*_id` or `uuid`.
+Correlation values have no spaces in them and are taken from:
+- the request URL's path and query, the request and response bodies if they are JSON, and every `extract` value: UUIDs, numbers, and ids that mix letters and digits, from 6 characters on,
+- query parameters and JSON fields named `id`, `*Id`, `*_id`, `uuid` or `guid`: any value from 4 characters on, except the port of a service.
 
-Common words and numbers are excluded: status codes, ports, the years 2000–2099, `true`/`false`.
+So plain words, status codes and years don't count, unless a field named like an id has them.
 
 The trace footer lists what actually matched ("Matched by: x-request-id aux-7f3a91 · jobId 8f2c1e"), so you can see why each line is there.
 
@@ -391,7 +390,7 @@ Requests are sent from **Rust**, not from the webview's `fetch`. That means:
 
 **Command:** `step_exec({ kind: "http", …req }) → { kind: "http", …response }`, cancelled with `step_cancel(id)`. Every step kind goes through these two commands.
 
-- **Library:** `reqwest` (rustls, gzip/brotli, HTTP/1.1 + HTTP/2) on the Tauri async runtime.
+- **Library:** `reqwest` (rustls, gzip/brotli, HTTP/1.1 only) on the Tauri async runtime.
 - **Request:**
   - method, url, headers, and a body as text, base64 or a file path (read by Rust)
   - `timeoutMs` (default 30 s)
@@ -403,10 +402,10 @@ Requests are sent from **Rust**, not from the webview's `fetch`. That means:
   - body as UTF-8 text when possible, else base64 with the content-type
   - size
   - timings: time to response headers ("first byte") and total. A DNS/connect/TLS breakdown would need a custom connector, so it's deferred.
-- **Large bodies:** responses over 10 MB are truncated in the UI with "Save full response…".
+- **Large bodies:** of a response over 10 MB, the UI shows the first 10 MB. *Show full response in Finder* (or the file manager of your system) shows the file that has all of it.
 - **Cancel:** `step_cancel(id)` aborts an in-flight request; Stop cancels every request in flight, including all of a parallel block's. A cancel that arrives before its request reaches the backend is remembered, so the request is never sent (`steps.rs`, `INFLIGHT`).
 - **Network rules:** the environment's `network` (§2.2) is sent with each request and enforced in Rust (`netpolicy.rs`).
-- **Content types:** JSON is pretty-printed with syntax colour (prototype), with copy/collapse/search. Other types show as text. Images and PDFs show a preview, or "binary, N KB" with a save button.
+- **Content types:** JSON shows indented and in colour (over 200,000 characters without colour), other text as it came, and images as pictures, except SVG, which is text. Of anything else, such as a PDF, only the type and size show. A button copies a text body.
 
 **curl:**
 - Import uses `src/lib/curl.ts`, already built and tested. It recovers from unclosed quotes and warns about missing tokens, and about a body that is in a file (`-d @file`), which it doesn't read. As in curl, `-H 'Name:'` leaves a header out and `-H 'Name;'` sends it without a value.
@@ -462,7 +461,7 @@ The app does the work in its window, also when nobody sees that. macOS would hol
   - `src/flows/journey.ts`, `JourneyView.tsx`: a request's spans as plain steps (§5.0)
   - `src/flows/ai.ts`, `AiDetail.tsx`: what AI SDKs say in spans, and how a step shows it (§5.0)
   - `src/flows/path.ts`: a request's way over the flow's map
-  - `src/flows/*.tsx`: UI, promoted from `src/prototype/`, which is then deleted
+  - `src/flows/*.tsx`: UI
 - **Tests:**
   - Rust unit tests for `http_send` against a local test server, plus `deps` against fixture folders
   - Vitest (new dev dependency) for `vars`, `trace` and `curl`
@@ -518,4 +517,5 @@ Each can come later without changing the file format; `version` is bumped if it 
 - **Not done:**
   - the per-file mtime cache for the static scan (scans are fast without it);
   - Windows connection sampling (returns nothing for now);
+  - in the response viewer: search, folding, saving a body to a file, and a preview of PDFs;
   - a DNS/connect/TLS timing breakdown.

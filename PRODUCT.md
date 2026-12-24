@@ -6,7 +6,7 @@
 
 web
 
-(Rendered inside a Tauri desktop shell. macOS is the only target today; the product is meant to launch publicly later, so nothing should assume a single machine, a single user's folder layout, or macOS-only behavior where a portable choice costs nothing.)
+(Rendered inside a Tauri desktop shell, on macOS, Windows and Linux. The product is meant to launch publicly later, so nothing should assume a single machine, a single user's folder layout, or one system's behavior where a portable choice costs nothing.)
 
 ## Stack
 
@@ -36,7 +36,7 @@ Zero-config start: Auxin reads the folder itself (package.json scripts, Python e
 - **Custom command** per service overrides the detected one; cwd and env vars are editable.
 - **Python virtualenvs** found in a service folder are activated automatically; per-service toggle to turn this off.
 - **Groups**: user-made collections of services whose logs/terminals are shown together in one view.
-- **Flows** (redefined 2026-10-24; launching a set of services is what groups do): a flow is an ordered chain of HTTP requests against the running services. Later steps reuse values from earlier responses (e.g. `{{step1.body.jobId}}`), steps can poll until a condition holds, and simple checks assert on status/body. A step can be written as a form or pasted as curl. Running a flow shows each response and **traces** the request through the services: a service map with the hops lit in order, plus a time-ordered timeline of the matching log lines from every service. The services in a flow and the direction requests travel between them are auto-detected (from config/env URLs, code, and observed traffic), then editable.
+- **Flows** (redefined 2026-10-24; launching a set of services is what groups do): a flow is an ordered chain of HTTP requests against the running services. Later steps reuse values from earlier responses (e.g. `{{jobId}}`, extracted from `body.jobId`), steps can poll until a condition holds, and simple checks assert on status/body. A step can be written as a form or pasted as curl. Running a flow shows each response and **traces** the request through the services: a service map with the hops lit in order, plus a time-ordered timeline of the matching log lines from every service. The services in a flow and the direction requests travel between them are auto-detected (from config/env URLs, code, and observed traffic), then editable.
 - Flows must work for any project type and protocol shape the user brings (REST/JSON first; any language or framework on the service side), with no instrumentation required in the services. Flows are saved as files in the workspace (`.auxin/flows/*.json`) so teams can share them through git.
 - Child processes must never outlive the app: quitting Auxin stops everything it started, also what a service left running when it ended. Only daemons and containers that detach on purpose go on.
 - Terminology: *workspace*, *service*, *group*, *flow*, *command*.
