@@ -443,6 +443,8 @@ Additions beyond the prototype:
 - Secrets of the environment, and values extracted into token-like variables, are hidden in the journeys and the failed work too.
 - The exit code is 0 when the flow passed, 1 when it failed or was stopped, and 2 when it couldn't run: no such flow or environment, a variable without a value, a run under way, or Auxin closed. With `--wait` it is also 1 when work behind the responses failed or didn't finish, or when another workspace was opened before that was known. Without it a journey has no say, because a step that shows as failed may be tried again.
 
+The app does the work in its window, also when nobody sees that. macOS would hold back a page's timers then, for 17 s after a short while and for minutes later on, and with them every start and wait. So `backgroundThrottling` in `tauri.conf.json` is off, which takes macOS 14. Timers in a hidden window still go once a second at most.
+
 ## 8. Code layout
 
 - **Rust** (`src-tauri/src/`):
