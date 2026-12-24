@@ -393,10 +393,17 @@ describe("the journey of a request without a response", () => {
 });
 
 describe("the curl command", () => {
-  const command = (body: Partial<FlowStep["body"]>, headers: FlowStep["headers"] = []) => {
-    const sent: FlowStep = { ...step, headers, body: { kind: "none", text: "", form: [], file: "", ...body } };
+  const command = (
+    body: Partial<FlowStep["body"]>,
+    headers: FlowStep["headers"] = [],
+    { url = step.url, extracted = {} }: { url?: string; extracted?: Record<string, string> } = {},
+  ) => {
+    const sent: FlowStep = { ...step, url, headers, body: { kind: "none", text: "", form: [], file: "", ...body } };
     mount({ res }, { ...doc, steps: [sent] });
-    useFlows.setState({ envs: { local: { ...parseEnv("local"), vars: { plan: "pro" }, secrets: { pin: "1234" } } } });
+    useFlows.setState({
+      envs: { local: { ...parseEnv("local"), vars: { plan: "pro" }, secrets: { pin: "1234" } } },
+      extracted: { [doc.path]: extracted },
+    });
     act(() => root.render(<StepDetail doc={doc} step={sent} locked={false} onRemove={() => undefined} />));
     tab("curl");
     return host.querySelector("pre")!.textContent;
@@ -420,6 +427,46 @@ describe("the curl command", () => {
   it("sends no content type when Auxin sends none, and no header without a name", () => {
     const shown = command({ kind: "text", text: "hello" }, [{ key: " ", value: "x" }]);
     expect(shown).toBe("curl -X POST 'http://localhost:4000/users' \\\n  -H 'Content-Type:' \\\n  --data-raw 'hello'");
+  });
+
+  const copy = async (button: string) => {
+    let copied = "";
+    vi.spyOn(navigator.clipboard, "writeText").mockImplementation(async (text) => void (copied = text));
+    await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent.trim() === button)!.click());
+    return copied;
+  };
+
+  it("keeps secrets and extracted tokens as placeholders until you ask for them", async () => {
+    const shown = command(
+      { kind: "json", text: '{"session":"{{sessionId}}","user":"{{userId}}"}' },
+      [{ key: "Authorization", value: "Bearer {{ accessToken }}" }],
+      // The secret's name was also used for a value taken from a response.
+      { url: "{{base}}/users?t={{pin}}", extracted: { accessToken: "eyJ-live", sessionId: "s-live", pin: "rotated", userId: "42" } },
+    );
+    expect(shown).toContain("'{{base}}/users?t={{pin}}'");
+    expect(shown).toContain("'Authorization: Bearer {{accessToken}}'");
+    expect(shown).toContain(`'{"session":"{{sessionId}}","user":"42"}'`);
+    expect(await copy("Copy as curl")).toBe(shown);
+
+    const full = await copy("Copy with secrets");
+    expect(full).toContain("'{{base}}/users?t=rotated'");
+    expect(full).toContain("'Authorization: Bearer eyJ-live'");
+    expect(full).toContain(`'{"session":"s-live","user":"42"}'`);
+  });
+
+  it("writes placeholders in a form as they are, and encodes the rest", async () => {
+    const form = [
+      { key: "pin", value: "{{pin}}" },
+      { key: "a b", value: "é&{{plan}}" },
+      // No request has filled this one in yet.
+      { key: "id", value: "{{ userId }}" },
+    ];
+    expect(command({ kind: "form", form })).toContain("--data-raw 'pin={{pin}}&a%20b=%C3%A9%26pro&id={{userId}}'");
+    expect(await copy("Copy with secrets")).toContain("--data-raw 'pin=1234&a%20b=%C3%A9%26pro&id={{userId}}'");
+  });
+
+  it("leaves text alone that only looks like an encoded placeholder", () => {
+    expect(command({ kind: "text", text: "%7B%7Bpin%7D%7D" })).toContain("--data-raw '%7B%7Bpin%7D%7D'");
   });
 });
 

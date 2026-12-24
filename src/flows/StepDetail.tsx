@@ -12,7 +12,7 @@ import { api } from "../lib/api";
 import { toCurl } from "../lib/curl";
 import { FILE_MANAGER, formatClock, isAbsolute, joinPath, pathInside, SERVICE_COLORS } from "../lib/util";
 import { selectServices, startService, toast, useStore } from "../state/store";
-import { prepareRequest } from "./engine";
+import { prepareRequest, SENSITIVE_KEY } from "./engine";
 import { JourneyView, type JourneyViewProps } from "./JourneyView";
 import { allSteps, CHECK_OPS, outsideWorkspace, type BodyKind, type Check, type CheckOp, type FlowDoc, type FlowStep } from "./model";
 import { formatBytes, formatMs, Json, KVTable, METHOD_COLOR, METHODS, Tabs, VarInput } from "./parts";
@@ -475,11 +475,17 @@ function CurlExport({ doc, step }: { doc: FlowDoc; step: FlowStep }) {
   const extracted = useFlows((s) => s.extracted[doc.path]);
   const src = varSources(doc, extracted);
   const root = useFlows((s) => s.root);
-  const named = Object.fromEntries(Object.keys(src.secrets).map((name) => [name, `{{${name}}}`]));
+  // What a run record hides too.
+  const secret = [...Object.keys(src.secrets), ...Object.keys(extracted ?? {}).filter((name) => SENSITIVE_KEY.test(name))];
   const build = (withSecrets: boolean) => {
-    const { method, url, headers, bodyText } = prepareRequest(step, withSecrets ? src : { ...src, secrets: named }, false);
+    const names = [...prepareRequest(step, src, false).missing, ...(withSecrets ? [] : secret)];
+    const kept = Object.fromEntries(names.map((name) => [name, `{{${name}}}`]));
+    const { method, url, headers, bodyText } = prepareRequest(step, { ...src, extra: { ...extracted, ...kept } }, false);
+    // A form's values are encoded, but its placeholders have to stay readable, also for a command that's pasted back.
+    const decode = (text: string, placeholder: string) => text.split(encodeURIComponent(placeholder)).join(placeholder);
+    const body = step.body.kind === "form" ? Object.values(kept).reduce(decode, bodyText) : bodyText;
     const file = (step.body.kind === "file" && step.body.file) || undefined;
-    return toCurl({ method, url, headers, body: bodyText, file: file && !isAbsolute(file) ? joinPath(root ?? "", file) : file });
+    return toCurl({ method, url, headers, body, file: file && !isAbsolute(file) ? joinPath(root ?? "", file) : file });
   };
   const copy = async (withSecrets: boolean) => {
     await navigator.clipboard?.writeText(build(withSecrets));
