@@ -172,7 +172,7 @@ export function FlowScreen({ path }: { path: string }) {
         <RunSummary doc={doc} />
         <span className="flex-1" />
         <select
-          className="h-7 flex-none rounded-md border border-line-strong bg-rail pr-7 pl-2.5 text-sm text-fg"
+          className="h-7 flex-none appearance-none rounded-md border border-line-strong bg-rail pr-7 pl-2.5 text-sm text-fg"
           aria-label="Environment"
           value={activeEnvName()}
           onChange={(e) => setActiveEnv(e.target.value)}

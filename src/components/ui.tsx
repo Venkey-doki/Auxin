@@ -1,7 +1,7 @@
 import clsx, { type ClassValue } from "clsx";
 import { Check, PanelLeftOpen } from "lucide-react";
 import { toggleSidebar, useStore } from "../state/store";
-import { MOD } from "../lib/util";
+import { isMac, MOD } from "../lib/util";
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 export const cx = (...c: ClassValue[]) => clsx(c);
@@ -153,8 +153,11 @@ export function Field({ label, htmlFor, hint, children }: { label: string; htmlF
 export function TopBar({ children }: { children: ReactNode }) {
   const collapsed = useStore((s) => s.sidebarCollapsed);
   return (
-    // With the sidebar hidden, leave room for the window's traffic lights.
-    <div data-tauri-drag-region className={cx("flex h-[52px] flex-none items-center gap-3 border-b border-line pr-4", collapsed ? "pl-[84px]" : "pl-5")}>
+    // With the sidebar hidden, leave room for a Mac window's traffic lights.
+    <div
+      data-tauri-drag-region
+      className={cx("flex h-[52px] flex-none items-center gap-3 border-b border-line pr-4", collapsed && isMac ? "pl-[84px]" : "pl-5")}
+    >
       {collapsed && (
         <IconButton label={`Show sidebar (${MOD}B)`} onClick={toggleSidebar} className="-ml-1">
           <PanelLeftOpen />

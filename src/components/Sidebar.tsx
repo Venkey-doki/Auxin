@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { Service, View } from "../lib/types";
-import { MOD, SERVICE_COLORS, shortPath } from "../lib/util";
+import { isMac, MOD, SERVICE_COLORS, shortPath } from "../lib/util";
 import {
   activeWorkspace,
   addManualService,
@@ -75,8 +75,8 @@ export function Sidebar() {
 
   return (
     <aside className="flex min-h-0 flex-col border-r border-line bg-rail">
-      {/* Left padding clears the window's traffic lights. */}
-      <div data-tauri-drag-region className="flex h-[52px] flex-none items-center gap-2 pr-1.5 pl-[84px]">
+      {/* On a Mac, left padding clears the window's traffic lights. */}
+      <div data-tauri-drag-region className={cx("flex h-[52px] flex-none items-center gap-2 pr-1.5", isMac ? "pl-[84px]" : "pl-4")}>
         <span data-tauri-drag-region className="flex-1 font-mono text-sm font-semibold tracking-[0.2em] text-fg-3 uppercase">
           auxin
         </span>

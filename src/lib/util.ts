@@ -79,7 +79,7 @@ export function formatClock(ts: number): string {
 }
 
 export function shortPath(path: string): string {
-  return path.replace(/^\/Users\/[^/]+/, "~");
+  return path.replace(/^\/(Users|home)\/[^/]+/, "~");
 }
 
 export function basename(path: string): string {
@@ -88,4 +88,6 @@ export function basename(path: string): string {
 
 export const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
 export const isWindows = typeof navigator !== "undefined" && /^Win/i.test(navigator.platform);
-export const MOD = isMac ? "⌘" : "Ctrl";
+/** What comes before a shortcut's key. */
+export const MOD = isMac ? "⌘" : "Ctrl+";
+export const FILE_MANAGER = isMac ? "Finder" : isWindows ? "File Explorer" : "file manager";

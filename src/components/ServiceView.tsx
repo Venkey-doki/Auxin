@@ -3,7 +3,7 @@ import { Check, Code2, EyeOff, FolderSearch, Plus, RotateCcw, Save, Trash2, X } 
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
 import type { Service } from "../lib/types";
-import { SERVICE_COLORS, shortPath } from "../lib/util";
+import { FILE_MANAGER, SERVICE_COLORS, shortPath } from "../lib/util";
 import {
   activeWorkspace,
   canShowLive,
@@ -49,7 +49,7 @@ export function ServiceView({ id }: { id: string }) {
         <IconButton label="Open in VS Code" onClick={() => api.openInEditor(service.path).catch((e) => toast("error", "Couldn't open editor", String(e)))}>
           <Code2 />
         </IconButton>
-        <IconButton label="Reveal in Finder" onClick={() => void revealItemInDir(service.path)}>
+        <IconButton label={`Reveal in ${FILE_MANAGER}`} onClick={() => void revealItemInDir(service.path)}>
           <FolderSearch />
         </IconButton>
       </TopBar>
