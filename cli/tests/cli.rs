@@ -412,6 +412,7 @@ mod with_the_app {
     fn status_names_in_one_line_what_runs_outside_the_open_workspace() {
         let db = json!({ "id": "/b/db", "name": "db", "status": "running", "workspace": "billing" });
         let old = json!({ "id": "/s/old", "name": "old", "status": "stopping", "workspace": null });
+        let in_terminal = |workspace: Value| json!({ "id": "/b/api", "name": "api", "status": "running", "external": true, "workspace": workspace });
         let shop = json!({ "name": "shop", "root": "/s" });
         let web = json!({ "id": "/s/web", "name": "web", "status": "stopped" });
         for (status, end) in [
@@ -420,6 +421,11 @@ mod with_the_app {
                 "GROUPS\nweb      stopped  -     -       -\n\nAlso running: db (workspace billing), old.\n",
             ),
             (json!({ "workspace": shop, "alsoRunning": [db] }), "No services found here.\n\nAlso running: db (workspace billing).\n"),
+            // `down` leaves these alone, so it says why they're still there after it.
+            (
+                json!({ "workspace": shop, "alsoRunning": [in_terminal("billing".into()), in_terminal(Value::Null)] }),
+                "\n\nAlso running: api (workspace billing, outside Auxin), api (outside Auxin).\n",
+            ),
             (json!({ "workspace": null, "alsoRunning": [old] }), "No workspace is open in Auxin.\n\nAlso running: old.\n"),
             (json!({ "workspace": shop, "services": [web], "alsoRunning": [] }), "\nweb      stopped  -     -       -\n"),
             // An older app says nothing about it.

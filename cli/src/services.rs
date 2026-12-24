@@ -135,10 +135,12 @@ pub fn status(as_json: bool) -> Result<(), Error> {
     out.line(&format!("\nAlso running: {}.", others.join(", ")))
 }
 
-/// Named as `auxin down` does.
+/// Named as `auxin down` does. One that runs outside Auxin says so, as `down` leaves it alone.
 fn unlisted(Unlisted { service, workspace }: &Unlisted) -> String {
-    let from = workspace.as_ref().map(|workspace| format!(" (workspace {})", plain(workspace)));
-    plain(&service.name) + &from.unwrap_or_default()
+    let from = workspace.as_ref().map(|workspace| format!("workspace {}", plain(workspace)));
+    let outside = service.external.then(|| "outside Auxin".to_string());
+    let notes: Vec<String> = from.into_iter().chain(outside).collect();
+    plain(&service.name) + &if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) }
 }
 
 fn open_workspace(status: &Status, out: &mut Out<Stdout>) -> Result<(), Error> {
