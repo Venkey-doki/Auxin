@@ -1195,15 +1195,16 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let said = |log: &str| std::fs::read_to_string(folder.path().join(log)).unwrap_or_default();
         // One of two programs fails, and with it the shell. The other goes on.
-        let start = |log: &str, on_stop: &str| {
-            let left = format!(r#"sh -c 'sleep 30 & trap "{on_stop}" TERM; echo ready >> {log}; wait; wait'"#);
-            let command = format!("{left} & until [ -s {log} ]; do sleep 0.05; done; exit 1");
+        let start = |log: &str, other: &str| {
+            let command = format!("sh -c '{other}' & until [ -s {log} ]; do sleep 0.05; done; exit 1");
             let pid = manager.start(StartSpec { id: "s".into(), command, cwd: folder.path().to_string_lossy().into(), ..Default::default() }).unwrap();
             wait_until("end", || manager.running().is_empty());
             pid
         };
-        let tidy = |log: &str| format!("echo told >> {log}; sleep 1; echo cleaned up >> {log}; exit");
-        let left = [start("first", &tidy("first")), start("second", &tidy("second")), start("deaf", "")];
+        let tidy = |log: &str| format!(r#"sleep 30 & trap "echo told >> {log}; sleep 1; echo cleaned up >> {log}; exit" TERM; echo ready >> {log}; wait"#);
+        // What this one starts ignores it as well.
+        let deaf = r#"trap "" TERM; echo ready >> deaf; sleep 30; true"#;
+        let left = [start("first", &tidy("first")), start("second", &tidy("second")), start("deaf", deaf)];
 
         // They have finished as far as Auxin goes, and it lets them be.
         assert_eq!(manager.stop("s"), Err("not running".into()));
@@ -1227,7 +1228,9 @@ mod tests {
         let app = tauri::test::mock_app();
         let manager = Arc::new(Manager::new(app.handle().clone()));
         app.manage(manager.clone());
-        let pid = manager.start(StartSpec { id: "s".into(), command: "sleep 2 & exit".into(), cwd: "/".into(), ..Default::default() }).unwrap();
+        // What it leaves running goes on until its input has ended, which is when the service has.
+        let command = "exec 3<&0; (cat; sleep 1) <&3 & exit".into();
+        let pid = manager.start(StartSpec { id: "s".into(), command, cwd: "/".into(), ..Default::default() }).unwrap();
         wait_until("end", || manager.running().is_empty());
         assert!(group_remains(pid) && manager.left.lock().unwrap().len() == 1);
         // Once a group has ended, the system can give its id to another.
