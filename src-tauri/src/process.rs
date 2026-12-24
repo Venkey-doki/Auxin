@@ -65,6 +65,7 @@ const KILL_AFTER: Duration = Duration::from_secs(5);
 struct Running {
     pid: u32,
     stdin: Option<ChildStdin>,
+    /// It's told so only once: many programs take a second SIGTERM as an order to quit without cleaning up.
     stop_requested: Arc<AtomicBool>,
 }
 
@@ -235,12 +236,14 @@ impl<R: Runtime> Manager<R> {
     }
 
     pub fn stop(&self, id: &str) -> Result<(), String> {
-        let (pid, flag) = {
+        let pid = {
             let procs = self.procs.lock().unwrap();
             let r = procs.get(id).ok_or("not running")?;
-            (r.pid, r.stop_requested.clone())
+            if r.stop_requested.swap(true, Ordering::SeqCst) {
+                return Ok(());
+            }
+            r.pid
         };
-        flag.store(true, Ordering::SeqCst);
         self.emit_status(id, "stopping", Some(pid), None);
         terminate_group(pid);
         #[cfg(windows)]
@@ -281,7 +284,6 @@ impl<R: Runtime> Manager<R> {
             return;
         }
         for &(pid, was_asked) in &pids {
-            // Many programs take a second SIGTERM as an order to quit without cleaning up.
             if !was_asked {
                 terminate_group(pid);
             }
@@ -1043,7 +1045,9 @@ mod tests {
         let command = r#"exec sh -c 'sleep 30 & trap "echo told >> log; sleep 1 && echo cleaned up >> log; exit" TERM; echo ready > log; wait'"#;
         manager.start(StartSpec { id: "s".into(), command: command.into(), cwd: folder.path().to_string_lossy().into(), ..Default::default() }).unwrap();
         wait_until("start", || said() == "ready\n");
-        // Stop, then Quit, and a signal while that goes on.
+        // Stop, Restart or `auxin down` while it cleans up, then Quit, and a signal while that goes on.
+        manager.stop("s").unwrap();
+        thread::sleep(Duration::from_millis(200));
         manager.stop("s").unwrap();
         thread::sleep(Duration::from_millis(200));
         thread::scope(|s| {
