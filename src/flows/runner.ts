@@ -11,7 +11,7 @@ import { hiddenValues, mask, prepareRequest, redactBody, redactHeaders, redactTe
 import type { CheckResult } from "./eval";
 import { serviceKey } from "../map/model";
 import { knownNodes, recordObserved } from "../map/store";
-import { buildJourney, type JourneyKind, type JourneyStep } from "./journey";
+import { buildJourney, failedWork, type JourneyKind, type JourneyStep } from "./journey";
 import { spanHops, spanLinks } from "./spans";
 import { namesNoQueue, targetNode } from "./targets";
 import { allSteps, DEFAULT_NETWORK, mapSteps, parseFlow, serializeFlow, slugify, type FlowDoc, type FlowStep, type KV } from "./model";
@@ -498,8 +498,8 @@ export function isRunning(path: string): boolean {
 /** What a run did, for whoever waits for it. */
 export interface FinishedRun {
   record: RunRecord;
-  /** What each request that was sent led to so far. Once it has `ended`, the lines and the record are final. */
-  journeys: { step: string; lines: () => JourneyLine[]; ended: Promise<void> }[];
+  /** What each request that was sent led to so far. Once it has `ended`, the lines, what failed and the record are final. */
+  journeys: { step: string; lines: () => JourneyLine[]; failed: () => FailedWork[]; ended: Promise<void> }[];
 }
 
 export interface RunOptions {
@@ -645,7 +645,7 @@ export async function runFlow(path: string, opts: RunOptions = {}): Promise<Fini
   }
   const journeys = rec.steps.flatMap(({ id, name }) => {
     const f = follows.get(id);
-    return f ? [{ step: name, lines: () => journeyLines(f, hidden), ended: f.ended }] : [];
+    return f ? [{ step: name, lines: () => journeyLines(f, hidden), failed: () => failedBehind(name, f, hidden), ended: f.ended }] : [];
   });
   return { record: rec, journeys };
 }
@@ -679,6 +679,16 @@ export interface JourneyLine {
   /** null when it hadn't finished. */
   ms: number | null;
   ok: boolean;
+}
+
+/** A message a request led to, whose handling failed in the end or was still going on. The error isn't in there: it can hold values. */
+export interface FailedWork {
+  /** The request. */
+  step: string;
+  service: string;
+  /** As in its journey line. */
+  text: string;
+  state: "failed" | "unfinished";
 }
 
 export interface RunRecord {
@@ -717,6 +727,16 @@ export interface RunRecord {
 
 const KEEP_RUNS = 30;
 export const JOURNEY_LIMIT = 500;
+
+/** The work a request started that hasn't ended well so far. What a worker did meanwhile for other requests isn't this one's. */
+function failedBehind(step: string, { spans, traceId = "" }: Follow, hidden: string[]): FailedWork[] {
+  return failedWork(buildJourney(ownSpans(spans, traceId), [traceId])).map(({ service, text, state }) => ({
+    step,
+    service: redactText(service, hidden),
+    text: redactText(text, hidden),
+    state: state === "error" ? "failed" : "unfinished",
+  }));
+}
 
 /** What a request led to so far, a line for each step. `hidden` can be in a cache key or in the path of a request. */
 function journeyLines(f: Follow, hidden: string[]): JourneyLine[] {

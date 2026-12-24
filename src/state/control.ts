@@ -1,5 +1,5 @@
 import { allSteps, type FlowStep } from "../flows/model";
-import { flowIssues, harmlessGot, isRunning, runFlow, type StepOutcome } from "../flows/runner";
+import { flowIssues, harmlessGot, isRunning, runFlow, type FailedWork, type StepOutcome } from "../flows/runner";
 import { activeEnvName, rereadFiles, useFlows } from "../flows/store";
 import { api, type ControlRequest } from "../lib/api";
 import type { Group, Service } from "../lib/types";
@@ -293,11 +293,15 @@ async function flowRun({ flow: name, env: envName, wait }: Args, { signal, send 
   if (!run) throw new Refusal("bad_args", `A request of ${flow.name} is still being sent in Auxin. Wait for it, then run the flow.`);
   const { record, journeys } = run;
   if (record.status === "cancelled") throw new Refusal("cancelled", `The run of ${flow.name} was stopped in Auxin.`);
-  for (const { step, lines, ended } of journeys) {
+  const failedWork: FailedWork[] = [];
+  for (const { step, lines, failed, ended } of journeys) {
     if (wait) await ended;
     const seen = lines();
     if (seen.length) await send([{ event: "journey", data: { step, lines: seen } }]);
+    // Without waiting, work that isn't over says nothing, and what failed may be tried again.
+    if (wait) failedWork.push(...failed());
   }
+  if (failedWork.length) return { passed: false, record: { ...record, failedWork } };
   return { passed: record.status === "passed", record };
 }
 

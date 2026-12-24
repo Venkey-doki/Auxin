@@ -233,7 +233,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
           </li>
           <li>
             <C>auxin flow run checkout</C> runs a flow and prints how each request went. It exits with 0 if the flow passed, 1 if it failed and 2 if it couldn't
-            run, so scripts can use it.
+            run, so scripts can use it. With <C>--wait</C> it also waits for the work behind a queue, and fails if a worker did.
           </li>
         </ul>
         <p>

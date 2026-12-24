@@ -29,12 +29,7 @@ pub fn run(name: &str, env: Option<&str>, wait: bool, as_json: bool) -> Result<b
     })?;
     let passed = result["passed"].as_bool().ok_or_else(nonsense)?;
     let record = result["record"].take();
-    let last = if as_json {
-        serde_json::to_string_pretty(&record).map_err(|_| nonsense())?
-    } else {
-        let flow = plain(record["flow"].as_str().unwrap_or(name));
-        format!("\n{}", if passed { out.paint(GREEN, &format!("{flow} passed.")) } else { out.paint(RED, &format!("{flow} failed.")) })
-    };
+    let last = if as_json { serde_json::to_string_pretty(&record).map_err(|_| nonsense())? } else { verdict(&out, name, passed, &record) };
     match out.line(&last) {
         // The exit code still says how it went.
         Err(Error::Output(e)) if e.kind() == ErrorKind::BrokenPipe => {}
@@ -94,6 +89,27 @@ fn journey(out: &Out<Stdout>, data: &Value) -> Vec<String> {
         row
     });
     [heading].into_iter().chain(rows).collect()
+}
+
+/// How it went, in the last line. Only an answer to `--wait` has failed work in its record, and only from an app that
+/// looks for it. One piece of it is in that line, several are listed before it.
+fn verdict(out: &Out<Stdout>, name: &str, passed: bool, record: &Value) -> String {
+    let flow = plain(record["flow"].as_str().unwrap_or(name));
+    if passed {
+        return format!("\n{}", out.paint(GREEN, &format!("{flow} passed.")));
+    }
+    let work = record["failedWork"].as_array().map(Vec::as_slice).unwrap_or_default().iter().map(|work| {
+        let how = if work["state"] == "unfinished" { "didn't finish" } else { "failed at" };
+        format!("{} {how} this step of {}: {}", text(&work["service"]), text(&work["step"]), text(&work["text"]))
+    });
+    let work: Vec<String> = work.collect();
+    let (list, what) = match work.as_slice() {
+        [] => return format!("\n{}", out.paint(RED, &format!("{flow} failed."))),
+        [one] => (String::new(), format!("{one}.")),
+        all => (format!("\n{}\n", all.join("\n")), format!("{} steps of the work behind the requests failed or didn't finish (see above).", all.len())),
+    };
+    let but = if record["status"] == "passed" { "The responses were fine, but" } else { "Also," };
+    format!("{list}\n{}", out.paint(RED, &format!("{flow} failed. {but} {what}")))
 }
 
 fn text(value: &Value) -> String {

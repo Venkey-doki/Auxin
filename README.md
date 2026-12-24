@@ -36,7 +36,7 @@ auxin flow run checkout    # run a flow, and show each request and what it led t
 
 `auxin up` returns once everything is ready, or exits with 1 and says why a service can't start. One that still runs after a minute, but may not be ready, is named with the reason and doesn't count as a failure.
 
-`auxin flow run` exits with 0 if the flow passed, 1 if it failed and 2 if it couldn't be run, so scripts and coding agents can use it. `--env staging` picks an environment, `--wait` waits until the work the requests started has ended (in a queue's worker, say), and `--json` prints the run's record with secrets hidden. `auxin help` and `auxin up --help` explain the rest.
+`auxin flow run` exits with 0 if the flow passed, 1 if it failed and 2 if it couldn't be run, so scripts and coding agents can use it. `--env staging` picks an environment, `--wait` waits until the work the requests started has ended (in a queue's worker, say) and exits with 1 if that failed, and `--json` prints the run's record with secrets hidden. `auxin help` and `auxin up --help` explain the rest.
 
 ## Develop
 
