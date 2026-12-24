@@ -509,6 +509,18 @@ describe("run.env", () => {
     expect(error).toMatchObject({ code: "bad_args", message: expect.stringContaining("--name") as string });
   });
 
+  it("knows a folder on Windows however its path is written", async () => {
+    const at = (name: string, path: string) => service(name, { id: path, path });
+    await open([at("orders", "C:\\w\\orders"), at("orders-api", "C:\\w\\orders-api"), at("db", "C:\\w\\db")]);
+    setOverride("C:\\w\\db", { cwd: "C:/w/infra/" });
+    // A terminal shows the drive and the folders as someone typed them. VS Code's writes "c:".
+    expect(await nameIn("c:\\w\\orders")).toBe("orders");
+    expect(await nameIn("C:\\W\\Orders\\src")).toBe("orders");
+    expect(await nameIn("C:\\w\\orders-api")).toBe("orders-api");
+    expect(await nameIn("C:\\w\\infra")).toBe("db");
+    expect(await nameIn("D:\\w\\orders")).toBeUndefined();
+  });
+
   it("goes by the name instead when there is one, and never takes a group for a service", async () => {
     await open();
     expect((await env({ cwd: "/w/db", name: "ORDERS" })).service?.name).toBe("orders");

@@ -12,7 +12,7 @@ import type { Service } from "../lib/types";
 import { SERVICE_COLORS } from "../lib/util";
 import { EdgePanel, toGraphEdge } from "../map/EdgePanel";
 import { autoLayout, GraphCanvas, graphEdgeId, type EdgeRun, type GraphNode, type NodeRun } from "../map/GraphCanvas";
-import { edgeKey, keepEdge, kindTo, removeEdge } from "../map/model";
+import { edgeKey, keepEdge, kindTo, removeEdge, serviceKey } from "../map/model";
 import { discover, editTopology, knownNodes, useMap, useTopology } from "../map/store";
 import { selectServices, serviceForSpan, useStore } from "../state/store";
 import { allSteps, type FlowDoc } from "./model";
@@ -103,7 +103,7 @@ export function ServiceMap({ doc, openId, height, setHeight }: { doc: FlowDoc; o
   const labelOf = (id: string) => infra.get(id)?.label ?? id;
 
   const toggleService = (svc: Service) => {
-    const ref = root && svc.path.startsWith(root + "/") ? svc.path.slice(root.length + 1) : svc.path;
+    const ref = root ? serviceKey(svc, root) : svc.path;
     if (doc.services.some((x) => x.ref === ref)) {
       updateFlow(doc.path, (f) => ({ ...f, services: f.services.filter((x) => x.ref !== ref) }));
       return;
@@ -249,7 +249,7 @@ function FlowMapToolbar({
   const [to, setTo] = useState("");
   const f = from || aliases[0] || "";
   const t = to || aliases.find((a) => a !== f) || "";
-  const inFlow = (svc: Service) => doc.services.some((x) => svc.path.endsWith(`/${x.ref}`) || svc.path === x.ref);
+  const inFlow = (svc: Service) => doc.services.some((x) => serviceIdFor(x.ref) === svc.id);
 
   return (
     <>

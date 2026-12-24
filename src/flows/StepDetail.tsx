@@ -10,7 +10,7 @@ import { StatusMark } from "../components/status";
 import { Button, cx, IconButton, inputClass, Seg, SegButton } from "../components/ui";
 import { api } from "../lib/api";
 import { toCurl } from "../lib/curl";
-import { formatClock, SERVICE_COLORS } from "../lib/util";
+import { formatClock, isAbsolute, joinPath, pathInside, SERVICE_COLORS } from "../lib/util";
 import { selectServices, startService, toast, useStore } from "../state/store";
 import { JourneyView, type JourneyViewProps } from "./JourneyView";
 import { allSteps, CHECK_OPS, outsideWorkspace, type BodyKind, type Check, type CheckOp, type FlowDoc, type FlowStep } from "./model";
@@ -384,7 +384,7 @@ function BodyEditor({ path, step, invalid }: { path: string; step: FlowStep; inv
   const root = useFlows((s) => s.root);
   const patchBody = (p: Partial<FlowStep["body"]>) => updateStep(path, step.id, { body: { ...step.body, ...p } });
   // Files outside the workspace are never sent, so they aren't read for a preview either.
-  const previewPath = step.body.kind === "file" && step.body.file && root && !outsideWorkspace(step.body.file) ? `${root}/${step.body.file}` : null;
+  const previewPath = step.body.kind === "file" && step.body.file && root && !outsideWorkspace(step.body.file) ? joinPath(root, step.body.file) : null;
   const [preview, setPreview] = useState<{ path: string; value: { text: string; size: number } | string } | null>(null);
   useEffect(() => {
     if (!previewPath) return;
@@ -399,7 +399,7 @@ function BodyEditor({ path, step, invalid }: { path: string; step: FlowStep; inv
   const chooseFile = async () => {
     const picked = await openDialog({ multiple: false, directory: false, defaultPath: root ?? undefined, title: "Choose a body file" });
     if (typeof picked !== "string") return;
-    patchBody({ file: root && picked.startsWith(root + "/") ? picked.slice(root.length + 1) : picked });
+    patchBody({ file: (root && pathInside(root, picked)) || picked });
   };
 
   return (
@@ -482,7 +482,7 @@ function CurlExport({ doc, step }: { doc: FlowDoc; step: FlowStep }) {
         : step.body.kind === "form"
           ? step.body.form.map((f) => `${encodeURIComponent(f.key)}=${encodeURIComponent(sub(f.value))}`).join("&")
           : step.body.kind === "file" && step.body.file
-            ? `@${step.body.file.startsWith("/") ? step.body.file : `${root}/${step.body.file}`}`
+            ? `@${isAbsolute(step.body.file) ? step.body.file : joinPath(root ?? "", step.body.file)}`
             : "";
     return toCurl({ method: step.method, url: sub(step.url), headers: step.headers.filter((h) => h.key.trim()).map((h) => [h.key, sub(h.value)]), body });
   };

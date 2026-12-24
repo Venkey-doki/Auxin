@@ -12,6 +12,7 @@
  */
 import { addedInstead, currentKey, endpointOf, isSeenOnly, sameNode } from "../flows/targets";
 import type { Service } from "../lib/types";
+import { pathInside } from "../lib/util";
 
 export type NodeKind = "service" | "frontend" | "database" | "cache" | "queue" | "external";
 export type EdgeKind = "http" | "database" | "cache" | "queue" | "other";
@@ -106,7 +107,7 @@ const FRONTEND = /^(next|nuxt|vite|react|vue|svelte|sveltekit|angular|remix|astr
 
 /** A service's key on the map: its folder relative to the workspace root, as flows refer to it. */
 export function serviceKey(svc: Service, root: string): string {
-  return svc.path.startsWith(root + "/") ? svc.path.slice(root.length + 1) : svc.path;
+  return pathInside(root, svc.path) || svc.path;
 }
 
 export function parseTopology(text: string): TopologyFile {
