@@ -34,7 +34,9 @@
     outline: 2px solid var(--color-paper);
     outline-offset: 1px;
   }
+  /* With its own arrow. Without `appearance`, macOS draws a second one beside it. */
   select {
+    appearance: none;
     padding-right: 28px !important;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23a7abaf' stroke-width='1.5'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
