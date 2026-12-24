@@ -1616,6 +1616,23 @@ describe("AI steps", () => {
     expect(failed).toMatchObject([{ kind: "tool", state: "error", error: "The order service is down" }]);
   });
 
+  it("the AI SDK's embedMany is one step, and its sum isn't added to that of its calls", () => {
+    // As ai 6.0.353 sends it when a model takes two values at a time.
+    const embedding = (operation: string, tokens: string): Part => ({
+      kind: "internal",
+      name: operation,
+      attributes: {
+        "ai.operationId": operation,
+        "ai.model.provider": "openai.embedding",
+        "ai.model.id": "text-embedding-3-small",
+        "ai.usage.tokens": tokens,
+      },
+    });
+    const call = (tokens: string) => span({ ...embedding("ai.embedMany.doEmbed", tokens), parentSpanId: "all", durationMs: 9 });
+    const steps = buildJourney([span({ ...embedding("ai.embedMany", "40"), spanId: "all", durationMs: 50 }), call("16"), call("16"), call("8")], [T1]);
+    expect(texts(steps)).toEqual(["api: made embeddings with text-embedding-3-small (40 in)"]);
+  });
+
   it("reads the AI SDK's calls while they run, from what is known at their start", () => {
     const later = /^(gen_ai|ai)\.(response|usage|embeddings?)\b|^ai\.toolCall\.result$/;
     const begun = (fixture: unknown) =>
