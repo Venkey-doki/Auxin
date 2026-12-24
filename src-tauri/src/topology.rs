@@ -623,7 +623,8 @@ fn yaml_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 // ---- redaction ----
 
 /// Masks credentials in an evidence snippet: URL userinfo (`postgres://u:p@h` → `postgres://••••@h`)
-/// and the value of any secret-looking key (`DB_PASSWORD=x`, `"apiKey": "x"`, `?token=x` → `••••••`).
+/// and the value of any secret-looking key (`DB_PASSWORD=x`, `"apiKey": "x"`, `?token=x` → `••••••`), also in JSON
+/// inside a JSON text (`"{\"apiKey\":\"x\"}"`).
 pub(crate) fn redact(s: &str) -> String {
     mask_secret_values(&strip_userinfo(s))
 }
@@ -666,8 +667,8 @@ fn mask_secret_values(s: &str) -> String {
         while i < b.len() && is_key_byte(b[i]) {
             i += 1;
         }
-        // `KEY=v`, `KEY: v`, `"KEY": "v"`
-        let mut j = i + usize::from(matches!(b.get(i), Some(b'"' | b'\'')));
+        // `KEY=v`, `KEY: v`, `"KEY": "v"`, `\"KEY\": \"v\"`
+        let mut j = quote_at(b, i).map_or(i, |(_, escapes)| i + escapes + 1);
         while b.get(j) == Some(&b' ') {
             j += 1;
         }
@@ -678,9 +679,9 @@ fn mask_secret_values(s: &str) -> String {
         while b.get(j) == Some(&b' ') {
             j += 1;
         }
-        let (from, to) = match b.get(j) {
-            Some(&q @ (b'"' | b'\'')) => (j + 1, s[j + 1..].find(q as char).map_or(b.len(), |e| j + 1 + e)),
-            _ => (j, unquoted_end(s, j)),
+        let (from, to) = match quote_at(b, j) {
+            Some((quote, escapes)) => (j + escapes + 1, quoted_end(b, j + escapes + 1, quote, escapes)),
+            None => (j, unquoted_end(s, j)),
         };
         if to > from {
             out.push_str(&s[copied..from]);
@@ -691,6 +692,25 @@ fn mask_secret_values(s: &str) -> String {
     }
     out.push_str(&s[copied..]);
     out
+}
+
+/// The quote at `at`, and how many backslashes it has before it: `"`, or `\"` in JSON inside a JSON text.
+fn quote_at(b: &[u8], at: usize) -> Option<(u8, usize)> {
+    let escapes = b[at..].iter().take_while(|&&c| c == b'\\').count();
+    b.get(at + escapes).filter(|c| matches!(c, b'"' | b'\'')).map(|&quote| (quote, escapes))
+}
+
+/// Where the text from `from` on ends, which began with this quote behind this many backslashes. A quote that belongs to
+/// the text has more of them, and each backslash that does is written as `escapes + 1` pairs.
+fn quoted_end(b: &[u8], from: usize, quote: u8, escapes: usize) -> usize {
+    let mut run = 0;
+    for (i, &c) in b.iter().enumerate().skip(from) {
+        if c == quote && run % (2 * (escapes + 1)) == escapes {
+            return i - escapes;
+        }
+        run = if c == b'\\' { run + 1 } else { 0 };
+    }
+    b.len()
 }
 
 /// Where an unquoted value starting at `from` ends: at the end of the line or a
@@ -819,6 +839,22 @@ mod tests {
         assert_eq!(redact(&redact("PASSWORD=x url=redis://:p@h")), "PASSWORD=•••••• url=redis://••••@h");
     }
 
+    /// What a model asks a tool for is often JSON in a text of other JSON: `{"input":"{\"password\":\"x\"}"}`.
+    #[test]
+    fn redacts_json_inside_a_json_text() {
+        let args = |secret: &str| serde_json::json!({ "user": "ada", "password": secret, "api_key": secret, "note": "say \"hi\"" });
+        for secret in ["hunter2", "hunter2\"hunter2", "hunter2\\", "\\\"hunter2\\\\\""] {
+            let (mut sent, mut wanted) = (args(secret).to_string(), args(MASK).to_string());
+            for depth in 0..4 {
+                assert_eq!(redact(&sent), wanted, "{depth}");
+                [sent, wanted] = [sent, wanted].map(|text| serde_json::json!([{ "tool": "login", "input": text }, "next"]).to_string());
+            }
+        }
+        // Nothing to hide, and a text that was cut off.
+        assert_eq!(redact(r#"{\"token\":\"\",\"n\":1}"#), r#"{\"token\":\"\",\"n\":1}"#);
+        assert_eq!(redact(r#"{\"token\":\"hunt"#), format!(r#"{{\"token\":\"{MASK}"#));
+    }
+
     #[test]
     fn redacting_a_long_line_of_secrets_is_fast() {
         // A prompt, a page or a tool's answer can be one long line, with spaces or without any.
@@ -826,6 +862,7 @@ mod tests {
             ("token: a ", "token: •••••• "),
             ("token=a&", "token=••••••&"),
             ("token=,", "token=,"),
+            (r#"{\"token\":\"a\"},"#, r#"{\"token\":\"••••••\"},"#),
             (r#"{"prompt_tokens":12,"completion_tokens":34},"#, r#"{"prompt_tokens":••••••,"completion_tokens":••••••},"#),
         ];
         for (text, masked) in texts {
