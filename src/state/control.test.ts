@@ -1075,6 +1075,68 @@ describe("flow.run", () => {
       expect(last(asked).result).toMatchObject({ passed: false, record: { failedWork: [{ service: "mailer", text, state: "unfinished" }] } });
     });
 
+    describe("in a run that goes on, or isn't the only one", () => {
+      /** The first request's message is picked up at these times after it was sent; all requests are answered at once unless `answer` says otherwise. */
+      const pickedUp = (attempts: [number, Partial<Span>][], answer = async () => res(200)) => {
+        let first = true;
+        rust.answer = async (r) => {
+          if (!first) return answer();
+          first = false;
+          const trace = traceOf(r);
+          const mailer = (at: number): Partial<Span> => ({ kind: "consumer", service: "mailer", parentSpanId: "send", startMs: 1000 + at, ...queue("emails") });
+          rust.spans.push(received(trace), span(trace, "send", { parentSpanId: "in", kind: "producer", startMs: 1005, ...queue("emails") }));
+          for (const [at, p] of attempts) setTimeout(() => rust.spans.push(span(trace, `at${at}`, { ...mailer(at), ...p })), at);
+          return res(202);
+        };
+      };
+
+      it("counts an attempt made while a later request was waiting for it", async () => {
+        save("Checkout", [step("Create order"), step("Get order")]);
+        pickedUp(
+          [
+            [100, failed],
+            [30_000, {}],
+          ],
+          () => new Promise((resolve) => setTimeout(() => resolve(res(200)), 35_000)),
+        );
+        const asked = run({ wait: true });
+        await pass(45_000);
+        expect(last(asked).result).toMatchObject({ passed: true });
+        expect(asked.replies()[2].data).toMatchObject({ step: "Create order", lines: [{}, {}, {}, { text, ok: false }, { text, ok: true }] });
+      });
+
+      it("waits for the first of many requests as long as for the last", async () => {
+        save(
+          "Checkout",
+          Array.from({ length: 30 }, (_, i) => step(`Request ${i}`)),
+        );
+        pickedUp([[4000, failed]]);
+        const failing = run({ wait: true });
+        await pass(20_000);
+        expect(last(failing).result).toMatchObject({ passed: false, record: { failedWork: [{ step: "Request 0" }] } });
+
+        pickedUp([
+          [100, failed],
+          [4000, {}],
+        ]);
+        const retried = run({ wait: true });
+        await pass(20_000);
+        expect(last(retried).result).toMatchObject({ passed: true });
+      });
+
+      it("goes on waiting when the flow is run once more meanwhile", async () => {
+        pickedUp([
+          [100, failed],
+          [5000, {}],
+        ]);
+        const asked = run({ wait: true });
+        await pass(3000);
+        run();
+        await pass(20_000);
+        expect(last(asked).result).toMatchObject({ passed: true });
+      });
+    });
+
     it("is told for each request, also when a response failed", async () => {
       save("Checkout", [step("Create order"), step("Get order", { checks: [is("status", "200")] })]);
       queued(failed);

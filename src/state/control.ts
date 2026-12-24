@@ -289,7 +289,7 @@ async function flowRun({ flow: name, env: envName, wait }: Args, { signal, send 
   const problems = flowIssues(flow, env).filter((issue) => issue.level === "error");
   if (problems.length) throw new Refusal("bad_args", problems.map((issue) => issue.message).join("\n"));
 
-  const run = await runFlow(flow.path, { env, signal, onStep: (step, o) => void send([{ event: "step", data: stepEvent(step, o) }]) });
+  const run = await runFlow(flow.path, { env, signal, wait: !!wait, onStep: (step, o) => void send([{ event: "step", data: stepEvent(step, o) }]) });
   if (!run) throw new Refusal("bad_args", `A request of ${flow.name} is still being sent in Auxin. Wait for it, then run the flow.`);
   const { record, journeys } = run;
   if (record.status === "cancelled") throw new Refusal("cancelled", `The run of ${flow.name} was stopped in Auxin.`);
