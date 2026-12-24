@@ -116,10 +116,6 @@ pub fn running_containers(docker: &[String], env: &[(String, String)]) -> Option
 
 /// Runs `ps`, whose rows are those of `COMPOSE_ROW` or `DOCKER_ROW`.
 fn list(ask: &mut Command) -> Option<Containers> {
-    // TODO: Windows. Nobody has tried it there.
-    if cfg!(windows) {
-        return None;
-    }
     // The first call after Docker has been idle can take seconds.
     let (ok, out) = output(ask, Duration::from_secs(5))?;
     let mut found = Containers::new();
@@ -483,6 +479,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn strings(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
     }
@@ -532,6 +529,34 @@ pub(crate) mod tests {
         assert_eq!(ask(&["docker", "compose"], &[]), None);
         assert_eq!(ask(&["auxin-no-such-program"], &[]), None);
         assert_eq!(ask(&[], &[]), None);
+    }
+
+    /// What docker.exe 29.10 and its Compose print on Windows: the same as elsewhere.
+    #[test]
+    fn docker_on_windows_is_understood_as_well() {
+        const COMPOSE: &str = "\
+            db\tFalse\tUp 3 minutes (healthy)\tshop_default\t0.0.0.0:5433->5432/tcp, [::]:5433->5432/tcp\n\
+            db\tTrue\tUp 1 minute\tshop_default\t\n\
+            metrics\tFalse\tUp 2 minutes\thost\t\n\
+            migrate\tFalse\tExited (0) 2 minutes ago\tshop_default\t\n\
+            web\tFalse\tUp 2 minutes\tshop_default\t0.0.0.0:8080-8081->8080-8081/tcp, [::]:8080-8081->8080-8081/tcp, 9000/tcp\n";
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("rows"), COMPOSE).unwrap();
+        #[cfg(unix)]
+        let (docker, env) = ("docker", stand_in(root.path(), "cat rows"));
+        #[cfg(windows)]
+        let (docker, env) = ("docker.cmd", [("PATH".to_string(), format!("{};{}", root.path().display(), std::env::var("PATH").unwrap()))]);
+        #[cfg(windows)]
+        std::fs::write(root.path().join(docker), "@type rows\r\n").unwrap();
+        let found = compose_containers(root.path(), &[docker.into(), "compose".into()], &[], &env);
+        let service = |name: &str, state, ports| (name.to_string(), Container { state, ports });
+        let all = [
+            service("db", State::Up, Some(vec![(5433, 5432)])),
+            service("metrics", State::Up, None),
+            service("migrate", State::Done, Some(vec![])),
+            service("web", State::Up, Some(vec![(8080, 8080), (8081, 8081)])),
+        ];
+        assert_eq!(found, Some(HashMap::from(all)));
     }
 
     #[cfg(unix)]
