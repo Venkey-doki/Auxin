@@ -298,10 +298,12 @@ function StdinBar({ id }: { id: string }) {
   const live = useStore((s) => s.runtime[id]?.status === "running") && !outside;
   const [text, setText] = useState("");
   const send = async () => {
+    // At once, because a service that isn't reading can hold the line up for any time.
+    setText("");
     try {
       await api.sendInput(id, text);
-      setText("");
     } catch (e) {
+      setText((typedSince) => typedSince || text);
       toast("error", "Couldn't send input", String(e));
     }
   };
