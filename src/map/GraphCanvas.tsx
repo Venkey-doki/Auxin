@@ -84,6 +84,20 @@ export function placeBeside(
   return pos;
 }
 
+/** How far down the buttons and labels at the top of the canvas reach. */
+const TOP = 40;
+
+/** The zoom and offset that show all these nodes in a canvas of this size, below what stands at its top. */
+export function fitTo(nodes: { x: number; y: number }[], width: number, height: number): { x: number; y: number; k: number } {
+  const minX = Math.min(...nodes.map((p) => p.x)) - 40;
+  const maxX = Math.max(...nodes.map((p) => p.x + NODE_W)) + 40;
+  const minY = Math.min(...nodes.map((p) => p.y)) - 24;
+  const maxY = Math.max(...nodes.map((p) => p.y + NODE_H)) + 70;
+  const room = height - TOP;
+  const k = Math.min(1.1, Math.max(0.3, Math.min(width / (maxX - minX), room / (maxY - minY))));
+  return { k, x: (width - (maxX - minX) * k) / 2 - minX * k, y: TOP + (room - (maxY - minY) * k) / 2 - minY * k };
+}
+
 export function GraphCanvas({
   nodes,
   edges,
@@ -136,12 +150,7 @@ export function GraphCanvas({
     const el = box.current;
     const pts = Object.values(pos);
     if (!el || !pts.length) return;
-    const minX = Math.min(...pts.map((p) => p.x)) - 40;
-    const maxX = Math.max(...pts.map((p) => p.x + NODE_W)) + 40;
-    const minY = Math.min(...pts.map((p) => p.y)) - 56;
-    const maxY = Math.max(...pts.map((p) => p.y + NODE_H)) + 70;
-    const k = Math.min(1.1, Math.max(0.3, Math.min(el.clientWidth / (maxX - minX), el.clientHeight / (maxY - minY))));
-    setView({ k, x: (el.clientWidth - (maxX - minX) * k) / 2 - minX * k, y: (el.clientHeight - (maxY - minY) * k) / 2 - minY * k });
+    setView(fitTo(pts, el.clientWidth, el.clientHeight));
   }, [pos]);
 
   // Fit on open and when nodes come or go, never on routine re-renders (log

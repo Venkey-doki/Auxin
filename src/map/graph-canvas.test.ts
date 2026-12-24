@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NODE_H, NODE_W, placeBeside } from "./GraphCanvas";
+import { fitTo, NODE_H, NODE_W, placeBeside } from "./GraphCanvas";
 
 const at = (x: number, y: number) => ({ x, y });
 
@@ -31,5 +31,26 @@ describe("placeBeside", () => {
     const redis = { id: "redis", beside: "gw" };
     const before = placeBeside([redis], services);
     expect(placeBeside([redis, { id: "sqs", beside: "gw" }], services)).toMatchObject(before);
+  });
+});
+
+describe("fitTo", () => {
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => at((i % 2) * 320, i * 110));
+
+  it.each([
+    ["a flow's map, which is low", 1088, 280, rows(4)],
+    ["a single service", 1088, 280, rows(1)],
+    ["the whole project", 1088, 808, rows(9)],
+    ["a narrow window", 500, 280, rows(3)],
+  ])("shows every node, clear of the buttons at the top: %s", (_, width, height, nodes) => {
+    const { x, y, k } = fitTo(nodes, width, height);
+    for (const n of nodes) {
+      const [left, top] = [x + n.x * k, y + n.y * k];
+      // The buttons end 40 px from the top, and the time of a run stands above a node.
+      expect(top - 16 * k).toBeGreaterThanOrEqual(40);
+      expect(top + NODE_H * k).toBeLessThan(height);
+      expect(left).toBeGreaterThan(0);
+      expect(left + NODE_W * k).toBeLessThan(width);
+    }
   });
 });
