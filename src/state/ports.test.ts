@@ -169,6 +169,14 @@ describe("lineOf", () => {
 describe("whether Compose can be asked about a command", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  const service = (command: string) => ({ command, cwd: "shop", env: [] }) as unknown as Service;
+  const portsOn = async (platform: string) => {
+    vi.stubGlobal("navigator", { platform });
+    vi.resetModules();
+    vi.mocked(api.composeContainers).mockClear();
+    return await import("./ports");
+  };
+
   it.each([
     { platform: "MacIntel", command: "docker compose -f infra/dev.yml up -d", asked: "infra/dev.yml" },
     { platform: "MacIntel", command: "docker compose -f infra\\&more/dev.yml up -d" },
@@ -180,12 +188,47 @@ describe("whether Compose can be asked about a command", () => {
     { platform: "Win32", command: "docker compose -f %DIR%\\dev.yml up -d" },
     { platform: "Win32", command: "docker compose -f infra^&more\\dev.yml up -d" },
   ])("on $platform: $command", async ({ platform, command, asked }) => {
-    vi.stubGlobal("navigator", { platform });
-    vi.resetModules();
-    vi.mocked(api.composeContainers).mockClear();
-    const { containersOf } = await import("./ports");
-    const found = await containersOf({ command, cwd: "shop", env: [] } as unknown as Service);
+    const { containersOf } = await portsOn(platform);
+    const found = await containersOf(service(command));
     if (!asked) return expect(found).toBeNull();
     expect(api.composeContainers).toHaveBeenCalledWith("shop", ["docker", "compose", "-f", asked], [], []);
+  });
+
+  it.each([
+    ...["cd infra", "CD infra", "Cd /d D:\\infra", "cd/d infra", "cd..", "cd..\\infra", "cd\\infra", "cd/", "chdir infra", "ChDir ..\\infra", "PUSHD infra"],
+    ...["set TAG=dev", "SET TAG=dev", 'Set "TAG=dev"', "set/p TAG=<tag.txt", "@set TAG=dev", "(SET TAG=dev)", "if exist x (echo x) else SET TAG=dev"],
+    ...["call env.bat", "CALL env", "env.bat", "ENV.CMD dev", ".\\scripts\\env.bat", '"C:\\My Shop\\env.bat" dev', "env.bat 2>&1"],
+  ])("cmd may run it elsewhere, or with other variables, after %s", async (before) => {
+    const { containersOf } = await portsOn("Win32");
+    for (const line of [`${before}&& docker compose up`, `${before} & docker compose up -d`, `cmd /c "${before} && docker compose start"`]) {
+      expect(await containersOf(service(line)), line).toBeNull();
+    }
+    expect(api.composeContainers).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "docker compose up",
+    "npm ci && docker compose up",
+    "cdk synth && docker compose up",
+    "npm run set-env && docker compose up",
+    "docker compose -f infra\\set.yml up",
+    // What runs only after it changes nothing for it.
+    "docker compose up -d && wait.bat && docker compose logs -f",
+    "docker compose up -d && call wait.cmd & docker compose logs -f",
+  ])("cmd runs it as it's written: %s", async (command) => {
+    const { containersOf } = await portsOn("Win32");
+    expect(await containersOf(service(command))).toEqual({});
+  });
+
+  it("only cmd ignores case and runs batch files", async () => {
+    const { containersOf } = await portsOn("MacIntel");
+    for (const before of ["SET TAG=dev", "chdir infra", "./env.bat"]) expect(await containersOf(service(`${before} && docker compose up`)), before).toEqual({});
+  });
+
+  it("nothing that changes the folder or variables of cmd can start containers, but a batch file can", async () => {
+    const { lineOf } = await portsOn("Win32");
+    const others = (before: string) => lineOf(`${before} && docker compose up`).others.map((part) => part.trim());
+    for (const before of ["CD infra", "cd..\\infra", "SET TAG=dev", "pushd infra"]) expect(others(before), before).toEqual([]);
+    for (const before of ["call seed.bat", "seed.bat"]) expect(others(before), before).toEqual([before]);
   });
 });

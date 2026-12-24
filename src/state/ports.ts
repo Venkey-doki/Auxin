@@ -61,6 +61,12 @@ interface ComposeUp {
 
 /** What has a shell run the rest of a command elsewhere, or with other variables: "export TAG=dev && ". */
 const CHANGES_SHELL = /(?:^|[;&|({"']|\b(?:then|do|else)\s)\s*(?:cd|pushd|export|source|\.|set|unset|eval)\s/;
+/** The same for cmd, which ignores case and needs no space: "SET TAG=dev&& ", "cd..\infra && ". */
+const CHANGES_CMD = /(?:^|[&|(@"']|\b(?:do|else)\s)\s*(?:cd|chdir|pushd|set)(?![\w-])/i;
+const changesShell = (cmd: string) => CHANGES_SHELL.test(cmd) || (isWindows && CHANGES_CMD.test(cmd));
+
+/** A batch file that cmd runs before an "up" can do that too, and anything else: "call env.bat && ". */
+const BATCH_FIRST = /(?:\bcall\s|\.(?:bat|cmd)\b).*[&|].*\b(?:up|start)\b/i;
 
 /** Options of docker and compose that are followed by a value. */
 const TAKES_VALUE =
@@ -140,7 +146,7 @@ function startsNothing(part: string): boolean {
   if (/\b(docker|podman)(-compose)?\s+\S/.test(part)) return !/\s(up|start|run|restart|scale|watch)\b|\bcompose\b.*\screate\b/.test(part);
   // "source dev.env" sets variables, but "source db.sh" can do anything.
   if (/^\s*(source|\.)\s+(?!\S*env)/.test(part)) return false;
-  return !/\w/.test(part) || CHANGES_SHELL.test(part) || /^\s*(true|test|\[|echo|sleep|mkdir|cp|rm|cat|grep|head|sed|awk|tail|tee)(\s|$)/.test(part);
+  return !/\w/.test(part) || changesShell(part) || /^\s*(true|test|\[|echo|sleep|mkdir|cp|rm|cat|grep|head|sed|awk|tail|tee)(\s|$)/.test(part);
 }
 
 /** Where a compose command has its service, by its port rule. A container's log only names the port it has inside. */
@@ -204,7 +210,7 @@ async function askCompose({ command, cwd, env }: Service, up: ComposeUp, project
   // What a shell makes of these is beyond us. For Windows' own, a backslash is just part of a path.
   const signs = isWindows ? /[%^]/ : /[$`*\\]|^~/;
   const forShell = [...up.command, ...up.env.map(([, value]) => value)].some((word) => signs.test(word));
-  if (forShell || CHANGES_SHELL.test(command) || /\bpodman\b/.test(command)) return null;
+  if (forShell || changesShell(command) || (isWindows && BATCH_FIRST.test(command)) || /\bpodman\b/.test(command)) return null;
   // What a named service depends on can be of a profile that is only active with it.
   const [asked, services] = project ? [[...up.command, "--profile", "*"], []] : [up.command, up.services];
   return api.composeContainers(cwd, asked, services, [...env, ...up.env]).catch(() => null);
