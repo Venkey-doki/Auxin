@@ -1,5 +1,5 @@
 /** Which port a service uses: what its command says, and what it really has open. */
-import { api, type Container, type Containers, type Listening, type Published } from "../lib/api";
+import { api, type Container, type ContainerFacts, type Containers, type Listening, type Published } from "../lib/api";
 import type { ReadyRule, Service } from "../lib/types";
 
 /* ---------- what a command says ---------- */
@@ -78,34 +78,37 @@ export function composeUps(cmd: string): ComposeUp[] {
   return ups;
 }
 
-/**
- * Whether the last "up" in a line has named its containers, when the output names some. It names those that run before
- * it starts any, so another one that has its port is someone else's. But the names may also come from something before it,
- * such as "docker compose run migrate", while the "up" has yet to begin, or failed before it named any. `attached`:
- * whether some came after "Attaching to".
- */
-export function upHasNamedAll(cmd: string, { finished, attached }: { finished: boolean; attached: boolean }): boolean {
-  const parts = cmd.split(SEPARATOR);
-  const isUp = (part: string) => composeUps(part).length > 0;
-  const last = parts.map(isUp).lastIndexOf(true);
-  // "start" doesn't name those that run already.
-  if (parts.some((part) => /\b(docker|podman)(-compose)?\s.*\bstart\b/.test(part))) return false;
-  // If all went well, each "up" has named its own, unless that was hidden.
-  if (finished && !/[;|>]|progress/i.test(cmd)) return true;
-  // What comes after "&&" only runs once the "up" has done its work.
-  const others = parts.filter((_, i) => i < last || (i > last && /;|\|\|/.test(cmd)));
-  if (others.every(startsNothing)) return true;
-  const attaches = (part: string) => isUp(part) && !/\sup\b.*\s(-\w*d|--detach|--wait)/.test(part);
-  // A script could run anything, also an "up" that attaches.
-  const known = (part: string) => startsNothing(part) || /\b(docker|podman)(-compose|\s.*\bcompose)\s/.test(part);
-  return attached && attaches(parts[last]) && others.every((part) => known(part) && !attaches(part));
+/** What a line with an "up" in it says about the containers that Compose doesn't name. */
+export interface Line {
+  /** What else than its last "up" can start containers: another one, a script, "docker start". */
+  others: string[];
+  /** Whether all of that has to go well for the line to get to its end. */
+  chained: boolean;
+  /** Whether the last "up" stays attached to its containers, and no other does. */
+  attaches: boolean;
 }
 
-/** Whether a command in a line can't start containers, nor have Compose name any: "cd infra", "docker compose pull". */
+export function lineOf(cmd: string): Line {
+  const isUp = (part: string) => composeUps(part).length > 0;
+  const attaches = (part: string) => isUp(part) && /\sup\b(?!.*\s(-\w*d|--detach|--wait)\b)/.test(part);
+  const parts = cmd.split(/(&&|\|\|?|;)/); // what's between the commands is part of it
+  const first = parts.findIndex((part) => !startsNothing(part));
+  const last = parts.map(isUp).lastIndexOf(true);
+  const others = parts.filter((part, i) => i !== last && !startsNothing(part));
+  return {
+    others,
+    chained: !parts.slice(first).some((part) => part === ";" || part === "||"),
+    attaches: attaches(parts[last] ?? "") && !others.some(attaches),
+  };
+}
+
+/** Whether a command in a line can't start containers: "cd infra", "docker compose pull", "grep -v Running". */
 function startsNothing(part: string): boolean {
   // Not "make docker" or "./docker/seed.sh".
   if (/\b(docker|podman)(-compose)?\s+\S/.test(part)) return !/\s(up|start|run|restart|scale|watch)\b|\bcompose\b.*\screate\b/.test(part);
-  return CHANGES_SHELL.test(part) || /^\s*(true|test|\[|echo|sleep|mkdir|cp|rm)(\s|$)/.test(part);
+  // "source dev.env" sets variables, but "source db.sh" can do anything.
+  if (/^\s*(source|\.)\s+(?!\S*env)/.test(part)) return false;
+  return !/\w/.test(part) || CHANGES_SHELL.test(part) || /^\s*(true|test|\[|echo|sleep|mkdir|cp|rm|cat|grep|head|sed|awk|tail|tee)(\s|$)/.test(part);
 }
 
 /** Where a compose command has its service, by its port rule. A container's log only names the port it has inside. */
@@ -176,6 +179,7 @@ async function askCompose({ command, cwd, env }: Service, up: ComposeUp, project
 
 /** Whether Compose knows that a port isn't that of any container that a service's command can start. */
 export async function isNoneOfIts(port: number, svc: Service): Promise<boolean> {
+  if (lineOf(svc.command).others.some((part) => !composeUps(part).length)) return false;
   const projects = await Promise.all(composeUps(svc.command).map((up) => (up.wrapped ? null : askCompose(svc, up, true))));
   return projects.every((its) => its && Object.values(its).every((container) => container.ports && !hasPort(container, port)));
 }
@@ -184,23 +188,44 @@ export function hasPort({ ports }: Container, port: number): boolean {
   return !!ports?.some(([outside]) => outside === port);
 }
 
-/** The containers of any project that have a port, for a compose command whose own can't be told. Null if Docker can't say. */
-export async function containersOn(port: number, { command, env }: Service): Promise<Containers | null> {
+/** The Docker that a compose command goes by, as far as that can be told, and the variables to ask it with. Null for podman. */
+function dockerOf({ command, env }: Service): [string[], [string, string][]] | null {
   const up = composeUp(command);
   if (!up || /\bpodman\b/.test(command)) return null;
   // "docker --context dev compose", or "docker-compose"
   const docker = up.command[0] === "docker" ? up.command.slice(0, up.command.indexOf("compose")) : ["docker"];
   // "export DOCKER_CONTEXT=dev && docker compose up"
   const chosen = [...command.matchAll(/\b(DOCKER_\w+)=("[^"]*"|'[^']*'|[^\s;&|"']*)/g)];
-  const all = await api
-    .runningContainers(docker, [...env, ...chosen.map(([, name, value]): [string, string] => [name, value.replace(/["']/g, "")])])
-    .catch(() => null);
+  return [docker, [...env, ...chosen.map(([, name, value]): [string, string] => [name, value.replace(/["']/g, "")])]];
+}
+
+/** The containers of any project that have a port, and the names of all that run. */
+export interface OnPort {
+  on: Containers;
+  running: string[];
+}
+
+/** Which containers have a port, for a compose command whose own can't be told. Null if Docker can't say. */
+export async function containersOn(port: number, svc: Service): Promise<OnPort | null> {
+  const docker = dockerOf(svc);
+  const all = docker && (await api.runningContainers(...docker).catch(() => null));
   if (!all) return null;
   const on = Object.entries(all).filter(([, container]) => hasPort(container, port));
   // One on this machine's own network can have any port, and Docker doesn't know which. And after an "eval", as for
   // direnv, the command may go by another Docker.
-  const certain = Object.values(all).every(({ ports }) => ports) && !/\b(eval|unset)\s/.test(command);
-  return on.length || certain ? Object.fromEntries(on) : null;
+  const certain = Object.values(all).every(({ ports }) => ports) && !/\b(eval|unset)\s/.test(svc.command);
+  return on.length || certain ? { on: Object.fromEntries(on), running: Object.keys(all).map(nameOf) } : null;
+}
+
+/** Docker lists containers by name and id. */
+export function nameOf(container: string): string {
+  return container.split(" ")[0];
+}
+
+/** What Docker knows of these containers, by name. Of those it can't say anything about, there is nothing. */
+export async function factsOf(names: string[], svc: Service): Promise<Partial<Record<string, ContainerFacts>>> {
+  const docker = dockerOf(svc);
+  return (docker && (await api.inspectContainers(docker[0], names, docker[1]).catch(() => null))) ?? {};
 }
 
 /** Whether a service's own containers publish a port. Undefined if it has none, or that can't be told. */

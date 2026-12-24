@@ -114,14 +114,52 @@ pub fn running_containers(docker: &[String], env: &[(String, String)]) -> Option
     list(&mut ask)
 }
 
-/// Runs `ps`, whose rows are those of `COMPOSE_ROW` or `DOCKER_ROW`.
-fn list(ask: &mut Command) -> Option<Containers> {
+/// What Docker knows of a container that its list leaves out.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct Facts {
+    /// The Compose project it's of, if any.
+    project: Option<String>,
+    /// The ports on this machine it's meant to publish. When one is taken, Docker may start it without.
+    wants: Vec<u16>,
+}
+
+/// The facts about the containers with these names; one that isn't there is left out. `docker` is as for
+/// `running_containers`. None when Docker can't say.
+pub fn inspect_containers(docker: &[String], names: &[String], env: &[(String, String)]) -> Option<HashMap<String, Facts>> {
+    let (program, options) = docker.split_first()?;
+    let mut ask = Command::new(program);
+    ask.args(options).args(["container", "inspect", "--"]).args(names).envs(env.iter().cloned());
+    let (ok, out) = ask_docker(&mut ask)?;
+    let all: Vec<serde_json::Value> = serde_json::from_str(&out).ok()?;
+    let found: HashMap<_, _> = all.iter().filter_map(facts).collect();
+    // It also fails if just one of them isn't there.
+    (ok || !found.is_empty()).then_some(found)
+}
+
+/// From what `docker inspect` says of a container. What's missing there reads as null.
+fn facts(container: &serde_json::Value) -> Option<(String, Facts)> {
+    let name = container["Name"].as_str()?.trim_start_matches('/');
+    let project = container["Config"]["Labels"]["com.docker.compose.project"].as_str();
+    let ports = container["HostConfig"]["PortBindings"].as_object().into_iter().flatten();
+    let tcp = ports.filter(|(inside, _)| inside.ends_with("/tcp")).filter_map(|(_, outside)| outside.as_array()).flatten();
+    // Empty for any free port, and "8080-8090" for any of a range: it doesn't miss a certain one then.
+    let wants = tcp.filter_map(|port| port["HostPort"].as_str()?.parse().ok()).collect();
+    Some((name.to_string(), Facts { project: project.map(Into::into), wants }))
+}
+
+/// Whether Docker could answer, and what it said. None if it didn't in time.
+fn ask_docker(ask: &mut Command) -> Option<(bool, String)> {
     // TODO: Windows. Nobody has tried it there.
     if cfg!(windows) {
         return None;
     }
     // The first call after Docker has been idle can take seconds.
-    let (ok, out) = output(ask, Duration::from_secs(5))?;
+    output(ask, Duration::from_secs(5))
+}
+
+/// Runs `ps`, whose rows are those of `COMPOSE_ROW` or `DOCKER_ROW`.
+fn list(ask: &mut Command) -> Option<Containers> {
+    let (ok, out) = ask_docker(ask)?;
     let mut found = Containers::new();
     for row in out.lines() {
         // Not those of "compose run".
@@ -558,6 +596,44 @@ pub(crate) mod tests {
         assert_eq!(running_containers(&[], &env), None);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn docker_knows_the_project_of_a_container_and_the_ports_it_should_have() {
+        let root = tempfile::tempdir().unwrap();
+        let ask = |script: &str, names: &[&str]| {
+            let env = stand_in(root.path(), script);
+            inspect_containers(&strings(&["docker", "--context", "dev"]), &strings(names), &env)
+        };
+        // As Docker 29 has it. "db" runs without its port, as someone else has that; "gone" isn't there, which makes it fail.
+        let all = ask(
+            r#"[ "$TAG" = dev ] || exit 1
+            [ "$*" = "--context dev container inspect -- shop-db-1 web pg gone" ] || exit 1
+            cat <<'JSON'
+            [{"Id": "0a6f", "Name": "/shop-db-1", "Config": {"Labels": {"com.docker.compose.project": "shop"}},
+              "HostConfig": {"PortBindings": {
+                "5432/tcp": [{"HostIp": "", "HostPort": "5433"}, {"HostIp": "::1", "HostPort": "5434"}],
+                "53/udp": [{"HostIp": "", "HostPort": "53"}], "80/tcp": [{"HostIp": "", "HostPort": "8080-8081"}],
+                "81/tcp": [{"HostIp": "", "HostPort": ""}], "82/tcp": null, "83/tcp": [{}]}},
+              "NetworkSettings": {"Ports": {"5432/tcp": []}}},
+             {"Name": "/web", "Config": {"Labels": null}, "HostConfig": {"PortBindings": null}},
+             {"Name": "/pg"},
+             {"Id": "1f0c"}]
+JSON
+            echo 'Error response from daemon: No such container: gone' >&2
+            exit 1"#,
+            &["shop-db-1", "web", "pg", "gone"],
+        );
+        let facts = |name: &str, project: Option<&str>, wants| (name.to_string(), Facts { project: project.map(Into::into), wants });
+        // Any port of a range will do, so none of those is missed.
+        assert_eq!(all, Some(HashMap::from([facts("shop-db-1", Some("shop"), vec![5433, 5434]), facts("web", None, vec![]), facts("pg", None, vec![])])));
+
+        assert_eq!(ask("echo '[]'", &[]), Some(HashMap::new()));
+        assert_eq!(ask("echo '[]'; exit 1", &["pg"]), None, "the daemon isn't running");
+        assert_eq!(ask("echo 'unknown command'", &["pg"]), None);
+        assert_eq!(inspect_containers(&[], &[], &[]), None);
+        assert_eq!(inspect_containers(&strings(&["auxin-no-such-program"]), &[], &[]), None);
+    }
+
     /// Against the real Docker, which has to run and to have the image alpine. By hand:
     /// `cargo test --lib -- --ignored real_containers`
     #[cfg(unix)]
@@ -599,10 +675,33 @@ pub(crate) mod tests {
         compose(app, &["--profile", "dev", "down", "--remove-orphans", "-t", "1"]);
         let (_, db_container) = running.iter().find(|(name, _)| name.starts_with("auxin-lf-real-db-1 ")).unwrap();
         assert!(db_container.state == State::Up && db_container.ports.as_ref().is_some_and(|p| p[0].1 == 5432));
-        let said = String::from_utf8_lossy(&again.stderr).split_whitespace().collect::<Vec<_>>().join(" ");
+        let words = |out: &std::process::Output| String::from_utf8_lossy(&out.stderr).split_whitespace().collect::<Vec<_>>().join(" ");
+        let said = words(&again);
         assert!(said.contains("Container auxin-lf-real-db-1 Running"), "{said}");
         let (none, both) = (Some(vec![]), Some(vec![("job".to_string(), State::Done), up("web")]));
         assert_eq!(seen, [none.clone(), none, both.clone(), both, Some(vec![up("tool")]), Some(vec![up("db")]), Some(vec![up("db")]), None]);
+
+        // Two projects want the same port. Docker refuses it to the second once, and then starts its container without.
+        let port = real::free_port();
+        std::fs::write(root.path().join("one.yml"), format!("services:\n{}", service("db", &format!("command: sleep 60\n    ports: ['{port}:5432']"))))
+            .unwrap();
+        let project = |name: &str, args: &[&str]| {
+            Command::new("docker").args(["compose", "-p", name, "-f", "one.yml"]).args(args).current_dir(root.path()).output().unwrap()
+        };
+        let ups = ["auxin-lf-first", "auxin-lf-second", "auxin-lf-second"].map(|name| project(name, &["up", "-d"]));
+        let docker = strings(&["docker"]);
+        let known = inspect_containers(&docker, &strings(&["auxin-lf-first-db-1", "auxin-lf-none", "auxin-lf-second-db-1"]), &[]).unwrap();
+        let mut has: Vec<_> = running_containers(&docker, &[]).unwrap().into_iter().collect();
+        for name in ["auxin-lf-first", "auxin-lf-second"] {
+            project(name, &["down", "-t", "1"]);
+        }
+        assert_eq!(ups.each_ref().map(|up| up.status.success()), [true, false, true]);
+        assert!(words(&ups[1]).contains("on endpoint auxin-lf-second-db-1 ("), "{}", words(&ups[1]));
+        has.retain(|(name, _)| name.starts_with("auxin-lf-first-") || name.starts_with("auxin-lf-second-"));
+        has.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(has.into_iter().map(|(_, c)| c.ports.unwrap()).collect::<Vec<_>>(), [vec![(port, 5432)], vec![]]);
+        let facts = |project: &str| (format!("{project}-db-1"), Facts { project: Some(project.into()), wants: vec![port] });
+        assert_eq!(known, HashMap::from([facts("auxin-lf-first"), facts("auxin-lf-second")]));
     }
 
     #[test]

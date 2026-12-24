@@ -154,6 +154,13 @@ export interface Container {
 }
 export type Containers = Record<string, Container>;
 
+export interface ContainerFacts {
+  /** The Compose project it's of, if any. */
+  project: string | null;
+  /** The ports on this machine it's meant to publish. When one is taken, Docker may start it without. */
+  wants: number[];
+}
+
 export const api = {
   scanWorkspace: (root: string) => invoke<DetectedService[]>("scan_workspace", { root }),
   inspectFolder: (path: string) => invoke<DetectedService | null>("inspect_folder", { path }),
@@ -177,6 +184,9 @@ export const api = {
    * before "compose". Null if Docker can't say.
    */
   runningContainers: (docker: string[], env: [string, string][]) => invoke<Containers | null>("running_containers", { docker, env }),
+  /** What Docker knows of the containers with these names. One that isn't there is left out. Null if Docker can't say. */
+  inspectContainers: (docker: string[], names: string[], env: [string, string][]) =>
+    invoke<Record<string, ContainerFacts> | null>("inspect_containers", { docker, names, env }),
   loadConfig: () => invoke<string | null>("load_config"),
   saveConfig: (json: string) => invoke<void>("save_config", { json }),
   openInEditor: (path: string) => invoke<void>("open_in_editor", { path }),

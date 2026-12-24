@@ -67,6 +67,11 @@ describe("composedContainer", () => {
       [" Container infra-db-1 Recreated ", "infra-db-1"],
       [" Container infra-db-1 Starting ", "infra-db-1"], // all there is to see of one that was stopped, if it fails
       ["[0]  Container infra-db-1  Healthy", "infra-db-1"],
+      // Docker can't give it its port. After "tail -n 1" that's all there is to see.
+      [
+        "Error response from daemon: … external connectivity on endpoint infra-db-1 (faae41): Bind for 0.0.0.0:5433 failed: port is already allocated",
+        "infra-db-1",
+      ],
       // Another project's may have this name, or it's the one that has to go.
       [" Container infra-db-1 Creating ", undefined],
       [" Container infra-db-1 Recreate ", undefined],

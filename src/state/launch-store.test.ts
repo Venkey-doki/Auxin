@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { Containers, LogEvent, StartSpec, StatusEvent } from "../lib/api";
+import type { ContainerFacts, Containers, LogEvent, StartSpec, StatusEvent } from "../lib/api";
 import type { DetectedService, ReadyRule } from "../lib/types";
 
 /** Stands in for the Rust side: which ports accept connections, what was started, and its events. */
@@ -15,8 +15,12 @@ const rust = vi.hoisted(() => ({
   containers: null as Record<string, [number, number][] | null> | null,
   /** Those of them that aren't up: finished with code 0, or only just started, crashing or failed. */
   notUp: {} as Record<string, "done" | "down">,
-  /** What `docker ps` lists, and the port each container publishes (null on this machine's own network). */
+  /** What `docker ps` lists, and the port each container publishes (null on this machine's own network, 0 for none). */
   docker: [] as { name: string; id?: string; port: number | null; state?: "down" }[] | null,
+  /** Whether Docker tells the project of a container, "shop" for "shop-db-1", as it does for all that Compose has made. */
+  labels: false,
+  /** The ports that containers are meant to publish, where that's not 5433 for a database and none for others. */
+  wants: {} as Record<string, number[]>,
   started: [] as string[],
   stopped: [] as string[],
   config: "",
@@ -53,8 +57,16 @@ vi.mock("../lib/api", () => ({
       return rust.containers && Object.fromEntries(all);
     }),
     runningContainers: vi.fn(async (_docker: string[], _env: [string, string][]) => {
-      const all = rust.docker?.map(({ name, id = "1f0c", port, state = "up" }) => [`${name} ${id}`, { state, ports: port ? [[port, 5432]] : null }]);
+      const all = rust.docker?.map(({ name, id = "1f0c", port, state = "up" }) => [
+        `${name} ${id}`,
+        { state, ports: port === null ? null : port ? [[port, 5432]] : [] },
+      ]);
       return all ? Object.fromEntries(all) : null;
+    }),
+    inspectContainers: vi.fn(async (_docker: string[], names: string[], _env: [string, string][]) => {
+      const project = (name: string) => (rust.labels && /^(.+)-[a-z]+-\d+$/.exec(name)?.[1]) || null;
+      const wants = (name: string) => rust.wants[name] ?? (/-db-\d+$/.test(name) ? [5433] : []);
+      return rust.docker && Object.fromEntries(names.map((name) => [name, { project: project(name), wants: wants(name) }]));
     }),
     start: vi.fn(async ({ id }: StartSpec) => {
       await rust.onStart(id);
@@ -162,6 +174,8 @@ beforeEach(() => {
   rust.containers = null;
   rust.notUp = {};
   rust.docker = [];
+  rust.labels = false;
+  rust.wants = {};
   rust.started = [];
   rust.stopped = [];
   rust.onStart = async () => undefined;
@@ -1722,8 +1736,10 @@ describe("ready: containers", () => {
   });
 
   /** What Docker says when it can't give a container its port. It's the last thing before Compose fails. */
-  const refuses = (container: string) =>
+  const refuses = (container: string) => {
+    rust.wants[container] = [5433];
     print("db", `Error response from daemon: … on endpoint ${container} (2ea5): Bind for 0.0.0.0:5433 failed: port is already allocated`, Date.now(), "stderr");
+  };
 
   it("compose: with a port rule, says who has the port when the service's own container was only stopped", async () => {
     const commands = [
@@ -1967,6 +1983,324 @@ describe("ready: containers", () => {
         expect(run.result, `${command}, ${output}`).toMatchObject({ why, notStarted: ["api"] });
       });
     }
+  });
+
+  /** As `each`, for a Docker that tells which project a container is of, and what `docker run --name pg -p 5433:5432` is meant to have. */
+  async function eachLabelled(commands: string[], test: (command: string) => Promise<void>) {
+    rust.labels = true;
+    rust.wants = { pg: [5433] };
+    await each(commands, test);
+  }
+  const FILTERED = ["cd infra && docker compose up -d 2>&1 | tail -n 1", "export TAG=dev && docker compose up -d 2>&1 | grep -v Creat"];
+  /** What else in a line can start the container with the port. */
+  const HELPED = [
+    "make db && docker compose -f app.yml up -d",
+    "docker start pg && cd app && docker compose up -d",
+    "cd app && docker compose up -d && ./db.sh && docker compose ps",
+  ];
+
+  it("compose: with a port rule, its own container is known by its project when the output is filtered", async () => {
+    await eachLabelled(FILTERED, async (command) => {
+      published("infra-db-1", 5433); // since yesterday
+      const run = start();
+      await pass(1_000);
+      says("infra-cache-1", "Running"); // which one comes last is up to chance
+      emit("db", "exited", 0);
+      await pass(3_000);
+      expect(run.result, command).toEqual({ status: "ready" });
+    });
+    // "grep" fails if it has nothing to say.
+    await eachLabelled(["cd infra && docker compose up -d 2>&1 | grep -v Running"], async (command) => {
+      for (const times of [1, 2]) {
+        if (times === 1) published("infra-db-1", 5433);
+        const run = start();
+        await pass(1_000);
+        if (times === 2) says("infra-cache-1", "Started");
+        emit("db", "crashed", 1);
+        await pass(300);
+        expect(run.result, command).toMatchObject({ why: "db crashed with exit code 1" });
+        expect(rust.started, command).toHaveLength(times);
+      }
+    });
+  });
+
+  it("compose: with a port rule, one of its project counts once Compose is through with all, if the command runs on", async () => {
+    await eachLabelled(["cd infra && docker compose up -d 2>&1 | grep -v Running && docker compose logs -f"], async (command) => {
+      published("infra-db-1", 5433);
+      const run = start();
+      await pass(3_000);
+      says("infra-cache-1", "Recreate");
+      says("infra-cache-1", "Recreated");
+      await pass(1_500);
+      says("infra-job-1", "Created");
+      await pass(1_000);
+      says("infra-db-1", "Recreate"); // it's the next to go, which can take a while
+      await pass(5_000);
+      expect(rust.started, command).toEqual(["db"]);
+      rust.docker = [];
+      rust.ports.clear();
+      says("infra-db-1", "Recreated");
+      await pass(500);
+      comesUp("infra-db-1", 5433);
+      await pass(2_600);
+      expect(run.result, command).toEqual({ status: "ready" });
+    });
+    await eachLabelled(["cd infra && docker compose up -d 2>&1 | tail -n 1 && docker compose logs -f"], async (command) => {
+      published("infra-db-1", 5433);
+      start();
+      await pass(3_000);
+      says("infra-cache-1", "Running");
+      await pass(1_500);
+      expect(rust.started, command).toEqual(["db"]);
+      await pass(800);
+      expect(rust.started, command).toEqual(["db", "api"]);
+    });
+  });
+
+  it("compose: with a port rule, someone else's container is known by its project when the output is filtered", async () => {
+    for (const other of ["old-db-1", "pg"]) {
+      await eachLabelled(FILTERED, async (command) => {
+        published(other, 5433);
+        const refused = start();
+        await pass(1_000);
+        refuses("infra-db-1"); // all there is to see
+        emit("db", "exited", 0); // that of "tail"
+        await pass(1_000);
+        expect(refused.result, `${command}, ${other}`).toMatchObject({ why: `db finished early. ${THEIRS}`, notStarted: ["api"] });
+
+        // Now Docker starts it without the port. The last line may be about another one.
+        for (const last of ["infra-db-1", "infra-cache-1"]) {
+          const early = start();
+          await pass(1_000);
+          says(last, "Started");
+          emit("db", "exited", 0);
+          await pass(1_000);
+          expect(early.result, `${command}, ${other}, ${last}`).toMatchObject({ why: `db finished early. ${THEIRS}` });
+        }
+      });
+    }
+  });
+
+  it("compose: with a port rule, a container that something else in the line has started is its own once all went well", async () => {
+    for (const [name, port] of [
+      ["infra-db-1", 5433],
+      ["pg", 5433],
+    ] as const) {
+      await eachLabelled(HELPED, async (command) => {
+        // Compose can be asked about the first, and knows nothing of the port.
+        rust.containers = command.startsWith("make") ? { web: [] } : null;
+        for (const time of ["first", "left running"]) {
+          useStore.setState({ runtime: {} });
+          rust.started = [];
+          const run = start();
+          await pass(500);
+          if (time === "first") published(name, port);
+          await pass(500);
+          says("app-web-1", time === "first" ? "Started" : "Running");
+          await pass(3_000);
+          expect(rust.started, `${command}, ${name}, ${time}`).toEqual(["db"]); // it may yet fail
+          emit("db", "exited", 0);
+          await pass(3_000);
+          expect(run.result, `${command}, ${name}, ${time}`).toEqual({ status: "ready" });
+          emit("api", "stopped");
+        }
+      });
+    }
+  });
+
+  it("compose: with a port rule, that one is also its own once the last 'up' has attached to its containers", async () => {
+    await eachLabelled(["make db && docker compose -f app.yml up", "docker start pg && cd app && docker compose up"], async (command) => {
+      published("pg", 5433);
+      const run = start();
+      await pass(5_000);
+      published("app-web-1", 8080);
+      says("app-web-1", "Created");
+      print("db", "Attaching to web-1");
+      says("app-web-1", "Started");
+      await pass(1_700);
+      expect(rust.started, command).toEqual(["db"]);
+      await pass(600);
+      expect(rust.started, command).toEqual(["db", "api"]);
+      await pass(2_300);
+      expect(run.result, command).toEqual({ status: "ready" });
+    });
+    // A script may have attached to a job before that, and Compose can still fail right after it attaches.
+    await eachLabelled(["make migrate && docker start pg && cd infra && docker compose up"], async (command) => {
+      published("pg", 5433);
+      start();
+      await pass(1_000);
+      says("infra-migrate-1", "Created");
+      print("db", "Attaching to migrate-1");
+      await pass(10_000);
+      published("infra-web-1", 8080);
+      print("db", "Attaching to web-1");
+      await pass(1_700);
+      expect(rust.started, command).toEqual(["db"]);
+      await pass(600);
+      expect(rust.started, command).toEqual(["db", "api"]);
+    });
+    // But this can be about what came before, such as a job.
+    const others = [
+      "make migrate && docker compose up",
+      "docker compose up migrate && docker compose up",
+      "make db && docker compose up -d && docker compose logs -f",
+    ];
+    await eachLabelled(
+      others.map((command) => `cd infra && ${command}`),
+      async (command) => {
+        published("old-db-1", 5433);
+        const run = start();
+        await pass(1_000);
+        says("infra-migrate-1", "Created");
+        print("db", "Attaching to migrate-1");
+        if (!command.includes("make migrate")) published("infra-migrate-1", 8080); // it still runs
+        await pass(60_000);
+        expect(run.result, command).toMatchObject({ why: UNCLEAR, notStarted: ["api"] });
+      },
+    );
+  });
+
+  it("compose: with a port rule, nobody is blamed for a container that something else in the line may have started", async () => {
+    await eachLabelled([...HELPED, ...HELPED.map((command) => `${command} 2>&1 | tail -n 1`)], async (command) => {
+      published("pg", 5433);
+      for (const times of [1, 2]) {
+        const run = start();
+        await pass(1_000);
+        says("app-web-1", "Created");
+        emit("db", "crashed", 1); // the image has no such command
+        await pass(300);
+        expect(run.result, command).toMatchObject({ why: "db crashed with exit code 1", notStarted: ["api"] });
+        expect(rust.started, command).toHaveLength(times);
+      }
+    });
+    // What comes before ";" may have failed.
+    await eachLabelled(["docker start pg; docker compose -f $APP/dev.yml up -d", "make db || true; cd app && docker compose up -d"], async (command) => {
+      published("old-db-1", 5433);
+      const run = start();
+      await pass(1_000);
+      says("app-web-1", "Started");
+      emit("db", "exited", 0);
+      await pass(60_300);
+      expect(run.result, command).toMatchObject({ why: UNCLEAR, notStarted: ["api"] });
+    });
+  });
+
+  it("compose: with a port rule, isn't ready when what the line has started runs without its port", async () => {
+    // "make db" and "docker start" fail if someone else has the port, but only once.
+    await eachLabelled(["make db && docker compose -f $APP/dev.yml up -d", "docker start pg && cd app && docker compose up -d"], async (command) => {
+      published("old-db-1", 5433);
+      if (command.startsWith("docker")) {
+        const refused = start();
+        await pass(500);
+        refuses("pg");
+        emit("db", "crashed", 1);
+        await pass(300);
+        expect(refused.result, command).toMatchObject({ why: `db crashed with exit code 1. ${THEIRS}` });
+      }
+      rust.docker!.push({ name: command.startsWith("make") ? "infra-db-1" : "pg", port: 0 });
+      const run = start();
+      await pass(1_000);
+      says("app-web-1", "Started");
+      emit("db", "exited", 0);
+      await pass(60_300);
+      expect(run.result, command).toMatchObject({ why: UNCLEAR, notStarted: ["api"] });
+    });
+    // Nor when Compose names none.
+    await eachLabelled(["cd infra && docker compose --progress quiet up -d"], async (command) => {
+      published("old-db-1", 5433);
+      rust.docker!.push({ name: "infra-db-1", port: 0 });
+      const run = start();
+      await pass(1_000);
+      emit("db", "exited", 0);
+      await pass(60_300);
+      expect(run.result, command).toMatchObject({ why: UNCLEAR, notStarted: ["api"] });
+    });
+  });
+
+  it("compose: with a port rule, someone else is blamed whatever is in the line, if a container of its own can't have the port", async () => {
+    const commands = [
+      "npm run build && docker compose up -d",
+      "./seed.sh; cd infra && docker compose up -d",
+      "cd infra && docker compose up -d && ./wait.sh && docker compose ps",
+    ];
+    await eachLabelled(commands, async (command) => {
+      rust.containers = command.startsWith("npm") ? { db: [] } : null;
+      published("old-db-1", 5433);
+      const failed = start();
+      await pass(1_000);
+      says("infra-db-1", "Starting");
+      refuses("infra-db-1");
+      emit("db", "crashed", 1);
+      await pass(300);
+      expect(failed.result, command).toMatchObject({ why: `db crashed with exit code 1. ${THEIRS}` });
+
+      const early = start();
+      await pass(1_000);
+      says("infra-db-1", "Started");
+      emit("db", "exited", 0);
+      await pass(1_000);
+      expect(early.result, command).toMatchObject({ why: `db finished early. ${THEIRS}` });
+    });
+    // A port that no container has isn't one that the line could have started.
+    await eachLabelled(HELPED, async (command) => {
+      taken(5433);
+      const run = start();
+      await pass(2_600);
+      expect(run.result, command).toMatchObject({ why: THEIRS });
+      expect(rust.started, command).toEqual([]);
+    });
+  });
+
+  it("compose: with a port rule, nobody is blamed when Docker knows nothing more of a container", async () => {
+    const answer = vi.mocked(api.inspectContainers).getMockImplementation()!;
+    onTestFinished(() => void vi.mocked(api.inspectContainers).mockImplementation(answer));
+    const answers: (Record<string, ContainerFacts> | null)[] = [{ "infra-cache-1": { project: "infra", wants: [] } }, {}, null];
+    for (const said of answers) {
+      vi.mocked(api.inspectContainers).mockImplementation(async () => said);
+      await eachLabelled(["cd infra && docker compose up -d"], async (command) => {
+        published("infra-db-1", 5433); // it's just being removed
+        const run = start();
+        await pass(1_000);
+        says("infra-cache-1", "Started");
+        emit("db", "crashed", 1);
+        await pass(300);
+        expect(run.result, command).toMatchObject({ why: "db crashed with exit code 1" });
+      });
+    }
+  });
+
+  it("compose: with a port rule, nobody else is blamed when two containers of a service want the same port", async () => {
+    await eachLabelled(["cd infra && docker compose up -d --scale db=2"], async (command) => {
+      const run = start();
+      await pass(1_000);
+      published("infra-db-2", 5433);
+      says("infra-db-1", "Starting");
+      refuses("infra-db-1");
+      emit("db", "crashed", 1);
+      await pass(300);
+      expect(run.result, command).toMatchObject({ why: "db crashed with exit code 1" });
+    });
+  });
+
+  it("compose: with a port rule, Docker is only asked for more about a container that Compose hasn't named", async () => {
+    await eachLabelled(["cd infra && docker --context dev compose up"], async () => {
+      const asked = vi.mocked(api.inspectContainers).mockClear();
+      start();
+      await pass(500);
+      published("infra-cache-1", 6379);
+      comesUp("infra-db-1", 5433);
+      await pass(5_000);
+      expect(rust.started).toEqual(["db", "api"]);
+      expect(asked).not.toHaveBeenCalled();
+
+      ["db", "api"].forEach((id) => emit(id, "stopped"));
+      start();
+      await pass(1_000);
+      expect(asked).not.toHaveBeenCalled(); // it has named none yet
+      says("infra-cache-1", "Running");
+      await pass(300);
+      expect(asked).toHaveBeenLastCalledWith(["docker", "--context", "dev"], ["infra-cache-1", "infra-db-1"], []);
+    });
   });
 
   it("compose: with a port rule, a container can also be of another 'up', or what one depends on", async () => {
