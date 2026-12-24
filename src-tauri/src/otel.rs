@@ -848,8 +848,28 @@ async fn receive(req: Request<Incoming>) -> Result<(Bytes, bool), StatusCode> {
 /// The spans in the body of an export request.
 pub(crate) fn decode(body: &[u8], json: bool, gzip: bool) -> Result<Vec<Span>, StatusCode> {
     let body = unpack(body, gzip)?;
-    let req = if json { serde_json::from_slice(&body).ok() } else { ExportTraceServiceRequest::decode(&*body).ok() };
+    let req = if json { serde_json::from_slice(&body).ok().or_else(|| with_odd_numbers(&body)) } else { ExportTraceServiceRequest::decode(&*body).ok() };
     req.map(flatten).ok_or(StatusCode::BAD_REQUEST)
+}
+
+/// An export request in JSON whose attributes have a number that JSON has no way to write. OTLP has it as a text
+/// (`{"doubleValue":"NaN"}`), which isn't a number to the parser. Read as a text here, it doesn't cost the whole request.
+fn with_odd_numbers(body: &[u8]) -> Option<ExportTraceServiceRequest> {
+    use serde_json::Value as Json;
+    fn mend(v: &mut Json) {
+        match v {
+            Json::Array(a) => a.iter_mut().for_each(mend),
+            Json::Object(o) => match o.remove("doubleValue") {
+                Some(Json::String(n)) => *v = serde_json::json!({ "stringValue": n }),
+                Some(n) => *v = serde_json::json!({ "doubleValue": n }),
+                None => o.values_mut().for_each(mend),
+            },
+            _ => {}
+        }
+    }
+    let mut request = serde_json::from_slice(body).ok()?;
+    mend(&mut request);
+    serde_json::from_value(request).ok()
 }
 
 /// The spans in what a start helper sends: one start, or a list of them.
@@ -1237,6 +1257,25 @@ pub(crate) mod tests {
         assert_eq!(post(port, "/v1/traces", &headers, gz.finish().unwrap()).0, 200);
         assert_eq!(state.status().spans, 8);
         assert_eq!(post(port, "/v1/traces", &headers, b"not gzip".to_vec()).0, 400);
+    }
+
+    /// AI SDK 3 and 4 count tokens as NaN when the provider doesn't say.
+    #[test]
+    fn a_number_json_cannot_write_does_not_cost_the_request() {
+        let received = |value: &str| {
+            let attributes = serde_json::json!([
+                { "key": "ai.usage.promptTokens", "value": { "doubleValue": value } },
+                { "key": "ratios", "value": { "arrayValue": { "values": [{ "doubleValue": value }, { "doubleValue": 0.5 }] } } },
+                { "key": "ai.model.id", "value": { "stringValue": "gpt-4o" } },
+            ]);
+            let one = serde_json::json!({ "traceId": T1, "spanId": "eee19b7ec3c1b174", "name": "ai.streamText.doStream", "attributes": attributes });
+            let body = serde_json::json!({ "resourceSpans": [{ "scopeSpans": [{ "spans": [one] }] }] }).to_string();
+            decode(body.as_bytes(), true, false).unwrap().remove(0).attributes
+        };
+        for value in ["NaN", "-Infinity"] {
+            let wanted = [("ai.usage.promptTokens", MASK.into()), ("ratios", format!("[{value}, 0.5]")), ("ai.model.id", "gpt-4o".into())];
+            assert_eq!(received(value), wanted.map(|(k, v)| (k.to_string(), v)));
+        }
     }
 
     #[test]
