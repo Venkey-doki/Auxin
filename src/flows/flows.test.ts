@@ -33,6 +33,81 @@ describe("curl import", () => {
     expect(r).toMatchObject({ method: "PUT", url: "http://a/b", body: '{"x":"y"}' });
     expect(r.headers[0]).toEqual(["X-Q", "it's"]);
   });
+
+  it("reads headers as curl does: a name with a colon leaves it out, a name with a semicolon sends it empty", () => {
+    const headers = (args: string) => parseCurl(`curl http://x ${args}`)!.headers;
+    expect(headers(`-H 'Content-Type:' -H 'Accept: '`)).toEqual([]);
+    expect(headers(`-H 'X-Empty;'`)).toEqual([["X-Empty", ""]]);
+    expect(headers(`-H 'X-List: a;' -H 'nonsense' -H ';'`)).toEqual([["X-List", "a;"]]);
+  });
+
+  it("says so when the body is in a file, which it doesn't read", () => {
+    const warnings = (args: string) => parseCurl(`curl http://x ${args}`)!.warnings;
+    for (const flag of ["-d", "--data", "--data-ascii", "--data-binary", "--data-urlencode", "--json"])
+      expect(warnings(`${flag} @a.json`)).toEqual([expect.stringContaining("@a.json")]);
+    expect(warnings("--data-raw @a.json")).toBeUndefined();
+    expect(warnings("-d a@b")).toBeUndefined();
+  });
+});
+
+describe("curl export", () => {
+  const request = { method: "GET", url: "http://a/b", headers: [] as [string, string][], body: "" };
+
+  it("stops curl from calling a body a form when it has no content type", () => {
+    const post = { ...request, method: "POST" };
+    expect(toCurl({ ...post, body: "hello" })).toBe("curl -X POST 'http://a/b' \\\n  -H 'Content-Type:' \\\n  --data-raw 'hello'");
+    expect(toCurl({ ...post, file: "/w/a.json" })).toBe("curl -X POST 'http://a/b' \\\n  -H 'Content-Type:' \\\n  --data-binary '@/w/a.json'");
+    expect(toCurl(post)).toBe("curl -X POST 'http://a/b'");
+    expect(toCurl({ ...post, headers: [["content-type", "text/plain"]], body: "hello" })).not.toContain("Content-Type:");
+  });
+
+  it.each([
+    ["http://a/b?x=1", "-X GET 'http://a/b?x=1'"],
+    ["http://a/b?filter[status]=open", "-X GET -g 'http://a/b?filter[status]=open'"],
+    ["http://a/{id}", "-X GET -g 'http://a/{id}'"],
+    ["http://a/b?t={{pin}}", "-X GET -g 'http://a/b?t={{pin}}'"],
+    ["http://a/b c?q=hello world", "-X GET 'http://a/b%20c?q=hello%20world'"],
+    [" http://a/b\t?q=1\n2 ", "-X GET 'http://a/b?q=12'"],
+    ['http://a/é?q="ü"&r=<1>', "-X GET 'http://a/%C3%A9?q=%22%C3%BC%22&r=%3C1%3E'"],
+    ["http://a/b%20c?q=100%", "-X GET 'http://a/b%20c?q=100%'"],
+  ])("writes the URL %j so that curl sends it as Auxin does", (url, written) => {
+    expect(toCurl({ ...request, url })).toBe(`curl ${written}`);
+  });
+
+  it("asks for HEAD in a way that doesn't wait for a body", () => {
+    expect(toCurl({ ...request, method: "HEAD" })).toBe("curl -I 'http://a/b'");
+    // curl refuses -I together with a body.
+    expect(toCurl({ ...request, method: "HEAD", body: "x" })).toContain("curl -X HEAD 'http://a/b'");
+  });
+
+  it("quotes a method that isn't a plain word, as a flow file from elsewhere can have anything there", () => {
+    expect(toCurl({ ...request, method: "GET; ID #" })).toBe("curl -X 'GET; ID #' 'http://a/b'");
+    expect(toCurl({ ...request, method: "M-SEARCH" })).toBe("curl -X M-SEARCH 'http://a/b'");
+  });
+
+  it("sends a header without a value too", () => {
+    const headers: [string, string][] = [
+      ["X-Empty", ""],
+      ["X-Blank", "  "],
+    ];
+    expect(toCurl({ ...request, headers })).toBe("curl -X GET 'http://a/b' \\\n  -H 'X-Empty;' \\\n  -H 'X-Blank;'");
+  });
+
+  it.each([
+    { name: "quotes", method: "PUT", headers: [["X-Q", `it's "it"`]], body: `{"x":"it's"}` },
+    { name: "text without a content type", method: "POST", body: "hello" },
+    { name: "a line that ends in a backslash", method: "POST", body: "a\\\nb\\\\\r\n--url $'x' \\" },
+    { name: "a body that starts with @", method: "POST", body: "@a.json" },
+    { name: "brackets, braces and an encoded space", url: `http://a/{b}/c%20d?filter[x]=1&t={{pin}}` },
+    { name: "a URL that starts with a placeholder", url: "{{base}}/users" },
+    { name: "HEAD", method: "HEAD", headers: [["X-A", "1"]] },
+    { name: "HEAD with a body", method: "HEAD", body: "x" },
+    { name: "empty headers", headers: [["X-Empty", ""], ["X-Semi", "a;"], ["X-Colon", "a:b"]] }, // prettier-ignore
+    { name: "an empty content type", method: "POST", headers: [["Content-Type", ""]], body: "x" },
+  ] as (Partial<typeof request> & { name: string })[])("can be pasted back: $name", ({ name: _, ...rest }) => {
+    const sent = { ...request, ...rest };
+    expect(parseCurl(toCurl(sent))).toEqual(sent);
+  });
 });
 
 describe("templatize", () => {

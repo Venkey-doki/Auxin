@@ -408,9 +408,10 @@ Requests are sent from **Rust**, not from the webview's `fetch`. That means:
 - **Content types:** JSON is pretty-printed with syntax colour (prototype), with copy/collapse/search. Other types show as text. Images and PDFs show a preview, or "binary, N KB" with a save button.
 
 **curl:**
-- Import uses `src/lib/curl.ts`, already built and tested. It recovers from unclosed quotes and warns about missing tokens.
+- Import uses `src/lib/curl.ts`, already built and tested. It recovers from unclosed quotes and warns about missing tokens, and about a body that is in a file (`-d @file`), which it doesn't read. As in curl, `-H 'Name:'` leaves a header out and `-H 'Name;'` sends it without a value.
 - A pasted `localhost:<port>` URL is rewritten to `{{alias}}` (prototype behaviour). A pasted `Authorization` value is moved to a secret var (`{{token}}`, or `{{token2}}` when `token` already exists), so it never lands in git.
-- Export: "Copy as curl" with variables resolved, and secrets resolved only when the user confirms.
+- Export: "Copy as curl" gives a command for bash that sends what Auxin sends, with variables resolved. On Windows, a note next to the buttons says that it's for bash, such as Git Bash.
+- Secrets, and values extracted into token-like variables or under a secret's name, stay `{{name}}` in that command and in its preview, in form bodies too. "Copy with secrets" fills them in.
 
 ## 7. UI
 

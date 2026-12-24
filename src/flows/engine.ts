@@ -419,7 +419,8 @@ export function validateFlow(items: FlowItem[], ctx: ValidateContext): Issue[] {
 export const RECORD_BODY_CAP = 64 * 1024;
 const HIDDEN = "••••••";
 const SENSITIVE_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)$/i;
-const SENSITIVE_KEY = /token|secret|passw|api[-_]?key|authorization|cookie|session|jwt|credential|private[-_]?key/i;
+/** Names whose values are never shown. */
+export const SENSITIVE_KEY = /token|secret|passw|api[-_]?key|authorization|cookie|session|jwt|credential|private[-_]?key/i;
 
 const maskAll = (text: string, secrets: string[]) => secrets.filter((v) => v.length >= 4).reduce((t, v) => t.split(v).join(HIDDEN), text);
 
