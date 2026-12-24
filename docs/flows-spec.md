@@ -360,7 +360,7 @@ Each line in the window gets the best of three tiers:
 
 Correlation values have no spaces in them and are taken from:
 - the request URL's path and query, the request and response bodies if they are JSON, and every `extract` value: UUIDs, numbers, and ids that mix letters and digits, from 6 characters on,
-- query parameters and JSON fields named `id`, `*Id`, `*_id`, `uuid` or `guid`: any value from 4 characters on, except the port of a service.
+- query parameters and JSON fields named `id`, `*Id`, `*_id`, `uuid` or `guid`: any value from 4 characters on, except a JSON number that is a service's port.
 
 So plain words, status codes and years don't count, unless a field named like an id has them.
 
