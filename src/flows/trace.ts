@@ -146,6 +146,9 @@ export interface TraceInput {
   values: string[];
 }
 
+/** What Auxin's process manager writes in the log of a service that crashed. It writes "Stopped" for one you stopped. */
+const CRASHED = /^Process (exited with code (?!0$)|was terminated by a signal)/;
+
 const AUX_ID = /\baux-[0-9a-f]{8}\b/g;
 
 /** A line tagged with another Auxin request's id belongs to that request, not this one. */
@@ -159,6 +162,8 @@ export function computeTrace(input: TraceInput): TraceResult {
   const nearby: TraceLine[] = [];
   const matched = new Map<string, { kind: "request-id" | "value"; label: string }>();
   const unavailable: string[] = [];
+  /** Services that logged an error for this request, or crashed meanwhile. */
+  const bad = new Set<string>();
 
   for (const svc of input.services) {
     const buf = input.linesByService[svc.id];
@@ -167,7 +172,11 @@ export function computeTrace(input: TraceInput): TraceResult {
       continue;
     }
     for (const l of buf) {
-      if (l.ts < input.windowStart || l.ts > input.windowEnd || l.stream === "system") continue;
+      if (l.ts < input.windowStart || l.ts > input.windowEnd) continue;
+      if (l.stream === "system") {
+        if (CRASHED.test(l.plain)) bad.add(svc.id);
+        continue;
+      }
       if (otherRequest(l.plain, input.requestId)) continue;
       const base = { ts: l.ts, service: svc.id, alias: svc.alias, text: l.text, level: levelOf(l) };
       if (l.plain.includes(input.requestId) || (input.traceId && l.plain.includes(input.traceId))) {
@@ -189,7 +198,6 @@ export function computeTrace(input: TraceInput): TraceResult {
   // Hops: services in order of their first matched line; the entry service first.
   const first = new Map<string, number>();
   const last = new Map<string, number>();
-  const bad = new Set<string>();
   for (const l of lines) {
     if (!first.has(l.service)) first.set(l.service, l.ts);
     last.set(l.service, l.ts);

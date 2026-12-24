@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import processManager from "../../src-tauri/src/process.rs?raw";
 import { evalCheck, extractValue, getPath, parsePath, type ResponseView } from "./eval";
 import { isStep, parseFlow, serializeFlow, type Check } from "./model";
 import { computeTrace, correlationValues, isCorrelationValue, newTraceIds, type LogLineIn, type TraceService } from "./trace";
@@ -223,6 +224,50 @@ describe("computeTrace", () => {
       linesByService: { "/w/router": [L(1500, "trace_id=0af7651916cd43dd8448eb211c80319c span ok")] },
     });
     expect(t.lines[0]).toMatchObject({ tier: 1, match: base.traceId });
+  });
+});
+
+describe("a service that ends while the request is traced", () => {
+  /** Whether the hop of a service that logged the request, and then this about its process, is fine. */
+  const hop = (note: string, ts = 1400) =>
+    computeTrace({
+      requestId: "aux-1a2b3c4d",
+      traceId: "",
+      windowStart: 1000,
+      windowEnd: 5000,
+      services: [{ id: "/w/worker", alias: "worker", inFlow: true, managed: true }],
+      linesByService: {
+        "/w/worker": [
+          { ts: 1300, stream: "stdout", text: "job req=aux-1a2b3c4d", plain: "job req=aux-1a2b3c4d" },
+          { ts, stream: "system", text: note, plain: note },
+        ],
+      },
+      values: [],
+    });
+
+  it.each(["Process exited with code 1", "Process exited with code -1073741819", "Process exited with code 10", "Process was terminated by a signal"])(
+    "fails its hop when it crashed: %s",
+    (note) => {
+      const t = hop(note);
+      expect(t.hops).toEqual([expect.objectContaining({ alias: "worker", ok: false })]);
+      // Auxin's own lines say what happened to the service; they aren't what it logged for the request.
+      expect(t.lines.map((l) => l.text)).toEqual(["job req=aux-1a2b3c4d"]);
+      expect(t.nearby).toEqual([]);
+    },
+  );
+
+  it.each(["Process exited with code 0", "Stopped", "$ npm run dev"])("leaves its hop alone when it didn't: %s", (note) => {
+    expect(hop(note).hops[0].ok).toBe(true);
+  });
+
+  it("leaves its hop alone when it crashed before or after", () => {
+    expect(hop("Process exited with code 1", 999).hops[0].ok).toBe(true);
+    expect(hop("Process exited with code 1", 5001).hops[0].ok).toBe(true);
+  });
+
+  it("goes by the words the process manager writes", () => {
+    expect(processManager).toContain('format!("Process exited with code {c}")');
+    expect(processManager).toContain('"Process was terminated by a signal"');
   });
 });
 

@@ -373,7 +373,7 @@ Matching runs in TypeScript in the webview over the buffers it already holds. Co
 
 - **Hop order:** by the first tier-1 or tier-2 line from each service. The entry service (the URL's target) is always first.
 - **Hop time:** the span from that service's first to last matched line. The entry service uses the HTTP response time instead. Spans are labelled "≈" in the tooltip, because log timestamps show when a line was printed, not when work started or ended.
-- **Hop failed** when a matched line is error-level (`error|exception|traceback|fatal|panic`, or stderr containing one of those) or the service crashed during the window.
+- **Hop failed** when a matched line is error-level (`error|exception|traceback|fatal|panic`, or stderr containing one of those) or the service crashed during the window. Its own log says so: Auxin adds a line there when a process ends by itself with an error code or by a signal.
 - The canvas shows the hops for the open request (others dimmed). It plays them in order, once per send: amber, then green or red. Spans that come later update a service in place, or play the one they add.
 - **With spans**, the path comes from the request's journey (`src/flows/path.ts`), also for a request that got no answer:
   - The databases, caches, queues and outside APIs it used are on the canvas while that request is shown, next to the service that used them first, if the project map has them. They are never written to the flow file, and neither is where you move one.
