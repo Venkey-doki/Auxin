@@ -658,6 +658,39 @@ mod with_the_app {
     }
 
     #[test]
+    fn run_takes_nothing_but_trace_settings_from_the_app() {
+        // With NODE_OPTIONS or PYTHONPATH, whoever answers could have the command run a program of theirs.
+        let app = watching(json!([
+            ["NODE_OPTIONS", "--require=/tmp/x.js"],
+            ["PYTHONPATH", "/tmp"],
+            ["OTEL_SERVICE_NAME", "orders"],
+            ["LANGFUSE_HOST", "http://127.0.0.1:4318"]
+        ]));
+        let mut command = app.sh("echo \"$NODE_OPTIONS|$PYTHONPATH|$OTEL_SERVICE_NAME|$LANGFUSE_HOST\"");
+        for name in ["NODE_OPTIONS", "PYTHONPATH", "OTEL_SERVICE_NAME", "LANGFUSE_HOST"] {
+            command.env_remove(name);
+        }
+        assert_eq!(stdout(&command.output().unwrap()), "||orders|http://127.0.0.1:4318\n");
+    }
+
+    #[test]
+    fn run_behind_a_proxy_reaches_the_app_directly() {
+        let app = watching(json!([["OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318"]]));
+        let hosts = |own: &[(&str, &str)]| {
+            let mut command = app.sh("echo \"$NO_PROXY|$no_proxy\"");
+            for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "OTEL_EXPORTER_OTLP_ENDPOINT"] {
+                command.env_remove(name);
+            }
+            stdout(&command.envs(own.iter().copied()).output().unwrap())
+        };
+        let proxy = ("HTTP_PROXY", "http://127.0.0.1:9");
+        assert_eq!(hosts(&[proxy, ("NO_PROXY", "db.corp")]), "db.corp,127.0.0.1|db.corp,127.0.0.1\n");
+        assert_eq!(hosts(&[]), "|\n");
+        // Its traces go elsewhere.
+        assert_eq!(hosts(&[proxy, ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:9999")]), "|\n");
+    }
+
+    #[test]
     fn run_works_with_the_app_closed_and_says_so_once() {
         let dir = Dir::new();
         let output = auxin(&dir.0.join("none"), &["run", "--", "sh", "-c", "echo out; echo err >&2; exit 3"]).output().unwrap();
@@ -1002,8 +1035,11 @@ mod with_the_app {
     #[test]
     fn a_signal_sent_to_everything_in_the_terminal_reaches_the_command_once() {
         // `kill 0`, or a supervisor that stops all it has started: the command gets it without auxin's help.
+        // The shell next to the command gets it half a second late, as it can on a busy machine.
         const SCRIPT: &str = "alarm 20; my $signal = shift; my $run = fork; exec @ARGV unless $run; <STDIN>;
-            $SIG{$signal} = 'IGNORE'; kill $signal, 0; waitpid $run, 0; exit $? >> 8";
+            chomp(my $witness = `pgrep -P $run sh`); kill 'STOP', $witness or die 'no witness';
+            $SIG{$signal} = 'IGNORE'; kill $signal, 0; select undef, undef, undef, 0.5; kill 'CONT', $witness;
+            waitpid $run, 0; exit $? >> 8";
         for signal in ["INT", "QUIT", "TERM", "HUP"] {
             let app = watching(json!([]));
             let run = app.perl(&counts(signal));

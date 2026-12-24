@@ -6,6 +6,7 @@
 use crate::otel::{OtelState, decode};
 use http_body_util::BodyExt as _;
 use hyper::body::{Bytes, Incoming};
+use hyper::http::uri::Authority;
 use hyper::{HeaderMap, Method, Request, Response, StatusCode, Version, header, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use reqwest::{Body, Client, Url, redirect::Policy};
@@ -84,8 +85,9 @@ async fn serve(listener: TcpListener, upstream: Arc<Upstream>) {
 
 impl Upstream {
     async fn forward(&self, req: Request<Incoming>) -> Response<Body> {
-        // As in the receiver: the SDKs send no Origin, and a web page can't leave it out of a POST.
-        if req.headers().contains_key(header::ORIGIN) {
+        // As in the receiver: the SDKs send no Origin, and a web page can't leave it out of a POST. It can of a GET to its
+        // own address, and its name may lead here.
+        if req.headers().contains_key(header::ORIGIN) || !names_this_machine(req.headers()) {
             return answer(StatusCode::FORBIDDEN, "Web pages can't use this address.".into());
         }
         // Set piece by piece, so that nothing in the request can change the host.
@@ -142,6 +144,11 @@ impl Upstream {
             }
         });
     }
+}
+
+fn names_this_machine(headers: &HeaderMap) -> bool {
+    let host = headers.get(header::HOST).and_then(|v| Authority::try_from(v.as_bytes()).ok());
+    host.is_some_and(|h| ["127.0.0.1", "localhost"].contains(&h.host()))
 }
 
 fn answer(status: StatusCode, text: String) -> Response<Body> {
@@ -352,7 +359,7 @@ mod tests {
         let (auxin, traces) = pass_through(&langfuse);
         let mut s = TcpStream::connect(auxin.strip_prefix("http://").unwrap()).unwrap();
         // The service stops in the middle of sending.
-        write!(s, "POST {TRACES} HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: 9999\r\n\r\n{EXPORT}").unwrap();
+        write!(s, "POST {TRACES} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 9999\r\n\r\n{EXPORT}").unwrap();
         drop(s);
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!((seen.lock().unwrap().len(), traces.status().spans), (0, 0));
@@ -390,6 +397,30 @@ mod tests {
         }
         assert_eq!(seen.lock().unwrap().len(), 4);
         assert_eq!(other_seen.lock().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_web_page_whose_name_leads_here_is_refused() {
+        // Browsers send no Origin with a GET to the page's own address, and to them this is one.
+        let (langfuse, seen) = langfuse(200, &[], b"private");
+        let (auxin, _) = pass_through(&langfuse);
+        let port = auxin.rsplit_once(':').unwrap().1;
+        let get = |host: &str| {
+            let mut s = TcpStream::connect(auxin.strip_prefix("http://").unwrap()).unwrap();
+            write!(s, "GET /api/public/health HTTP/1.1\r\n{host}Connection: close\r\n\r\n").unwrap();
+            let mut answer = String::new();
+            s.read_to_string(&mut answer).unwrap();
+            answer
+        };
+        for host in ["evil.example", "127.0.0.1.evil.example", "localhost.evil.example", "evil.example:80@127.0.0.1.evil.example"] {
+            let answer = get(&format!("Host: {host}:{port}\r\n"));
+            assert!(answer.starts_with("HTTP/1.1 403") && !answer.contains("private"), "{host}: {answer}");
+        }
+        assert!(get("").starts_with("HTTP/1.1 403"));
+        assert_eq!(seen.lock().unwrap().len(), 0);
+        for host in [format!("127.0.0.1:{port}"), format!("localhost:{port}"), "127.0.0.1".into()] {
+            assert!(get(&format!("Host: {host}\r\n")).starts_with("HTTP/1.1 200"), "{host}");
+        }
     }
 
     #[test]
@@ -453,7 +484,7 @@ mod tests {
             head
         });
         let mut s = TcpStream::connect(auxin.strip_prefix("http://").unwrap()).unwrap();
-        let request = "GET /x HTTP/1.1\r\nHost: a\r\nConnection: close, X-Mine\r\nX-Mine: 1\r\nTE: trailers\r\nUpgrade: h2c\r\nX-Kept: 1\r\n\r\n";
+        let request = "GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close, X-Mine\r\nX-Mine: 1\r\nTE: trailers\r\nUpgrade: h2c\r\nX-Kept: 1\r\n\r\n";
         s.write_all(request.as_bytes()).unwrap();
         let mut answer = String::new();
         s.read_to_string(&mut answer).unwrap();
@@ -490,7 +521,7 @@ mod tests {
         });
         let mut s = TcpStream::connect(auxin.strip_prefix("http://").unwrap()).unwrap();
         s.set_read_timeout(Some(WAIT)).unwrap();
-        s.write_all(b"POST /upload HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: 10\r\n\r\nhello").unwrap();
+        s.write_all(b"POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 10\r\n\r\nhello").unwrap();
         assert_eq!(&on_half.recv_timeout(WAIT).unwrap(), b"hello");
         s.write_all(b"world").unwrap();
         read_head(&mut s);

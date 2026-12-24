@@ -4,6 +4,8 @@
 mod client;
 mod error;
 mod flow;
+#[path = "../../src-tauri/src/no_proxy.rs"]
+mod no_proxy;
 mod open;
 mod output;
 mod run;

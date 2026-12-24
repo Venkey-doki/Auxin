@@ -2,6 +2,7 @@
 
 use crate::client::request;
 use crate::error::Error;
+use crate::no_proxy;
 use crate::output::{Out, YELLOW, plain_lines};
 use serde_json::{Value, json};
 use std::ffi::{OsStr, OsString};
@@ -89,10 +90,12 @@ fn folders() -> (String, Option<String>) {
     (real.to_string_lossy().into_owned(), shown.map(|path| path.to_string_lossy().into_owned()))
 }
 
-/// The app's variables, without those that are `set` in this terminal or belong with one that is: another
-/// receiver's address doesn't go with our protocol, nor another Langfuse with our placeholder keys.
+/// The app's variables for tracing, without those that are `set` in this terminal or belong with one that is: another
+/// receiver's address doesn't go with our protocol, nor another Langfuse with our placeholder keys. The app sends no
+/// others, and with NODE_OPTIONS, say, the command would run any program that the answer names.
 fn additions(variables: &Value, set: impl Fn(&str) -> bool) -> Vec<(&str, &str)> {
-    let all = || variables.as_array().into_iter().flatten().filter_map(|pair| Some((pair[0].as_str()?, pair[1].as_str()?)));
+    let traces = |(name, _): &(&str, &str)| name.starts_with("OTEL_") || name.starts_with("LANGFUSE_");
+    let all = || variables.as_array().into_iter().flatten().filter_map(|pair| Some((pair[0].as_str()?, pair[1].as_str()?))).filter(traces);
     let exports = set("OTEL_EXPORTER_OTLP_ENDPOINT") || set("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT");
     let langfuse = all().any(|(name, _)| name.starts_with("LANGFUSE_") && set(name));
     let taken = |name: &str| set(name) || (exports && name.starts_with("OTEL_EXPORTER_OTLP_")) || (langfuse && name.starts_with("LANGFUSE_"));
@@ -102,7 +105,8 @@ fn additions(variables: &Value, set: impl Fn(&str) -> bool) -> Vec<(&str, &str)>
 fn start(command: &[OsString], variables: Vec<(&str, &str)>) -> Result<Child, Error> {
     let name = &command[0];
     let signals = signals::Held::new().map_err(|e| Error::Broken(format!("Can't run a command: {e}")))?;
-    let child = Command::new(program(name)).args(&command[1..]).envs(variables).spawn().map_err(|e| {
+    let direct = no_proxy::direct(variables.iter().copied(), |name| env::var(name).ok());
+    let child = Command::new(program(name)).args(&command[1..]).envs(variables).envs(direct).spawn().map_err(|e| {
         let name = name.to_string_lossy();
         Error::Broken(match e.kind() {
             io::ErrorKind::NotFound => format!("There is no command \"{name}\"."),
@@ -208,7 +212,7 @@ impl Link {
 #[cfg(unix)]
 mod signals {
     use std::ffi::c_void;
-    use std::io::{PipeReader, Read, Result, pipe};
+    use std::io::{PipeReader, Read, Result, Write, pipe};
     use std::os::fd::IntoRawFd;
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Child, Command, Stdio};
@@ -311,27 +315,29 @@ mod signals {
     }
 
     /// Ends with the number of the signal it gets. Not simply by that signal: macOS writes a crash report for what
-    /// SIGQUIT ends. It waits for the end of a pipe that closes when this tool is gone, however that comes about.
-    const WITNESS: &str = r#"for s; do trap "exit $s" $s; done; exec 3<&0; echo; cat <&3 & wait"#;
+    /// SIGQUIT ends. Until then it answers each line it reads. It also ends when this tool is gone, however that comes
+    /// about, as there is nothing left to read then.
+    const WITNESS: &str = r#"for s; do trap "exit $s" $s; done; echo; while read -r _; do echo; done"#;
 
     fn witness() -> Option<Child> {
         let mut sh = Command::new("sh");
         sh.args(["-c", WITNESS, "sh"]).args(PASSED_ON.map(|number| number.to_string()));
         let mut sh = sh.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
         // It's no use before it says that it's ready.
-        sh.stdout.take()?.read_exact(&mut [0]).ok()?;
+        sh.stdout.as_mut()?.read_exact(&mut [0]).ok()?;
         Some(sh)
     }
 
-    /// The signal that is just ending the witness, if any. That takes a moment.
+    /// The signal that ended the witness, if any. It's asked, because on a busy machine it can take any time to end.
     fn end_of(witness: &mut Child) -> Option<i32> {
-        for _ in 0..40 {
-            if let Ok(Some(status)) = witness.try_wait() {
-                return status.code().or(status.signal());
-            }
-            thread::sleep(Duration::from_millis(5));
+        // The system may still be going round with the signal.
+        thread::sleep(Duration::from_millis(20));
+        let (Some(question), Some(answer)) = (&mut witness.stdin, &mut witness.stdout) else { return None };
+        if question.write_all(b"\n").and_then(|()| answer.read_exact(&mut [0])).is_ok() {
+            return None;
         }
-        None
+        let status = witness.wait().ok()?;
+        status.code().or(status.signal())
     }
 
     pub fn command_ended() {

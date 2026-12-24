@@ -107,8 +107,9 @@ fn file_name(p: &Path) -> String {
     p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// Regular files only: a named pipe, as tools that keep secrets off the disk provide for `.env`, waits for a writer.
 fn read(p: &Path) -> Option<String> {
-    fs::read_to_string(p).ok()
+    p.is_file().then(|| fs::read_to_string(p).ok())?
 }
 
 struct Builder {
@@ -499,7 +500,8 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
     parts.map(|word| word.trim_start_matches('@')).filter(|word| !word.is_empty())
 }
 
-fn file_var(file: &Path, key: &str) -> Option<String> {
+/// The non-empty value that this env file sets `key` to.
+pub fn file_var(file: &Path, key: &str) -> Option<String> {
     let text = read(file)?;
     // Loaders keep the last of two.
     let value = text.lines().rev().find_map(|l| env_value(l, key))?;
@@ -827,6 +829,17 @@ PORT = 4000 # local
             assert_eq!(var(unset), None, "{unset}");
         }
         assert_eq!(port_from_env_file(dir.path()), Some(4000));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_with_a_named_pipe_is_scanned() {
+        let dir = workspace(&[("api/package.json", r#"{"scripts":{"dev":"node ."}}"#)]);
+        let pipe = std::ffi::CString::new(dir.path().join("api/.env").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(scan(dir.path()).len()));
+        assert_eq!(told.recv_timeout(std::time::Duration::from_secs(5)), Ok(1));
     }
 
     #[test]

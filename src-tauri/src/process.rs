@@ -3,8 +3,9 @@
 //! the app.
 
 use crate::langfuse_proxy::Proxies;
+use crate::no_proxy;
 use crate::otel::OtelState;
-use crate::scan::env_file_with;
+use crate::scan::{env_file_with, file_var};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -64,6 +65,8 @@ struct Running {
 
 pub struct Manager<R: Runtime = Wry> {
     procs: Mutex<HashMap<String, Running>>,
+    /// Nothing may start any more: nobody would stop it.
+    closing: AtomicBool,
     log_tx: Sender<LogLine>,
     app: AppHandle<R>,
     /// Where the start helpers are written.
@@ -84,7 +87,7 @@ impl<R: Runtime> Manager<R> {
             shell_env();
         });
         let helpers = app.path().app_data_dir().ok().map(|d| d.join("helpers"));
-        Self { procs: Mutex::new(HashMap::new()), log_tx, app, helpers }
+        Self { procs: Mutex::new(HashMap::new()), closing: AtomicBool::new(false), log_tx, app, helpers }
     }
 
     /// What makes a service's programs load the start helpers. Nothing while the receiver is off. It gets both,
@@ -101,7 +104,7 @@ impl<R: Runtime> Manager<R> {
         // Spans that go to Langfuse through Auxin arrive as well.
         let proxies = self.app.try_state::<Proxies>().map(|p| p.ports()).unwrap_or_default();
         let ports: Vec<String> = [port].into_iter().chain(proxies).map(|p| p.to_string()).collect();
-        let own = |name: &str| spec.env.iter().rev().chain(shell_env()).find(|(k, _)| k.trim() == name).map(|(_, v)| v.as_str());
+        let own = |name: &str| own_var(spec, name);
         let mut env = vec![("AUXIN_LIVE_PORTS", ports.join(","))];
         for (name, language, value) in [
             ("NODE_OPTIONS", "Node", node_options(own("NODE_OPTIONS").unwrap_or_default(), &node)),
@@ -127,10 +130,6 @@ impl<R: Runtime> Manager<R> {
     }
 
     pub fn start(&self, spec: StartSpec) -> Result<u32, String> {
-        let mut procs = self.procs.lock().unwrap();
-        if let Some(r) = procs.get(&spec.id) {
-            return Err(format!("already running (pid {})", r.pid));
-        }
         if !std::path::Path::new(&spec.cwd).is_dir() {
             return Err(format!("folder not found: {}", spec.cwd));
         }
@@ -155,6 +154,10 @@ impl<R: Runtime> Manager<R> {
                 cmd.env(k.trim(), v);
             }
         }
+        // Loaders of .env files leave a variable alone that is set already, so what the file has goes into it too.
+        let from_file = |name: &str| file_var(&env_file_with(Path::new(&spec.cwd), &spec.command, name)?, name);
+        let own = |name: &str| own_var(&spec, name).map(String::from).or_else(|| from_file(name));
+        cmd.envs(no_proxy::direct(spec.env.iter().map(|(k, v)| (k.trim(), v.as_str())), own));
         match self.live_env(&spec) {
             Ok(env) => _ = cmd.envs(env),
             Err(e) => self.note(&spec.id, format!("Its steps won't show while they run this time: {e}")),
@@ -166,6 +169,14 @@ impl<R: Runtime> Manager<R> {
             cmd.process_group(0);
         }
 
+        // Only now, because reading files can take any time, and stopping and quitting wait for this.
+        let mut procs = self.procs.lock().unwrap();
+        if let Some(r) = procs.get(&spec.id) {
+            return Err(format!("already running (pid {})", r.pid));
+        }
+        if self.closing.load(Ordering::SeqCst) {
+            return Err("Auxin is closing".into());
+        }
         let mut child: Child = cmd.spawn().map_err(|e| format!("could not start: {e}"))?;
         let pid = child.id();
         let stop_requested = Arc::new(AtomicBool::new(false));
@@ -243,27 +254,25 @@ impl<R: Runtime> Manager<R> {
 
     /// Called on app exit: SIGTERM every group, give them a moment, then SIGKILL.
     pub fn shutdown_all(&self) {
-        let pids: Vec<u32> = {
+        let pids: Vec<(u32, bool)> = {
             let procs = self.procs.lock().unwrap();
-            procs
-                .values()
-                .map(|r| {
-                    r.stop_requested.store(true, Ordering::SeqCst);
-                    r.pid
-                })
-                .collect()
+            self.closing.store(true, Ordering::SeqCst);
+            procs.values().map(|r| (r.pid, r.stop_requested.swap(true, Ordering::SeqCst))).collect()
         };
         if pids.is_empty() {
             return;
         }
-        for pid in &pids {
-            terminate_group(*pid);
+        for &(pid, was_asked) in &pids {
+            // Many programs take a second SIGTERM as an order to quit without cleaning up.
+            if !was_asked {
+                terminate_group(pid);
+            }
         }
         let deadline = Instant::now() + Duration::from_millis(2500);
         while Instant::now() < deadline && !self.procs.lock().unwrap().is_empty() {
             thread::sleep(Duration::from_millis(100));
         }
-        for pid in pids {
+        for (pid, _) in pids {
             kill_group(pid);
         }
     }
@@ -275,8 +284,16 @@ impl<R: Runtime> Manager<R> {
 
 use tauri::Manager as _;
 
+/// What the service would get for this variable: its own, or else the shell's.
+fn own_var<'a>(spec: &'a StartSpec, name: &str) -> Option<&'a str> {
+    spec.env.iter().rev().chain(shell_env()).find(|(k, _)| k.trim() == name).map(|(_, v)| v.as_str())
+}
+
 /// Writes a start helper unless it is there already. In one step, as other programs may be loading it.
 fn write_helper(file: &Path, text: &str) -> std::io::Result<()> {
+    // Services of a group start at the same moment, and all would write the same temporary file.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = ONE_AT_A_TIME.lock().unwrap();
     if std::fs::read(file).is_ok_and(|now| now == text.as_bytes()) {
         return Ok(());
     }
@@ -481,8 +498,9 @@ pub fn read_shell_env() -> Vec<(String, String)> {
 mod tests {
     use super::*;
     use crate::otel::decode_starts;
-    use std::sync::Mutex as StdMutex;
+    use std::sync::{LockResult, Mutex as StdMutex, MutexGuard};
     use tauri::Listener;
+    use tauri::test::MockRuntime;
 
     fn group_alive(pid: u32) -> bool {
         unsafe { libc::kill(-(pid as i32), 0) == 0 }
@@ -490,14 +508,7 @@ mod tests {
 
     #[test]
     fn start_streams_output_and_stop_kills_whole_tree() {
-        let app = tauri::test::mock_app();
-        let manager = Arc::new(Manager::new(app.handle().clone()));
-        app.manage(manager.clone());
-
-        let lines: Arc<StdMutex<Vec<String>>> = Arc::default();
-        let sink = lines.clone();
-        app.listen("auxin://logs", move |e| sink.lock().unwrap().push(e.payload().to_string()));
-
+        let (_dir, manager, _otel, _port, lines) = with_receiver();
         // A parent that also forks a background child, like `npm run dev` -> node.
         let pid = manager
             .start(StartSpec {
@@ -513,10 +524,9 @@ mod tests {
             "double start must fail"
         );
 
-        thread::sleep(Duration::from_millis(800));
-        let got = lines.lock().unwrap().join("\n");
-        assert!(got.contains("hello-from-auxin"), "stdout streamed: {got}");
-        assert!(got.contains("custom-env-ok"), "custom env applied: {got}");
+        for line in ["hello-from-auxin", "custom-env-ok"] {
+            wait_until(line, || lines.lock().unwrap().contains(&(line.to_string(), "stdout".to_string())));
+        }
         assert!(group_alive(pid));
 
         manager.stop("svc").unwrap();
@@ -528,10 +538,22 @@ mod tests {
         assert!(!group_alive(pid), "background child survived stop");
     }
 
+    /// The text and stream of each line that services print.
+    #[derive(Debug)]
+    struct Lines(AppHandle<MockRuntime>, Arc<StdMutex<Vec<(String, String)>>>);
+
+    impl Lines {
+        fn lock(&self) -> LockResult<MutexGuard<'_, Vec<(String, String)>>> {
+            // An event that is sent while another one is can be kept back by Tauri until the next one that has a listener.
+            // After the last lines there would be none.
+            self.0.emit("auxin://logs", [(); 0]).unwrap();
+            self.1.lock()
+        }
+    }
+
     /// A manager that writes its helpers to a folder with spaces in its name, as macOS has. With a receiver
-    /// on a free port, and the text and stream of each line that its services print.
-    #[allow(clippy::type_complexity)]
-    fn with_receiver() -> (tempfile::TempDir, Arc<Manager<tauri::test::MockRuntime>>, Arc<OtelState>, u16, Arc<StdMutex<Vec<(String, String)>>>) {
+    /// on a free port, and what its services print.
+    fn with_receiver() -> (tempfile::TempDir, Arc<Manager<MockRuntime>>, Arc<OtelState>, u16, Lines) {
         let app = tauri::test::mock_app();
         let dir = tempfile::tempdir().unwrap();
         let mut manager = Manager::new(app.handle().clone());
@@ -540,8 +562,8 @@ mod tests {
         let (otel, port) = crate::otel::tests::start(&[0]);
         app.manage(manager.clone());
         app.manage(otel.clone());
-        let lines: Arc<StdMutex<Vec<(String, String)>>> = Arc::default();
-        let sink = lines.clone();
+        let lines = Lines(app.handle().clone(), Arc::default());
+        let sink = lines.1.clone();
         app.listen("auxin://logs", move |e| {
             let batch: Vec<serde_json::Value> = serde_json::from_str(e.payload()).unwrap();
             let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
@@ -687,6 +709,106 @@ mod tests {
     }
 
     #[test]
+    fn a_service_behind_a_proxy_reaches_auxin_directly() {
+        let (dir, manager, _otel, port, lines) = with_receiver();
+        std::fs::write(dir.path().join(".env"), "NO_PROXY=file.corp\n").unwrap();
+        let start = |id: &str, own: &[(&str, &str)]| {
+            let endpoint = ("OTEL_EXPORTER_OTLP_ENDPOINT", format!("http://127.0.0.1:{port}"));
+            let env = own.iter().map(|(k, v)| (k.to_string(), v.to_string())).chain([(endpoint.0.into(), endpoint.1)]).collect();
+            let command = format!("echo \"{id}: $NO_PROXY|$no_proxy\"");
+            manager.start(StartSpec { id: id.into(), command, cwd: dir.path().to_string_lossy().into(), env, ..Default::default() }).unwrap();
+            let find = || lines.lock().unwrap().iter().find_map(|(text, _)| text.strip_prefix(&format!("{id}: ")).map(String::from));
+            wait_until(id, || find().is_some());
+            find().unwrap()
+        };
+        let proxy = ("HTTP_PROXY ", "http://127.0.0.1:9");
+        // The last of two is the one the service would have got.
+        assert_eq!(start("own", &[proxy, ("NO_PROXY", "old"), (" NO_PROXY", "a"), ("no_proxy", "b")]), "a,127.0.0.1|b,127.0.0.1");
+        // Where one is set already, the loader of the file leaves it alone.
+        let shell = shell_env().iter().find(|(k, _)| k == "NO_PROXY").map_or("file.corp", |(_, v)| v);
+        let said = start("file", &[proxy]);
+        assert!(said.starts_with(shell) && said.split('|').all(|hosts| hosts.ends_with("127.0.0.1")), "{said}");
+    }
+
+    #[test]
+    fn services_that_start_together_all_get_the_helper() {
+        let (dir, manager, _otel, port, lines) = with_receiver();
+        let helpers = ["node/auxin-live.cjs", "python/sitecustomize.py"].map(|f| dir.path().join("Application Support/helpers").join(f));
+        for round in 0..5 {
+            for file in &helpers {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "an older version").unwrap();
+            }
+            let ids = [0, 1, 2, 3, 4, 5].map(|i| format!("{round}-{i}"));
+            let together = std::sync::Barrier::new(ids.len());
+            thread::scope(|s| {
+                for id in &ids {
+                    let command = format!("echo \"{id}: $AUXIN_LIVE_PORTS\"");
+                    let spec = StartSpec { id: id.clone(), command, cwd: "/".into(), live_helper: true, ..Default::default() };
+                    let (manager, together) = (&manager, &together);
+                    s.spawn(move || {
+                        together.wait();
+                        manager.start(spec).unwrap();
+                    });
+                }
+            });
+            for id in &ids {
+                let said = || lines.lock().unwrap().iter().find_map(|(text, _)| text.strip_prefix(&format!("{id}: ")).map(String::from));
+                wait_until(id, || said().is_some());
+                assert_eq!(said().unwrap(), port.to_string(), "{id}: {:?}", lines.lock().unwrap());
+            }
+            assert_eq!(helpers.each_ref().map(|f| std::fs::read_to_string(f).unwrap()), [NODE_HELPER, PYTHON_HELPER]);
+        }
+    }
+
+    fn named_pipe(path: &Path) {
+        let path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    }
+
+    /// Starts a service with the helper on another thread. Returns what gets the outcome.
+    fn start_with_helper(manager: &Arc<Manager<MockRuntime>>, id: &str, cwd: &Path) -> Receiver<Result<u32, String>> {
+        let (tell, told) = mpsc::channel();
+        let (manager, spec) = (
+            manager.clone(),
+            StartSpec { id: id.into(), command: "sleep 30".into(), cwd: cwd.to_string_lossy().into(), live_helper: true, ..Default::default() },
+        );
+        thread::spawn(move || tell.send(manager.start(spec)));
+        told
+    }
+
+    #[test]
+    fn an_env_file_that_is_a_named_pipe_keeps_no_service_from_starting() {
+        // Tools that keep secrets off the disk provide it like that. Reading it waits until they write.
+        let (dir, manager, ..) = with_receiver();
+        named_pipe(&dir.path().join(".env"));
+        let told = start_with_helper(&manager, "api", dir.path());
+        assert!(told.recv_timeout(Duration::from_secs(5)).expect("it starts").is_ok());
+        manager.shutdown_all();
+    }
+
+    #[test]
+    fn a_start_that_waits_for_a_file_keeps_nothing_else_waiting() {
+        let (dir, manager, ..) = with_receiver();
+        let helper = dir.path().join("Application Support/helpers/node/auxin-live.cjs");
+        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        named_pipe(&helper);
+        let started = start_with_helper(&manager, "slow", dir.path());
+        thread::sleep(Duration::from_millis(200));
+        let (tell, told) = mpsc::channel();
+        let other = manager.clone();
+        thread::spawn(move || tell.send(other.running()));
+        let running = told.recv_timeout(Duration::from_secs(5));
+        // Lets the read end.
+        std::fs::write(&helper, "an older version").unwrap();
+        assert_eq!(running.expect("an answer"), []);
+        started.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        manager.shutdown_all();
+        // One that is only ready now would be left running.
+        assert!(manager.start(StartSpec { id: "late".into(), command: "sleep 30".into(), cwd: "/".into(), ..Default::default() }).is_err());
+    }
+
+    #[test]
     fn the_window_asks_for_the_helper_by_this_name() {
         let spec = |more: &str| serde_json::from_str::<StartSpec>(&format!(r#"{{"id":"a","command":"b","cwd":"/","env":[],"venv":null{more}}}"#)).unwrap();
         assert!(spec(r#","liveHelper":true"#).live_helper);
@@ -811,6 +933,26 @@ mod tests {
         for pid in pids {
             assert!(!group_alive(pid), "group {pid} still alive after shutdown");
         }
+    }
+
+    #[test]
+    fn a_service_is_told_to_stop_only_once() {
+        let app = tauri::test::mock_app();
+        let manager = Arc::new(Manager::new(app.handle().clone()));
+        app.manage(manager.clone());
+        let folder = tempfile::tempdir().unwrap();
+        let said = || std::fs::read_to_string(folder.path().join("log")).unwrap_or_default();
+        let command = r#"exec sh -c 'sleep 30 & trap "echo told >> log; sleep 1 && echo cleaned up >> log; exit" TERM; echo ready > log; wait'"#;
+        manager.start(StartSpec { id: "s".into(), command: command.into(), cwd: folder.path().to_string_lossy().into(), ..Default::default() }).unwrap();
+        wait_until("start", || said() == "ready\n");
+        // Stop, then Quit, and a signal while that goes on.
+        manager.stop("s").unwrap();
+        thread::sleep(Duration::from_millis(200));
+        thread::scope(|s| {
+            s.spawn(|| manager.shutdown_all());
+            s.spawn(|| manager.shutdown_all());
+        });
+        assert_eq!(said(), "ready\ntold\ncleaned up\n");
     }
 
     #[test]
