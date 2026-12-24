@@ -3,6 +3,7 @@
 //! service, and turns them into "from calls to" edges with file:line evidence.
 
 use serde::{Deserialize, Serialize};
+use serde_yaml_ng::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -115,17 +116,31 @@ struct EdgeAcc {
 struct Walk<'a> {
     root: &'a Path,
     from: usize,
+    alias: &'a str,
     tables: &'a Tables,
     /// False skips `Source::Code` files without reading them.
     include_code: bool,
     /// Other services' folders; nested ones are not ours to scan.
     other_roots: Vec<PathBuf>,
+    on_config: &'a mut dyn FnMut(ConfigFile),
     files: usize,
     bytes: u64,
     edges: Vec<EdgeAcc>,
 }
 
-pub fn scan_dependencies(root: &Path, services: &[ServiceInfo], include_code: bool) -> Vec<DetectedEdge> {
+/// A config file that a service has.
+pub(crate) struct ConfigFile<'a> {
+    /// Alias of the service.
+    pub service: &'a str,
+    /// In the service's folder.
+    pub path: &'a Path,
+    /// In the workspace, for evidence.
+    pub rel: &'a str,
+    pub text: &'a str,
+}
+
+/// `on_config` gets each config file on the way.
+pub(crate) fn scan_dependencies(root: &Path, services: &[ServiceInfo], include_code: bool, on_config: &mut dyn FnMut(ConfigFile)) -> Vec<DetectedEdge> {
     let tables = Tables::new(services);
     let mut out = Vec::new();
     for (from, svc) in services.iter().enumerate() {
@@ -133,9 +148,11 @@ pub fn scan_dependencies(root: &Path, services: &[ServiceInfo], include_code: bo
         let mut walk = Walk {
             root,
             from,
+            alias: &svc.alias,
             tables: &tables,
             include_code,
             other_roots: services.iter().enumerate().filter(|(i, _)| *i != from).map(|(_, s)| PathBuf::from(&s.path)).collect(),
+            on_config: &mut *on_config,
             files: 0,
             bytes: 0,
             edges: Vec::new(),
@@ -196,6 +213,9 @@ impl Walk<'_> {
         let text = String::from_utf8_lossy(&bytes);
         let is_compose = is_compose_file(path);
         let rel = rel_path(self.root, path);
+        if source == Source::Config {
+            (self.on_config)(ConfigFile { service: self.alias, path: path.strip_prefix(svc_root).unwrap_or(path), rel: &rel, text: &text });
+        }
         let mut hits = scan_text(&text, source, is_compose, self.tables);
         if source == Source::Env {
             hits.extend(scan_env_pairs(&text, self.tables));
@@ -235,15 +255,10 @@ fn classify(path: &Path, svc_root: &Path) -> Option<Source> {
         return None;
     }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    let is_yaml = ext == "yml" || ext == "yaml";
-    if name == ".env" || name.starts_with(".env.") || (is_yaml && is_compose_name(&name)) {
+    if name == ".env" || name.starts_with(".env.") || is_compose_file(path) {
         return Some(Source::Env);
     }
-    let in_config_dir = path
-        .strip_prefix(svc_root)
-        .ok()
-        .and_then(|r| r.parent())
-        .is_some_and(|p| p.components().any(|c| matches!(c.as_os_str().to_str(), Some("config" | "configs"))));
+    let in_config_dir = path.strip_prefix(svc_root).is_ok_and(in_config_dir);
     let stem_is = |prefix: &str, exts: &[&str]| name.starts_with(prefix) && exts.contains(&ext.as_str());
     if in_config_dir
         || name.contains(".config.")
@@ -258,13 +273,14 @@ fn classify(path: &Path, svc_root: &Path) -> Option<Source> {
     CODE_EXTS.contains(&ext.as_str()).then_some(Source::Code)
 }
 
-fn is_compose_name(lower_name: &str) -> bool {
-    lower_name.starts_with("docker-compose") || lower_name.starts_with("compose.")
+fn in_config_dir(path: &Path) -> bool {
+    path.parent().is_some_and(|p| p.components().any(|c| matches!(c.as_os_str().to_str(), Some("config" | "configs"))))
 }
 
-fn is_compose_file(path: &Path) -> bool {
+/// `compose.yml`, `docker-compose.yaml` and those for an override or another stage (`compose-dev.yml`).
+pub(crate) fn is_compose_file(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
-    is_compose_name(&name) && (name.ends_with(".yml") || name.ends_with(".yaml"))
+    (name.starts_with("docker-compose") || name.starts_with("compose")) && (name.ends_with(".yml") || name.ends_with(".yaml"))
 }
 
 /// Path relative to the workspace root with `/` separators (falls back to the full path).
@@ -381,10 +397,232 @@ fn scan_env_pairs(text: &str, tables: &Tables) -> Vec<Hit> {
     hits
 }
 
+// ---- what config files say ----
+
+/// A text in a config file with the keys it stands under (`spring.datasource.url`), on a 0-based line.
+pub(crate) struct Setting {
+    pub key: String,
+    pub value: String,
+    pub line: usize,
+}
+
+/// The words of file names and keys that are about something else than what runs on this machine: production, tests,
+/// samples and docs, what a cluster gets, and what a .NET build copied.
+const ELSEWHERE: &str = "prod production prd preprod staging stage uat qa test tests testing e2e ci spec mock mocks \
+    fixture fixtures example examples sample samples template templates docs openapi swagger schema schemas \
+    k8s kubernetes helm chart charts bin obj";
+
+/// The words of file names and keys whose web addresses are to be opened or let in, not called.
+const LINKS: &str = "homepage repository bugs license licence documentation doc readme help author funding href link links \
+    logo icon favicon image images site terms privacy social github twitter xmlns cors origin origins \
+    locale locales i18n translations";
+
+/// Whether one of the words of `name` is in `list`: `docsUrl` and `DOCS_URL` have "docs", `latest` doesn't have "test".
+fn has_word(name: &str, list: &str) -> bool {
+    let mut spaced = String::with_capacity(name.len());
+    let mut after_small = false;
+    for c in name.chars() {
+        if after_small && c.is_uppercase() {
+            spaced.push(' ');
+        }
+        after_small = c.is_lowercase();
+        spaced.push(c.to_ascii_lowercase());
+    }
+    spaced.split(|c: char| !c.is_alphanumeric()).any(|w| !w.is_empty() && list.split(' ').any(|l| l == w))
+}
+
+impl ConfigFile<'_> {
+    /// The addresses in it that this service uses on this machine, and some texts that only look like one.
+    pub(crate) fn settings(&self) -> Vec<Setting> {
+        let is_hidden = self.path.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+        if is_hidden || has_word(&self.path.to_string_lossy(), ELSEWHERE) {
+            return Vec::new();
+        }
+        let lower = self.text.to_ascii_lowercase();
+        if !["://", "broker", "bootstrap"].iter().any(|w| lower.contains(w)) {
+            return Vec::new();
+        }
+        let ext = self.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let mut settings = match ext.as_str() {
+            "yml" | "yaml" => yaml_settings(self.text),
+            "properties" | "ini" | "env" => line_settings(self.text),
+            "toml" | "json" | "jsonc" | "json5" => quoted_settings(self.text, &ext),
+            code if CODE_EXTS.contains(&code) => quoted_settings(self.text, code),
+            _ => Vec::new(),
+        };
+        settings.retain(|s| !has_word(&s.key, ELSEWHERE));
+        settings
+    }
+
+    /// Whether a web address under this key can be an API that the service calls. Any JSON or YAML file can have links,
+    /// so the file has to be config by its name or folder.
+    pub(crate) fn can_be_api(&self, key: &str) -> bool {
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        let is_config = in_config_dir(self.path) || ["config", "settings", "application", "routes"].iter().any(|w| name.contains(w));
+        is_config && !has_word(&self.path.to_string_lossy(), LINKS) && !has_word(key, LINKS)
+    }
+}
+
+fn may_be_address(value: &str) -> bool {
+    value.contains(':') && !value.contains(char::is_whitespace)
+}
+
+fn yaml_settings(text: &str) -> Vec<Setting> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    let lines: Vec<&str> = text.lines().collect();
+    for doc in serde_yaml_ng::Deserializer::from_str(text) {
+        let Ok(mut doc) = Value::deserialize(doc) else { break };
+        let _ = doc.apply_merge();
+        let mut values = Vec::new();
+        yaml_values(&doc, "", &mut values);
+        // One file can have a document for each Spring profile.
+        let is_profile = |key: &str| key.ends_with(".on-profile") || key == ".spring.profiles";
+        let profiles: Vec<&str> = values.iter().filter(|(key, _)| is_profile(key)).flat_map(|(_, v)| v.split(['|', ','])).collect();
+        let is_elsewhere = !profiles.is_empty() && profiles.iter().all(|p| !p.contains('!') && has_word(p, ELSEWHERE));
+        if is_elsewhere || (doc.get("apiVersion").is_some() && doc.get("kind").is_some()) {
+            continue;
+        }
+        for (key, value) in values.into_iter().filter(|(_, v)| may_be_address(v)) {
+            // They mostly come in the order of the file, so it isn't searched from the start for each.
+            let here = |l: &&str| l.contains(value) && !l.trim_start().starts_with('#');
+            let next = lines[from..].iter().position(&here).map(|i| from + i);
+            let Some(line) = next.or_else(|| lines.iter().position(here)) else { continue };
+            from = line;
+            out.push(Setting { key, value: value.into(), line });
+        }
+    }
+    out
+}
+
+fn yaml_values<'a>(v: &'a Value, key: &str, out: &mut Vec<(String, &'a str)>) {
+    match v {
+        Value::String(s) => out.push((key.into(), s)),
+        Value::Sequence(items) => items.iter().for_each(|v| yaml_values(v, key, out)),
+        Value::Mapping(m) => m.iter().for_each(|(k, v)| yaml_values(v, &format!("{key}.{}", k.as_str().unwrap_or("")), out)),
+        _ => {}
+    }
+}
+
+/// `key=value` or `key: value`, as in `.properties` and `.ini` files.
+fn line_settings(text: &str) -> Vec<Setting> {
+    let mut section = "";
+    let mut out = Vec::new();
+    for (line, l) in text.lines().enumerate() {
+        let l = l.trim();
+        if l.starts_with(['#', '!', ';']) {
+            continue;
+        }
+        if let Some(name) = l.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name;
+        } else if let Some((key, value)) = l.split_once(['=', ':']) {
+            let value = [" #", " ;"].iter().fold(value, |v, comment| v.split(comment).next().unwrap_or(v));
+            let value = value.trim().trim_matches(['"', '\'']);
+            if may_be_address(value) {
+                out.push(Setting { key: format!("{section}.{}", key.trim()), value: value.into(), line });
+            }
+        }
+    }
+    out
+}
+
+/// The quoted texts of a JSON, TOML or source file.
+fn quoted_settings(text: &str, ext: &str) -> Vec<Setting> {
+    let has_hash = ["toml", "py", "rb", "php"].contains(&ext);
+    let has_slashes = !has_hash || ext == "php";
+    let mut out = Vec::new();
+    // The keys whose brackets are open, that of what comes next, and the last name before it.
+    let (mut open, mut key, mut word) = (Vec::new(), "", "");
+    let mut section = "";
+    let (mut i, mut line) = (0, 0);
+    while let Some(c) = text[i..].chars().next() {
+        let rest = &text[i..];
+        let len = match c {
+            '#' if has_hash => rest.find('\n').unwrap_or(rest.len()),
+            '/' if has_slashes && rest.starts_with("//") => rest.find('\n').unwrap_or(rest.len()),
+            '/' if has_slashes && rest.starts_with("/*") => rest.find("*/").map_or(rest.len(), |end| end + 2),
+            '"' | '\'' | '`' => {
+                let (content, len) = quoted(rest, c);
+                let after = rest[len..].trim_start();
+                let is_address = content.contains("://");
+                if after.starts_with(':') && (ext == "json" || !is_address) || after.starts_with("=>") {
+                    (key, word) = (content, "");
+                } else {
+                    if may_be_address(content) {
+                        out.push(Setting { key: [&[section], &open[..], &[key, word]].concat().join("."), value: content.into(), line });
+                    }
+                    // In `get("KAFKA_BROKERS", "localhost:9092")` it's the name.
+                    word = if may_be_address(content) { "" } else { content };
+                }
+                len
+            }
+            '[' if ext == "toml" && open.is_empty() && key.is_empty() => {
+                let end = rest.find('\n').unwrap_or(rest.len());
+                section = &rest[..end];
+                end
+            }
+            '{' | '[' | '(' => {
+                open.push(if key.is_empty() { word } else { key });
+                (key, word) = ("", "");
+                1
+            }
+            '}' | ']' | ')' => {
+                (key, word) = (open.pop().unwrap_or(""), "");
+                1
+            }
+            ':' | '=' => {
+                if !word.is_empty() {
+                    (key, word) = (word, "");
+                }
+                1
+            }
+            ',' | ';' => {
+                key = "";
+                1
+            }
+            // A value ends with its line.
+            '\n' if ext == "toml" && open.is_empty() => {
+                (key, word) = ("", "");
+                1
+            }
+            _ if c.is_alphanumeric() || c == '_' => {
+                let len = rest.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '-'))).unwrap_or(rest.len());
+                word = &rest[..len];
+                len
+            }
+            _ => c.len_utf8(),
+        };
+        line += rest[..len].matches('\n').count();
+        i += len;
+    }
+    out
+}
+
+/// The text in quotes that `s` begins with, and how long it is with them. Without a closing quote it's just a character.
+fn quoted(s: &str, quote: char) -> (&str, usize) {
+    let long = [r#"""""#, "'''"].iter().find(|q| s.starts_with(**q));
+    let mark = long.map_or(1, |q| q.len());
+    let mut escaped = false;
+    for (i, c) in s.char_indices().skip(mark) {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '\n' if long.is_none() && quote != '`' => break,
+            _ if c == quote && long.is_none_or(|q| s[i..].starts_with(q)) => return (&s[mark..i], i + mark),
+            _ => {}
+        }
+    }
+    ("", 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    fn scan_dependencies(root: &Path, services: &[ServiceInfo], include_code: bool) -> Vec<DetectedEdge> {
+        super::scan_dependencies(root, services, include_code, &mut |_| ())
+    }
 
     fn svc(root: &Path, alias: &str, folder: &str, port: Option<u16>) -> ServiceInfo {
         let path = root.join(folder);
@@ -585,7 +823,7 @@ mod real_world {
         let root = std::env::var("AUXIN_SCAN_ROOT").expect("set AUXIN_SCAN_ROOT");
         let services: Vec<super::ServiceInfo> =
             crate::scan::scan(std::path::Path::new(&root)).into_iter().map(|s| super::ServiceInfo { alias: s.name, path: s.path, port: s.port_hint }).collect();
-        for e in super::scan_dependencies(std::path::Path::new(&root), &services, true) {
+        for e in super::scan_dependencies(std::path::Path::new(&root), &services, true, &mut |_| ()) {
             println!("{} -> {} [{}]\n    {}", e.from, e.to, e.source, e.evidence.join("\n    "));
         }
     }
