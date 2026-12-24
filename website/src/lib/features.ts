@@ -163,7 +163,10 @@ export const AREAS: FeatureArea[] = [
       {
         title: "Requests",
         items: [
-          { name: "Paste a curl", body: "From your terminal, API docs or a browser's Copy as cURL. Auxin recognises the service a URL points at by its port." },
+          {
+            name: "Paste a curl",
+            body: "From your terminal, API docs or a browser's Copy as cURL. Auxin recognises the service a URL points at by its port, and puts tokens and cookies from its headers in your secrets.",
+          },
           { name: "Names, not ports", body: "Write the service's name and Auxin fills in its address, in every environment.", token: "{{api-gateway}}/jobs" },
           { name: "Any body", body: "JSON, text, form fields or a file from the workspace, with headers of your own." },
           { name: "Copy as curl", body: "Any request, with its variables filled in, ready for a terminal. Secrets go in only if you ask." },

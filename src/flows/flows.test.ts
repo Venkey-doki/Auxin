@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseCurl, toCurl } from "../lib/curl";
 import { blankStep, isStep, newFlow, parseEnv, parseFlow, serializeEnv, serializeFlow } from "./model";
-import { resolve, resolveHidingSecrets, templatize, type VarSources } from "./vars";
+import { resolve, resolveHidingSecrets, templatize, valuesInClear, type VarSources } from "./vars";
 
 const USER_PATCH = `curl --request PATCH \\
   --url http://localhost:4000/api/v1/projects/settings/v2/7d3f2a91-4c6e-4b8a-9f21-5e0c8d4a1b37 \\
@@ -252,6 +252,101 @@ describe("templatize", () => {
     expect(t.url).toBe("http://localhost:9999/x");
     expect(t.headers[0][1]).toBe("Bearer {{token}}");
     expect(t.newSecrets).toEqual({});
+  });
+
+  const move = (headers: [string, string][], secrets: Record<string, string> = {}, taken = {}) => templatize({ url: "http://x", headers }, {}, secrets, taken);
+
+  it("moves every header that holds a credential, under a name that says what it is", () => {
+    const t = move([
+      ["Cookie", "a=1; b=2"],
+      ["x-api-key", "key"],
+      ["X-Auth-Token", "auth"],
+      ["Proxy-Authorization", "Basic cHJveHk="],
+      ["Accept", "*/*"],
+    ]);
+    expect(t.headers).toEqual([
+      ["Cookie", "{{cookie}}"],
+      ["x-api-key", "{{apiKey}}"],
+      ["X-Auth-Token", "{{authToken}}"],
+      ["Proxy-Authorization", "Basic {{proxyAuthorization}}"],
+      ["Accept", "*/*"],
+    ]);
+    expect(t.newSecrets).toEqual({ cookie: "a=1; b=2", apiKey: "key", authToken: "auth", proxyAuthorization: "cHJveHk=" });
+    expect(t.moved.map((m) => m.header)).toEqual(["Cookie", "x-api-key", "X-Auth-Token", "Proxy-Authorization"]);
+  });
+
+  it.each(["ApiKey abc", 'Digest username="ann", response="1f"', "tokenabc", "basic-looking"])("moves an Authorization of any scheme whole: %s", (value) => {
+    const t = move([["Authorization", value]]);
+    expect(t.headers).toEqual([["Authorization", "{{token}}"]]);
+    expect(t.newSecrets).toEqual({ token: value });
+  });
+
+  it("gives each value a name of its own, and one value one name", () => {
+    const t = move(
+      [
+        ["Authorization", "Bearer one"],
+        ["authorization", "Bearer two"],
+        ["X-Auth-Token", "one"],
+        ["X-Api-Key", "key"],
+      ],
+      { token: "old" },
+      // A secret would hide a variable or a service of the same name.
+      { apiKey: "a variable", token2: "http://localhost:4000" },
+    );
+    expect(t.newSecrets).toEqual({ token3: "one", token4: "two", apiKey2: "key" });
+    expect(t.headers.map(([, v]) => v)).toEqual(["Bearer {{token3}}", "Bearer {{token4}}", "{{token3}}", "{{apiKey2}}"]);
+  });
+
+  it("leaves a header alone that has a variable already, or no value", () => {
+    const headers: [string, string][] = [
+      ["Cookie", "a={{session}}"],
+      ["X-Api-Key", ""],
+    ];
+    expect(move(headers)).toMatchObject({ headers, newSecrets: {}, moved: [] });
+  });
+});
+
+describe("values in clear", () => {
+  const names = (p: Partial<Parameters<typeof valuesInClear>[0]>) => valuesInClear({ url: "http://a/b", headers: [], body: "", ...p });
+
+  it("names what looks like a secret in the URL", () => {
+    expect(names({ url: "http://a/token?access_token=abc&q=x&API-KEY=1#id_token=y" })).toEqual(["access_token", "API-KEY", "id_token"]);
+    expect(names({ url: "http://ann:pw@a/b" })).toEqual(["password"]);
+    expect(names({ url: "{{gw}}/b?token={{token}}&secret=" })).toEqual([]);
+  });
+
+  it("names what looks like a secret in a JSON body, at any depth", () => {
+    expect(names({ body: '{"user":{"password":"pw"},"keys":[{"private_key":"k"}],"tokens":["a"],"session":{"id":1}}' })).toEqual([
+      "password",
+      "private_key",
+      "tokens",
+    ]);
+    expect(names({ body: '{"password":"{{pw}}","token":null,"secret":"","use_cookies":true}' })).toEqual([]);
+    // How many tokens a model may use is no secret, but a code can be a number.
+    expect(names({ body: '{"max_tokens":100,"apiKey":123456}' })).toEqual(["apiKey"]);
+  });
+
+  it("names what looks like a secret in a form, and shows nothing of any other text", () => {
+    expect(names({ body: "grant_type=password&client_secret=abc&password=a%20b" })).toEqual(["client_secret", "password"]);
+    expect(names({ body: "<a><token>abc</token><b c='d'/></a>" })).toEqual([]);
+    expect(names({ body: "my token is abc=" })).toEqual([]);
+  });
+
+  it("names a header that isn't moved to the secrets", () => {
+    expect(
+      names({
+        headers: [
+          ["X-Csrf-Token", "abc"],
+          ["Accept", "token"],
+          ["Authorization", "Bearer {{token}}"],
+          ["X-Auth-Token", "{{authToken}}"],
+        ],
+      }),
+    ).toEqual(["X-Csrf-Token"]);
+    const cookie = (value: string) => names({ headers: [["Cookie", value]] });
+    expect(cookie("a={{a}}; b={{b}}")).toEqual([]);
+    expect(cookie("{{cookie}}")).toEqual([]);
+    expect(cookie("a={{a}}; b=abc")).toEqual(["Cookie"]);
   });
 });
 

@@ -414,7 +414,9 @@ Requests are sent from **Rust**, not from the webview's `fetch`. That means:
   - Quotes as in bash, also `$'…'` with its escapes. The command ends at a pipe, `;` or `&&`, and at `--next`.
   - `-G` puts the data into the URL's query, and `--data-urlencode` encodes it. As in curl, `-H 'Name:'` leaves a header out and `-H 'Name;'` sends it without a value.
   - The preview says what it couldn't take over: an option such as `-F` or `-T`, by its name, and a body, headers or cookies that are in a file (`-d @file`), which it doesn't read. A quote left open is closed at the end of its line, and the preview says that too, and when an `Authorization` header has no token.
-- A pasted `localhost:<port>` URL is rewritten to `{{alias}}` (prototype behaviour). A pasted `Authorization` value is moved to a secret var (`{{token}}`, or `{{token2}}` when `token` already exists), so it never lands in git.
+- A pasted `localhost:<port>` URL is rewritten to `{{alias}}` (prototype behaviour). The credential in a pasted `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key` or `X-Auth-Token` header is moved to a secret of the environment (`{{token}}`, `{{cookie}}`, `{{apiKey}}`…, or `{{token2}}` when `token` is taken), so it never lands in git. The preview names each one.
+- Other values that look like secrets by their name, in the URL, a JSON or form body or another header, stay where they are. The preview lists those names, never the values, and says that they will be in the flow file.
+- While the environment's files can't be read (§2.2), a request with such a credential can't be added. If its secret file can't be written, the flow file still has only `{{token}}`, a message says what went wrong, and the value is kept until Auxin quits.
 - Export: "Copy as curl" gives a command for bash that sends what Auxin sends, with variables resolved. On Windows, a note next to the buttons says that it's for bash, such as Git Bash.
 - Secrets, and values extracted into token-like variables or under a secret's name, stay `{{name}}` in that command and in its preview, in form bodies too. "Copy with secrets" fills them in.
 
