@@ -6,9 +6,10 @@ use crate::open;
 use crate::output::{DIM, GREEN, Out, RED, YELLOW, clean, names, plain};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::io::Stdout;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// No name means every service.
+/// No name means every service: for `down` those of every workspace, else those of the open one.
 fn target_args(target: Option<&str>) -> Value {
     target.map_or(json!({}), |target| json!({ "target": target }))
 }
@@ -72,6 +73,7 @@ struct Status {
     workspace: Option<Workspace>,
     groups: Vec<Group>,
     services: Vec<Service>,
+    also_running: Vec<Unlisted>,
     otel: Otel,
 }
 
@@ -103,6 +105,15 @@ struct Service {
     external: bool,
 }
 
+/// One that runs but isn't among the open workspace's services.
+#[derive(Deserialize, Serialize)]
+struct Unlisted {
+    #[serde(flatten)]
+    service: Service,
+    /// Which one it is from. None if it's hidden in the open one, or its own was removed from Auxin.
+    workspace: Option<String>,
+}
+
 /// Where the app receives traces.
 #[derive(Deserialize, Serialize, Default)]
 struct Otel {
@@ -116,6 +127,23 @@ pub fn status(as_json: bool) -> Result<(), Error> {
     if as_json {
         return out.line(&serde_json::to_string_pretty(&status).map_err(|_| nonsense())?);
     }
+    open_workspace(&status, &mut out)?;
+    if status.also_running.is_empty() {
+        return Ok(());
+    }
+    let others: Vec<String> = status.also_running.iter().map(unlisted).collect();
+    out.line(&format!("\nAlso running: {}.", others.join(", ")))
+}
+
+/// Named as `auxin down` does. One that runs outside Auxin says so, as `down` leaves it alone.
+fn unlisted(Unlisted { service, workspace }: &Unlisted) -> String {
+    let from = workspace.as_ref().map(|workspace| format!("workspace {}", plain(workspace)));
+    let outside = service.external.then(|| "outside Auxin".to_string());
+    let notes: Vec<String> = from.into_iter().chain(outside).collect();
+    plain(&service.name) + &if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) }
+}
+
+fn open_workspace(status: &Status, out: &mut Out<Stdout>) -> Result<(), Error> {
     let Some(workspace) = &status.workspace else {
         return out.line("No workspace is open in Auxin.");
     };

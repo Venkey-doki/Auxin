@@ -12,12 +12,12 @@ A desktop app for running a stack of local microservices from one window, instea
   - services that send OpenTelemetry spans show the request's journey as it happens, in plain words (*stored order:42 in redis*), through queues and workers until the work ends; where a trace stops, Auxin says why and how to continue it;
   - Node and Python services can also show steps while they run, with a switch per service;
   - AI agents, model calls and tools are steps of that journey, with their tokens and cost; prompts and answers show only when you open them and are never saved from a trace;
-  - an n8n-style map of the flow's services, with links from the project map (docker-compose, .env, Kubernetes and config files, code when allowed, traces and live connections);
+  - an n8n-style map of the flow's services, with links from the project map (docker-compose, .env, Kubernetes and config files, code when allowed, traces and, on macOS and Linux, live connections);
   - a project Map of every service and the databases, caches, queues and outside APIs they use (docs/map.md);
   - run history with each request's journey, comparisons against the previous run, trends and replay (`.auxin/runs/`, git-ignored).
 - **Traces**: a built-in OpenTelemetry receiver on `127.0.0.1:4318`. Services with an OpenTelemetry SDK are pointed at it when Auxin starts them. The Traces screen lists the latest traces, also those no flow started, and says which services send them. A service that uses the Langfuse SDK has a switch for its traces, off by default: without Langfuse keys they go to Auxin, with no Langfuse server needed; with keys they still go to its Langfuse, and Auxin shows them too. This needs the Python SDK 3 or later, or `@langfuse/otel` for JavaScript.
 - **Logs**: follow-tail with a "N new" jump pill, a filter, an errors-only toggle, timestamps, wrap, ANSI colours, and stdin input for the selected service.
-- **No orphans**: every service runs in its own process group. Stop kills the whole tree (SIGTERM, or Ctrl-C on Windows, then SIGKILL after 5 s), and quitting Auxin stops everything. That includes what a service left running when it ended by itself, but not what leaves the group on purpose: daemons, and containers started with `docker compose up -d`. On macOS and Linux, a plain `kill` and Ctrl-C in the terminal Auxin was started from stop everything too.
+- **No orphans**: every service runs in its own process group. Stop kills the whole tree (SIGTERM, or Ctrl-C on Windows, then SIGKILL after 5 s), and quitting Auxin stops everything, with SIGKILL after 2.5 s. That includes what a service left running when it ended by itself, but not what leaves the group on purpose: daemons, and containers started with `docker compose up -d`. On macOS and Linux, a plain `kill` and Ctrl-C in the terminal Auxin was started from stop everything too.
 
 Shortcuts: `⌘K` jump to anything · `⌘1`–`⌘9` open service by its number · `⌘0` Running now · `⌘B` sidebar · in a flow, `⌘↵` sends the open request and `⌘⇧↵` runs the flow.
 
@@ -34,13 +34,15 @@ auxin run -- npm run dev   # run a service in this terminal; Auxin still gets it
 auxin flow run checkout    # run a flow, and show each request and what it led to
 ```
 
-`auxin up` returns once everything is ready, or exits with 1 and says why a service can't start. One that still runs after a minute, but may not be ready, is named with the reason and doesn't count as a failure.
+The command works on the workspace that's open in Auxin. Only `auxin down` without a name reaches further: like **Stop all** in the sidebar, it stops what Auxin started in every workspace. `auxin status` has a line for services that run elsewhere.
+
+`auxin up` returns once everything is ready. If a service can't start, or isn't ready within a minute, it exits with 1 and says why. Only if Auxin was just guessing the service's port, from its log or its last run, does the start go on; the service is then named with the reason and doesn't count as a failure.
 
 `auxin flow run` exits with 0 if the flow passed, 1 if it failed and 2 if it couldn't be run, so scripts and coding agents can use it. `--env staging` picks an environment, `--wait` waits until the work the requests started has ended (in a queue's worker, say) and exits with 1 if that failed, and `--json` prints the run's record with secrets hidden. `auxin help` and `auxin up --help` explain the rest.
 
 ## Develop
 
-Requirements: Rust (stable), Node 20+, and on macOS the Xcode Command Line Tools. On Linux, a C compiler, `lsof` and the libraries Tauri builds against, on Debian and Ubuntu: `sudo apt install build-essential lsof libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`.
+Requirements: Rust (stable), Node 22.12 or newer, and on macOS the Xcode Command Line Tools. On Linux, a C compiler, `lsof` and the libraries Tauri builds against, on Debian and Ubuntu: `sudo apt install build-essential lsof libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`.
 
 ```bash
 npm install

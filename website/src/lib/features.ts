@@ -81,7 +81,7 @@ export const AREAS: FeatureArea[] = [
           { name: "State on a stamp", body: "Starting, Running, Crashed, Exited or Stopped, shown by shape as well as colour." },
           {
             name: "No orphans",
-            body: "Each service runs in its own process group. Stop ends the whole tree, politely and then by force after five seconds, and quitting Auxin stops every service and what it left running. Only daemons and containers that detach go on.",
+            body: "Each service runs in its own process group. Stop ends the whole tree, politely and then by force after five seconds. Quitting Auxin stops every service and what it left running, by force after two and a half seconds. Only daemons and containers that detach go on.",
           },
         ],
       },
@@ -387,7 +387,7 @@ export const AREAS: FeatureArea[] = [
             body: "docker-compose, .env files, Kubernetes manifests and other config: service addresses, database and cache URLs, broker lists.",
           },
           { name: "Source code, if you allow it", body: "Off until you turn it on.", token: "Read source code too" },
-          { name: "What actually happened", body: "Calls seen in traces, and live connections sampled while a flow runs." },
+          { name: "What actually happened", body: "Calls seen in traces and, on macOS and Linux, live connections sampled while a flow runs." },
           {
             name: "Redis, databases, queues and models",
             body: "What a service used shows up from its spans, even if no file mentions it. Model providers do when the SDK names them.",
