@@ -1342,6 +1342,15 @@ mod on_windows {
         }
     }
 
+    impl Drop for Auxin {
+        /// A test that fails shows the log, which says whether the service has ended and how.
+        fn drop(&mut self) {
+            if thread::panicking() {
+                println!("the log: {:#?}", self.lines.lock());
+            }
+        }
+    }
+
     fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !done() {
