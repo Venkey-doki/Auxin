@@ -707,7 +707,7 @@ mod tests {
             manager
                 .start(StartSpec {
                     id: id.into(),
-                    command: format!("echo \"{id}: ${{NODE_OPTIONS-the file's}}|${{PYTHONPATH-the file's}}\""),
+                    command: format!("echo \"{id}: ${{NODE_OPTIONS-from the file}}|${{PYTHONPATH-from the file}}\""),
                     cwd: dir.path().to_string_lossy().into(),
                     env: own.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
                     live_helper: true,

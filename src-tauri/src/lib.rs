@@ -455,7 +455,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_folder_opens_in_vs_code_or_else_where_the_system_opens_folders() {
-        use std::os::unix::fs::PermissionsExt;
         let bin = tempfile::tempdir().unwrap();
         let env = [("PATH".to_string(), format!("{}:/usr/bin:/bin", bin.path().display()))];
         let mut elsewhere = vec![];
@@ -467,9 +466,8 @@ mod tests {
         };
         open("/w/before").unwrap();
 
-        let (code, opened) = (bin.path().join("code"), bin.path().join("opened"));
-        std::fs::write(&code, format!("#!/bin/sh\nprintf %s \"$1\" > '{0}.part' && mv '{0}.part' '{0}'\n", opened.display())).unwrap();
-        std::fs::set_permissions(&code, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let opened = bin.path().join("opened");
+        conns::tests::make_program(&bin.path().join("code"), &format!("printf %s \"$1\" > '{0}.part' && mv '{0}.part' '{0}'", opened.display()));
         open("/w/my shop").unwrap();
         let seen = (0..500).find_map(|_| {
             std::thread::sleep(Duration::from_millis(10));
