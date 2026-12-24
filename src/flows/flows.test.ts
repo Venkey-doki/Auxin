@@ -43,7 +43,7 @@ describe("curl import", () => {
 
   it("says so when the body is in a file, which it doesn't read", () => {
     const warnings = (args: string) => parseCurl(`curl http://x ${args}`)!.warnings;
-    for (const flag of ["-d", "--data", "--data-ascii", "--data-binary", "--json"])
+    for (const flag of ["-d", "--data", "--data-ascii", "--data-binary", "--data-urlencode", "--json"])
       expect(warnings(`${flag} @a.json`)).toEqual([expect.stringContaining("@a.json")]);
     expect(warnings("--data-raw @a.json")).toBeUndefined();
     expect(warnings("-d a@b")).toBeUndefined();

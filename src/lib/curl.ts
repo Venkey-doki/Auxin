@@ -83,7 +83,7 @@ export function parseCurl(input: string): ParsedRequest | null {
       const value = next();
       data.push(value);
       json ||= a === "--json";
-      if (value.startsWith("@") && a !== "--data-raw" && a !== "--data-urlencode")
+      if (value.startsWith("@") && a !== "--data-raw")
         warnings.push(`The body is in a file (${value}), which isn't read here. Choose the file in the Body tab.`);
     } else if (a === "-u" || a === "--user") headers.push(["Authorization", `Basic ${btoa(next())}`]);
     else if (a === "--url") url = next();
