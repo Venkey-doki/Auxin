@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Runtime, Wry};
+use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,9 +63,13 @@ pub struct StatusEvent {
 /// How long a service that was told to stop may take.
 const KILL_AFTER: Duration = Duration::from_secs(5);
 
+/// A line for a service, and who to tell how writing it went.
+type Line = (String, oneshot::Sender<std::io::Result<()>>);
+
 struct Running {
     pid: u32,
-    stdin: Option<ChildStdin>,
+    /// Its input ends when this is dropped.
+    input: Option<Sender<Line>>,
     /// It's told so only once: many programs take a second SIGTERM as an order to quit without cleaning up.
     stop_requested: Arc<AtomicBool>,
 }
@@ -197,7 +202,7 @@ impl<R: Runtime> Manager<R> {
         if let Some(err) = child.stderr.take() {
             pipe_lines(err, spec.id.clone(), "stderr", self.log_tx.clone());
         }
-        procs.insert(spec.id.clone(), Running { pid, stdin: child.stdin.take(), stop_requested: stop_requested.clone() });
+        procs.insert(spec.id.clone(), Running { pid, input: child.stdin.take().map(write_lines), stop_requested: stop_requested.clone() });
         drop(procs);
 
         self.emit_status(&spec.id, "running", Some(pid), None);
@@ -262,11 +267,16 @@ impl<R: Runtime> Manager<R> {
         Ok(())
     }
 
-    pub fn send_input(&self, id: &str, text: &str) -> Result<(), String> {
-        let mut procs = self.procs.lock().unwrap();
-        let r = procs.get_mut(id).ok_or("not running")?;
-        let stdin = r.stdin.as_mut().ok_or("input is closed")?;
-        stdin.write_all(text.as_bytes()).and_then(|_| stdin.write_all(b"\n")).and_then(|_| stdin.flush()).map_err(|e| e.to_string())
+    /// Sends a service a line, after those sent before. Waits until it's written, for which the service may have to read
+    /// what is there first.
+    pub async fn send_input(&self, id: &str, text: &str) -> Result<(), String> {
+        let (tell, told) = oneshot::channel();
+        {
+            let procs = self.procs.lock().unwrap();
+            let input = procs.get(id).ok_or("not running")?.input.as_ref().ok_or("input is closed")?;
+            input.send((format!("{text}\n"), tell)).map_err(|_| "input is closed")?;
+        }
+        told.await.map_err(|_| "input is closed")?.map_err(|e| e.to_string())
     }
 
     pub fn running(&self) -> Vec<(String, u32)> {
@@ -304,7 +314,7 @@ impl<R: Runtime> Manager<R> {
     #[cfg(windows)]
     fn end_input(&self, of: impl Fn(&str) -> bool) {
         for (_, r) in self.procs.lock().unwrap().iter_mut().filter(|(id, _)| of(id)) {
-            r.stdin = None;
+            r.input = None;
         }
     }
 
@@ -457,6 +467,18 @@ pub fn is_running(pid: u32) -> bool {
         CloseHandle(handle);
         running
     }
+}
+
+/// Writes lines to a service's input, on a thread of its own: a service that doesn't read them keeps that waiting until
+/// it has ended.
+fn write_lines(mut stdin: ChildStdin) -> Sender<Line> {
+    let (tx, rx) = mpsc::channel::<Line>();
+    thread::spawn(move || {
+        for (text, tell) in rx {
+            let _ = tell.send(stdin.write_all(text.as_bytes()));
+        }
+    });
+    tx
 }
 
 /// Reads a pipe line by line (lossy UTF-8, CR-only progress lines split too).
@@ -1057,6 +1079,58 @@ mod tests {
         assert_eq!(said(), "ready\ntold\ncleaned up\n");
     }
 
+    /// Sends a service a line on another thread. Returns what gets the outcome.
+    fn send(manager: &Arc<Manager<MockRuntime>>, id: &str, text: &str) -> Receiver<Result<(), String>> {
+        let (tell, told) = mpsc::channel();
+        let (manager, id, text) = (manager.clone(), id.to_string(), text.to_string());
+        thread::spawn(move || tell.send(tauri::async_runtime::block_on(manager.send_input(&id, &text))));
+        // So that it is on its way before the next one.
+        thread::sleep(Duration::from_millis(50));
+        told
+    }
+
+    /// More than a pipe holds.
+    const LONG: usize = 200_000;
+
+    #[test]
+    fn lines_reach_a_service_in_the_order_they_were_sent() {
+        let (_dir, manager, _otel, _port, lines) = with_receiver();
+        assert_eq!(send(&manager, "s", "hello").recv().unwrap(), Err("not running".into()));
+        // The first line waits until it reads, and the others behind that.
+        manager.start(StartSpec { id: "s".into(), command: "sleep 1; exec cat".into(), cwd: "/".into(), ..Default::default() }).unwrap();
+        let texts: Vec<String> = [".".repeat(LONG)].into_iter().chain((1..=8).map(|n| n.to_string())).collect();
+        let sent: Vec<_> = texts.iter().map(|text| send(&manager, "s", text)).collect();
+        assert!(sent.iter().all(|told| told.try_recv().is_err()));
+        for told in sent {
+            assert_eq!(told.recv_timeout(Duration::from_secs(5)).unwrap(), Ok(()));
+        }
+        let said = || lines.lock().unwrap().iter().filter(|(_, stream)| stream == "stdout").map(|(text, _)| text.clone()).collect::<Vec<_>>();
+        wait_until("last line", || said().len() == texts.len());
+        assert!(said() == texts, "{:?}", &said()[1..]);
+        manager.shutdown_all();
+    }
+
+    #[test]
+    fn a_service_that_does_not_read_its_input_keeps_nothing_waiting() {
+        let (_dir, manager, ..) = with_receiver();
+        let start = |id: &str| manager.start(StartSpec { id: id.into(), command: "exec sleep 8".into(), cwd: "/".into(), ..Default::default() }).unwrap();
+        start("stop");
+        start("quit");
+        let (stopped, quit) = (send(&manager, "stop", &".".repeat(LONG)), send(&manager, "quit", &".".repeat(LONG)));
+        assert!(stopped.try_recv().is_err() && quit.try_recv().is_err());
+
+        let began = Instant::now();
+        assert_eq!(manager.running().len(), 2);
+        start("other");
+        manager.stop("stop").unwrap();
+        // Its end is that of the write as well.
+        assert!(stopped.recv_timeout(Duration::from_secs(3)).expect("an answer").is_err());
+        wait_until("stop", || manager.running().iter().all(|(id, _)| id != "stop"));
+        manager.shutdown_all();
+        assert!(quit.recv_timeout(Duration::from_secs(1)).expect("an answer").is_err());
+        assert!(began.elapsed() < Duration::from_secs(4), "{:?}", began.elapsed());
+    }
+
     /// A shell that starts more than one program stays there, and so does /bin/sh on Debian and Ubuntu for just one.
     /// It ends as soon as it is told to, before what it started has.
     #[test]
@@ -1263,6 +1337,23 @@ mod on_windows {
         auxin.line("ignored");
         assert!(is_running(pid));
         wait_until("end", || !is_running(pid) && auxin.manager.running().is_empty());
+    }
+
+    #[test]
+    fn a_service_that_does_not_read_its_input_can_clean_up_too() {
+        let auxin = Auxin::open();
+        let pid = auxin.start_service("tidy");
+        let (tell, told) = mpsc::channel();
+        let manager = auxin.manager.clone();
+        // More than a pipe holds.
+        thread::spawn(move || tell.send(tauri::async_runtime::block_on(manager.send_input("s", &".".repeat(200_000)))));
+        assert!(told.recv_timeout(Duration::from_millis(500)).is_err(), "it was read");
+        let began = Instant::now();
+        auxin.manager.stop("s").unwrap();
+        assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+        auxin.line("cleaned up");
+        wait_until("end", || !is_running(pid) && auxin.manager.running().is_empty());
+        assert!(told.recv_timeout(Duration::from_secs(5)).expect("an answer").is_err());
     }
 
     #[test]

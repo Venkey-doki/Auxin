@@ -161,8 +161,8 @@ fn stop_service(manager: State<'_, Arc<Manager>>, id: String) -> Result<(), Stri
 }
 
 #[tauri::command]
-fn send_input(manager: State<'_, Arc<Manager>>, id: String, text: String) -> Result<(), String> {
-    manager.send_input(&id, &text)
+async fn send_input<R: Runtime>(app: AppHandle<R>, id: String, text: String) -> Result<(), String> {
+    app.state::<Arc<Manager<R>>>().send_input(&id, &text).await
 }
 
 #[tauri::command]
@@ -579,6 +579,30 @@ mod tests {
             headers: Default::default(),
             invoke_key: tauri::test::INVOKE_KEY.into(),
         }
+    }
+
+    #[test]
+    fn the_window_does_not_wait_for_a_service_to_read_its_input() {
+        use std::sync::mpsc::channel;
+        use tauri::{ipc::InvokeResponse, test};
+
+        let app = test::mock_builder().invoke_handler(tauri::generate_handler![send_input]).build(test::mock_context(test::noop_assets())).unwrap();
+        let manager = Arc::new(Manager::new(app.handle().clone()));
+        app.manage(manager.clone());
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        // One that never reads, for 3 s if the window waits for it.
+        let command_line = if cfg!(windows) { "ping -n 4 127.0.0.1" } else { "exec sleep 3" };
+        let cwd = std::env::temp_dir().to_string_lossy().into();
+        manager.start(StartSpec { id: "s".into(), command: command_line.into(), cwd, ..Default::default() }).unwrap();
+
+        let (answer, answered) = channel();
+        let responder = move |_, _, response, _, _| answer.send(matches!(response, InvokeResponse::Ok(_))).unwrap();
+        // More than a pipe holds.
+        let args = serde_json::json!({ "id": "s", "text": ".".repeat(200_000) });
+        window.as_ref().clone().on_message(command("send_input", args), Box::new(responder));
+        assert!(answered.recv_timeout(Duration::from_millis(500)).is_err(), "it kept the window waiting");
+        manager.stop("s").unwrap();
+        assert!(!answered.recv_timeout(Duration::from_secs(10)).unwrap(), "it was never read");
     }
 
     #[test]
