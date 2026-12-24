@@ -50,14 +50,15 @@ describe("curl import", () => {
   });
 
   const request = { method: "GET", url: "http://a/b", headers: [] as [string, string][], body: "", warnings: undefined };
+  const FORM: [string, string] = ["Content-Type", "application/x-www-form-urlencoded"];
 
   // prettier-ignore
   it.each([
     [`curl -XPOST http://a/b`, { method: "POST" }],
     [`curl -sSL http://a/b`, {}],
     [`curl -sSfLo /dev/null -w '%{http_code}' a/b`, {}],
-    [`curl -sSXPUT http://a/b -HX-A:1 -d'x=1'`, { method: "PUT", headers: [["X-A", "1"]], body: "x=1" }],
-    [`curl --request=POST --header='X-A: b=c' --data=x=1 --url=http://a/b`, { method: "POST", headers: [["X-A", "b=c"]], body: "x=1" }],
+    [`curl -sSXPUT http://a/b -HX-A:1 -d'x=1'`, { method: "PUT", headers: [["X-A", "1"], FORM], body: "x=1" }],
+    [`curl --request=POST --header='X-A: b=c' --data=x=1 --url=http://a/b`, { method: "POST", headers: [["X-A", "b=c"], FORM], body: "x=1" }],
     [`curl -uann:pw http://a/b`, { headers: [["Authorization", "Basic YW5uOnB3"]] }],
     [`curl -u 'ann:pä€' http://a/b`, { headers: [["Authorization", "Basic YW5uOnDDpOKCrA=="]] }],
     [`curl --oauth2-bearer abc http://a/b`, { headers: [["Authorization", "Bearer abc"]] }],
@@ -99,7 +100,7 @@ describe("curl import", () => {
 
   it("closes a $'…' that is left open at the end of its line, as other quotes", () => {
     const r = parseCurl("curl http://a/b -H $'X-A: it\\'s \\\n  -d x")!;
-    expect(r).toMatchObject({ headers: [["X-A", "it's"]], body: "x", warnings: [expect.stringContaining("Line 1 has an unclosed single quote")] });
+    expect(r).toMatchObject({ headers: [["X-A", "it's"], FORM], body: "x", warnings: [expect.stringContaining("Line 1 has an unclosed single quote")] });
   });
 
   it("keeps a backslash in double quotes, unless it escapes something there", () => {
@@ -156,6 +157,21 @@ describe("curl import", () => {
     expect(parseCurl(toCurl(sent))).toEqual(sent);
   });
 
+  it("sends data as a form when nothing says what it is, as curl does", () => {
+    const type = (args: string) => parseCurl(`curl http://a/b ${args}`)!.headers.find(([k]) => /^content-type$/i.test(k))?.[1];
+    expect(type("-d grant_type=password -d user=ann")).toBe(FORM[1]);
+    expect(type("--data-urlencode 'q=a b'")).toBe(FORM[1]);
+    expect(type("-H 'content-type: text/plain' -d x")).toBe("text/plain");
+    // A name without a value leaves the header out.
+    expect(type("-H 'Content-Type:' -d x=1")).toBeUndefined();
+    expect(type("-H 'Content-Type:' --json 1")).toBeUndefined();
+    expect(type("-G -d x=1")).toBeUndefined();
+    expect(type("-d ''")).toBeUndefined();
+    // curl calls this a form too, but hardly anyone means that. Auxin sends JSON as JSON.
+    expect(type(`-d ' {"a":1}'`)).toBeUndefined();
+    expect(type(`-d '[1]'`)).toBeUndefined();
+  });
+
   it("reads a long run of bytes in $'…', as in a copied upload", () => {
     expect(parseCurl(`curl http://a/b --data-raw $'${String.raw`\xe9`.repeat(200_000)}'`)!.body).toBe("é".repeat(200_000));
   });
@@ -176,7 +192,7 @@ describe("curl import", () => {
     expect(parseCurl(lines.join("\n"))).toEqual(expected);
     expect(parseCurl(lines.join("\r\n"))).toEqual(expected);
     // A line break in the text, and quotes without a ^, as older versions wrote them.
-    expect(parseCurl('curl "http://a/b" ^\r\n  --data-raw "a^\r\n\r\nb"')).toEqual({ ...request, method: "POST", body: "a\nb" });
+    expect(parseCurl('curl "http://a/b" ^\r\n  --data-raw "a^\r\n\r\nb"')).toEqual({ ...request, method: "POST", headers: [FORM], body: "a\nb" });
     expect(parseCurl("curl.exe http://a/b")).toEqual(request);
     // A ^ in a command for bash is only that.
     expect(parseCurl(`curl http://a/b -d '^"x^"'`)!.body).toBe('^"x^"');

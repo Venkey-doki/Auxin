@@ -157,6 +157,8 @@ export function parseCurl(input: string): ParsedRequest | null {
   let url = "";
   const headers: [string, string][] = [];
   const data: string[] = [];
+  /** Whether -H says what the body is, or to leave that out. */
+  let typed = false;
   /** The options it has, by long name, as they are written. */
   const given = new Map<string, string>();
 
@@ -178,6 +180,7 @@ export function parseCurl(input: string): ParsedRequest | null {
       else if (name === "header") {
         const k = value.indexOf(":");
         const v = value.slice(k + 1).trim();
+        typed ||= /^content-type\s*[:;]/i.test(value);
         // As curl reads them: "Name:" leaves out a header of its own, "Name;" sends one without a value.
         if (k > 0 && v) headers.push([value.slice(0, k).trim(), v]);
         else if (/^[^:;]+;$/.test(value)) headers.push([value.slice(0, -1).trim(), ""]);
@@ -213,9 +216,11 @@ export function parseCurl(input: string): ParsedRequest | null {
   // A placeholder at the start stands for a whole address.
   if (!/^([a-z]+:\/\/|\{\{)/i.test(url)) url = `http://${url}`;
 
-  const lower = headers.map(([k]) => k.toLowerCase());
-  if (given.has("json") && !lower.includes("content-type")) headers.push(["Content-Type", "application/json"]);
-  if (given.has("json") && !lower.includes("accept")) headers.push(["Accept", "application/json"]);
+  const body = data.join(given.has("json") ? "" : "&");
+  if (given.has("json") && !typed) headers.push(["Content-Type", "application/json"]);
+  if (given.has("json") && !headers.some(([k]) => k.toLowerCase() === "accept")) headers.push(["Accept", "application/json"]);
+  // To curl all other data is a form. JSON is left out, because Auxin sends that as JSON, which is what's meant.
+  if (body && !given.has("json") && !typed && !/^\s*[[{]/.test(body)) headers.push(["Content-Type", "application/x-www-form-urlencoded"]);
   for (const [k, v] of headers)
     if (/^authorization$/i.test(k) && /^(Bearer|Basic|Token)\s*$/i.test(v))
       warnings.push(`The ${k} header has no token. Add it, or use a {{variable}} like Bearer {{token}}.`);
@@ -226,7 +231,7 @@ export function parseCurl(input: string): ParsedRequest | null {
     else if (data.length || given.has("form") || given.has("form-string")) method = "POST";
     else method = given.has("upload-file") ? "PUT" : "GET";
   }
-  return { method, url, headers, body: data.join(given.has("json") ? "" : "&"), warnings: warnings.length ? warnings : undefined };
+  return { method, url, headers, body, warnings: warnings.length ? warnings : undefined };
 }
 
 /** A command for bash that sends what Auxin sends. `file` is the path of the file that holds the body, if one does. */
