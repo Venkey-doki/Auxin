@@ -3,7 +3,7 @@ import { flowIssues, harmlessGot, isRunning, runFlow, type FailedWork, type Step
 import { activeEnvName, rereadFiles, useFlows } from "../flows/store";
 import { api, type ControlRequest } from "../lib/api";
 import type { Group, Service } from "../lib/types";
-import { pathInside, uid } from "../lib/util";
+import { basename, pathInside, uid } from "../lib/util";
 import { getLogsSince, getMerged, onLogLines } from "./logs";
 import {
   activeWorkspace,
@@ -89,22 +89,26 @@ async function carryOut({ call, cmd, args }: ControlRequest) {
 function status() {
   const { workspace, services } = here();
   const { runtime, otel } = useStore.getState();
+  const state = ({ id, name }: { id: string; name: string }) => {
+    const r = runtime[id];
+    return {
+      id,
+      name,
+      status: r?.status ?? "stopped",
+      port: r?.port ?? null,
+      pid: r?.pid ?? null,
+      // Kept after a service ends, when it no longer says how long it has been up.
+      startedAt: (isLive(r) && r.startedAt) || null,
+      external: !!r?.external,
+    };
+  };
   return {
     workspace: workspace ? { name: workspace.name, root: workspace.root } : null,
     groups: (workspace?.groups ?? []).map((g) => ({ id: g.id, name: g.name, services: members(g, services).map((s) => s.name) })),
-    services: services.map(({ id, name }) => {
-      const r = runtime[id];
-      return {
-        id,
-        name,
-        status: r?.status ?? "stopped",
-        port: r?.port ?? null,
-        pid: r?.pid ?? null,
-        // Kept after a service ends, when it no longer says how long it has been up.
-        startedAt: (isLive(r) && r.startedAt) || null,
-        external: !!r?.external,
-      };
-    }),
+    services: services.map(state),
+    alsoRunning: unlisted()
+      .filter(({ id }) => isLive(runtime[id]))
+      .map((s) => ({ ...state(s), workspace: s.workspace })),
     otel: { port: otel?.port ?? null },
   };
 }
@@ -151,11 +155,12 @@ async function up({ target }: Args, { signal, send }: Caller) {
 }
 
 async function down({ target }: Args) {
-  const { services } = find(target);
+  const everything = target === undefined;
+  const services = everything ? everywhere() : find(target).services;
   const { runtime } = useStore.getState();
   const live = () => services.filter((s) => canStop(useStore.getState().runtime[s.id])).map((s) => s.name);
   const stopped = live();
-  stopAll(services.map((s) => s.id));
+  stopAll(everything ? undefined : services.map((s) => s.id));
   const outside = services.filter((s) => runtime[s.id]?.external).map((s) => s.name);
   if (!stopped.length && outside.length) {
     throw new Refusal("bad_args", `Running outside Auxin: ${outside.join(", ")}. Stop ${outside.length > 1 ? "them in their" : "it in its"} own terminal.`);
@@ -322,6 +327,30 @@ function here() {
   // A folder that was just opened has no services until it has been read.
   if (s.scanning && !s.detected.length) throw new Refusal("not_ready", "Auxin is still looking for services in this folder. Try again in a moment.");
   return { workspace: activeWorkspace(s), services: selectServices(s) };
+}
+
+/**
+ * What has run but isn't among the open workspace's services: those of other workspaces, with the workspace's name,
+ * and those that were hidden or whose workspace was removed.
+ */
+function unlisted(): { id: string; name: string; workspace: string | null }[] {
+  const { runtime, config } = useStore.getState();
+  const listed = new Set(selectServices(useStore.getState()).map((s) => s.id));
+  // Of folders inside each other, the innermost counts.
+  const workspaces = [...config.workspaces].sort((a, b) => b.root.length - a.root.length);
+  return Object.keys(runtime).flatMap((id) => {
+    if (listed.has(id)) return [];
+    const from = workspaces.find((w) => pathInside(w.root, id) !== undefined || w.manual.some((m) => m.id === id));
+    const elsewhere = from && from.id !== config.activeWorkspaceId;
+    // Only the open folder has been scanned. The scan names a service after its folder, too.
+    return { id, name: from?.overrides[id]?.name?.trim() || basename(id), workspace: elsewhere ? from.name : null };
+  });
+}
+
+/** The open workspace's services, then all others that have run. Those of another workspace say which. */
+function everywhere(): { id: string; name: string }[] {
+  const others = unlisted().map(({ id, name, workspace }) => ({ id, name: workspace ? `${name} (workspace ${workspace})` : name }));
+  return [...selectServices(useStore.getState()), ...others];
 }
 
 /** The group's services that still exist, in its order. */

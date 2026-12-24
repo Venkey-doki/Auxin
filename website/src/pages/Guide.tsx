@@ -222,7 +222,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
         <ul>
           <li>
             <C>auxin up checkout</C> starts a group in its order, or a single service, and waits until it's ready. <C>auxin down</C> stops everything Auxin
-            started.
+            started, in every workspace.
           </li>
           <li>
             <C>auxin status</C> shows what's running and on which port, and <C>auxin logs -f checkout</C> follows the logs.

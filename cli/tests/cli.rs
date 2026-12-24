@@ -291,6 +291,16 @@ mod with_the_app {
         assert_eq!(app.requests()[1], json!({ "v": 1, "id": "1", "cmd": "down", "args": {} }));
     }
 
+    #[test]
+    fn help_says_how_far_down_reaches() {
+        let app = App::start(|_, _| ());
+        let help = |command: &str| stdout(&app.run(&[command, "--help"]));
+        assert!(help("down").contains("everything Auxin started, in every workspace"), "{}", help("down"));
+        for command in ["up", "logs"] {
+            assert!(help(command).contains("every service of the open workspace"), "{}", help(command));
+        }
+    }
+
     // ---- status
 
     #[test]
@@ -300,11 +310,13 @@ mod with_the_app {
             "workspace": { "name": "shop", "root": "/code/shop" },
             "groups": [{ "id": "g1", "name": "checkout", "services": ["orders"] }],
             "services": [{ "id": "s1", "name": "orders", "status": "stopped", "port": null, "pid": null, "startedAt": null, "external": false }],
+            "alsoRunning": [{ "id": "s2", "name": "db", "status": "running", "port": 5432, "pid": 7, "startedAt": 1000, "external": false, "workspace": "billing" }],
             "otel": { "port": 4318 }
         });
         let sparse = json!({
             "otel": { "port": 4318, "spans": 12 },
             "services": [{ "status": "stopped", "name": "orders", "id": "s1", "color": "red" }],
+            "alsoRunning": [{ "workspace": "billing", "startedAt": 1000, "pid": 7, "port": 5432, "status": "running", "name": "db", "id": "s2" }],
             "groups": [{ "services": ["orders"], "name": "checkout", "id": "g1" }],
             "workspace": { "root": "/code/shop", "name": "shop" },
             "mood": "good"
@@ -332,6 +344,18 @@ mod with_the_app {
       "pid": null,
       "startedAt": null,
       "external": false
+    }
+  ],
+  "alsoRunning": [
+    {
+      "id": "s2",
+      "name": "db",
+      "status": "running",
+      "port": 5432,
+      "pid": 7,
+      "startedAt": 1000,
+      "external": false,
+      "workspace": "billing"
     }
   ],
   "otel": {
@@ -381,6 +405,30 @@ mod with_the_app {
             let app = App::start(move |_, conn| conn.ok(status.clone()));
             let output = app.run(&["status"]);
             assert_eq!((output.status.code(), stdout(&output).as_str()), (Some(0), expected));
+        }
+    }
+
+    #[test]
+    fn status_names_in_one_line_what_runs_outside_the_open_workspace() {
+        let db = json!({ "id": "/b/db", "name": "db", "status": "running", "workspace": "billing" });
+        let old = json!({ "id": "/s/old", "name": "old", "status": "stopping", "workspace": null });
+        let shop = json!({ "name": "shop", "root": "/s" });
+        let web = json!({ "id": "/s/web", "name": "web", "status": "stopped" });
+        for (status, end) in [
+            (
+                json!({ "workspace": shop, "services": [web], "alsoRunning": [db, old] }),
+                "GROUPS\nweb      stopped  -     -       -\n\nAlso running: db (workspace billing), old.\n",
+            ),
+            (json!({ "workspace": shop, "alsoRunning": [db] }), "No services found here.\n\nAlso running: db (workspace billing).\n"),
+            (json!({ "workspace": null, "alsoRunning": [old] }), "No workspace is open in Auxin.\n\nAlso running: old.\n"),
+            (json!({ "workspace": shop, "services": [web], "alsoRunning": [] }), "\nweb      stopped  -     -       -\n"),
+            // An older app says nothing about it.
+            (json!({ "workspace": shop, "services": [web] }), "\nweb      stopped  -     -       -\n"),
+        ] {
+            let app = App::start(move |_, conn| conn.ok(status.clone()));
+            let output = app.run(&["status"]);
+            assert_eq!(output.status.code(), Some(0));
+            assert!(stdout(&output).ends_with(end), "{end:?}: {:?}", stdout(&output));
         }
     }
 

@@ -35,15 +35,15 @@ struct Cli {
 enum Cmd {
     /// Start a group or a service, and wait until it's ready
     Up {
-        /// Group or service; everything if left out
+        /// Group or service; every service of the open workspace if left out
         name: Option<String>,
     },
     /// Stop a group or a service
     Down {
-        /// Group or service; everything if left out
+        /// Group or service; if left out, everything Auxin started, in every workspace
         name: Option<String>,
     },
-    /// Show the services and what they're doing
+    /// Show the services of the open workspace and what they're doing
     Status {
         /// Print JSON for scripts
         #[arg(long)]
@@ -51,7 +51,7 @@ enum Cmd {
     },
     /// Show what services have logged
     Logs {
-        /// Group or service; everything if left out
+        /// Group or service; every service of the open workspace if left out
         name: Option<String>,
         /// Keep showing new lines until Ctrl-C
         #[arg(short, long)]

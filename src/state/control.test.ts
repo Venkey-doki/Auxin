@@ -91,7 +91,19 @@ import { activeEnvName, syncWorkspace, useFlows } from "../flows/store";
 import { api } from "../lib/api";
 import { initControl } from "./control";
 import { clearLogs, getLogs } from "./logs";
-import { boot, cancelGroupStart, forgetWorkspace, openWorkspace, restartService, setOverride, startGroup, startService, stopAll, useStore } from "./store";
+import {
+  boot,
+  cancelGroupStart,
+  forgetWorkspace,
+  hideService,
+  openWorkspace,
+  restartService,
+  setOverride,
+  startGroup,
+  startService,
+  stopAll,
+  useStore,
+} from "./store";
 
 const emit = (id: string, status: StatusEvent["status"], code: number | null = null) => rust.status({ id, status, pid: 7, code, ts: Date.now() });
 const print = (id: string, ...texts: string[]) => rust.logs(texts.map((text) => ({ id, stream: "stdout", text, ts: Date.now() })));
@@ -122,6 +134,12 @@ async function open(detected = [service("db"), service("orders"), service("web")
   rust.detected = detected;
   await boot();
   await initControl();
+}
+
+/** Opens another folder, whose one service is "pay". */
+async function openOther(root = "/v") {
+  rust.detected = [service("pay", { id: `${root}/pay`, path: `${root}/pay` })];
+  await openWorkspace(root);
 }
 
 let calls = 0;
@@ -365,6 +383,93 @@ describe("down", () => {
     expect(up.replies()[1].ok).toBe(false);
   });
 
+  it("without a name stops what other workspaces have running too, and says which one each is from", async () => {
+    await open();
+    setOverride("/w/orders", { name: "Orders API" });
+    ["/w/db", "/w/orders", "/w/web"].forEach((id) => emit(id, "running"));
+    hideService("/w/web", true);
+    await openOther();
+    emit("/v/pay", "running");
+    const named = ask("down", { target: "pay" });
+    await pass(0);
+    expect(rust.stopped).toEqual(["/v/pay"]);
+    expect(await refused("down", { target: "db" })).toMatchObject({ code: "unknown_target", message: 'There is no group or service called "db" in v.' });
+    emit("/v/pay", "stopped");
+    await pass(0);
+    expect(named.replies()).toEqual([{ ok: true, result: { services: ["pay"] } }]);
+
+    emit("/v/pay", "running");
+    const all = ask("down");
+    await pass(0);
+    expect(rust.stopped).toEqual(["/v/pay", "/w/db", "/w/orders", "/w/web", "/v/pay"]);
+    ["/w/db", "/w/orders", "/w/web"].forEach((id) => emit(id, "stopped"));
+    await pass(0);
+    expect(all.replies(), "still waits for the last one").toEqual([]);
+    emit("/v/pay", "stopped");
+    await pass(0);
+    const services = ["pay", "db (workspace shop)", "Orders API (workspace shop)", "web (workspace shop)"];
+    expect(all.replies()).toEqual([{ ok: true, result: { services } }]);
+  });
+
+  it("without a name stops a hidden service too, which is the open workspace's own", async () => {
+    await open();
+    emit("/w/web", "running");
+    hideService("/w/web", true);
+    const down = ask("down");
+    await pass(0);
+    emit("/w/web", "stopped");
+    await pass(0);
+    expect(down.replies()).toEqual([{ ok: true, result: { services: ["web"] } }]);
+  });
+
+  it("without a name works while a folder is still being read, and when none is open", async () => {
+    await open();
+    emit("/w/db", "running");
+    vi.mocked(api.scanWorkspace).mockReturnValueOnce(new Promise(() => undefined));
+    void openWorkspace("/v");
+    expect((await refused("down", { target: "db" })).code).toBe("not_ready");
+    const opening = ask("down");
+    await pass(0);
+    emit("/w/db", "stopped");
+    await pass(0);
+    expect(opening.replies()).toEqual([{ ok: true, result: { services: ["db (workspace shop)"] } }]);
+
+    emit("/w/db", "running");
+    useStore.getState().config.workspaces.forEach((w) => forgetWorkspace(w.id));
+    expect((await refused("down", { target: "db" })).code).toBe("no_workspace");
+    const closed = ask("down");
+    await pass(0);
+    emit("/w/db", "stopped");
+    await pass(0);
+    expect(closed.replies()).toEqual([{ ok: true, result: { services: ["db"] } }]);
+  });
+
+  it("without a name ends a start that has nothing to stop yet", async () => {
+    await open();
+    setOverride("/w/db", { ready: { kind: "delay", ms: 8000 } });
+    const up = ask("up", { target: "checkout" });
+    await pass(100);
+    emit("/w/db", "exited", 0);
+    const down = ask("down");
+    await pass(10_000);
+    expect(down.replies()).toEqual([{ ok: true, result: { services: [] } }]);
+    expect(up.replies()[1].error?.code).toBe("cancelled");
+    expect(rust.started).toEqual(["/w/db"]);
+  });
+
+  it("names a workspace inside another one when the service is that one's", async () => {
+    await open([service("team/db", { name: "db" }), service("web")]);
+    emit("/w/team/db", "running");
+    emit("/w/web", "running");
+    await openOther("/w/team");
+    await openOther("/v");
+    const down = ask("down");
+    await pass(0);
+    ["/w/team/db", "/w/web"].forEach((id) => emit(id, "stopped"));
+    await pass(0);
+    expect(down.replies()).toEqual([{ ok: true, result: { services: ["db (workspace team)", "web (workspace shop)"] } }]);
+  });
+
   it("ends a restart too, so that what it says has stopped doesn't come back", async () => {
     await open();
     await startService("/w/web");
@@ -413,10 +518,35 @@ describe("status", () => {
             { ...none, id: "/w/db", name: "db", status: "running", port: 5000, pid: 7, startedAt: Date.now() },
             { ...none, id: "/w/orders", name: "orders", status: "crashed" },
           ],
+          alsoRunning: [],
           otel: { port: 4318 },
         },
       },
     ]);
+  });
+
+  it("names what runs but isn't in the list: in other workspaces, or hidden", async () => {
+    await open();
+    emit("/w/db", "running");
+    emit("/w/orders", "running");
+    emit("/w/orders", "crashed", 1);
+    await openOther();
+    emit("/v/pay", "running");
+    const other = ask("status");
+    await pass(0);
+    const db = { id: "/w/db", name: "db", status: "running", port: null, pid: 7, startedAt: Date.now(), external: false };
+    expect(other.replies()[0].result).toMatchObject({ workspace: { name: "v" }, services: [{ name: "pay" }], alsoRunning: [{ ...db, workspace: "shop" }] });
+
+    hideService("/v/pay", true);
+    const hidden = ask("status");
+    await pass(0);
+    expect(hidden.replies()[0].result).toMatchObject({
+      services: [],
+      alsoRunning: [
+        { name: "db", workspace: "shop" },
+        { name: "pay", workspace: null },
+      ],
+    });
   });
 
   it("works without a workspace, unlike the commands that need one", async () => {
@@ -425,7 +555,7 @@ describe("status", () => {
     const status = ask("status");
     await pass(0);
     expect(status.replies()[0].result).toMatchObject({ workspace: null, groups: [], services: [] });
-    for (const cmd of ["up", "down", "logs"]) expect((await refused(cmd, { follow: false, tail: 5 })).code).toBe("no_workspace");
+    for (const cmd of ["up", "logs"]) expect((await refused(cmd, { follow: false, tail: 5 })).code).toBe("no_workspace");
   });
 });
 
