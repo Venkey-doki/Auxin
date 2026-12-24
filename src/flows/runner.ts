@@ -6,7 +6,7 @@
  */
 import { api, type HttpResponse, type Span } from "../lib/api";
 import { getLogs } from "../state/logs";
-import { selectServices, serviceForSpan, toast, useStore } from "../state/store";
+import { selectServices, serviceForSpan, toast, tracesReachAuxin, useStore } from "../state/store";
 import { hiddenValues, mask, prepareRequest, redactBody, redactHeaders, redactText, runHttpStep, runItems, validateFlow, type Issue } from "./engine";
 import type { CheckResult } from "./eval";
 import { serviceKey } from "../map/model";
@@ -304,7 +304,7 @@ function sendsSpans(doc: FlowDoc): boolean {
   const s = useStore.getState();
   const flowIds = new Set(doc.services.map((f) => serviceIdFor(f.ref)));
   // Without a service map, every running service counts as part of the flow.
-  return selectServices(s).some((x) => x.sendTraces && s.runtime[x.id]?.status === "running" && (!flowIds.size || flowIds.has(x.id)));
+  return selectServices(s).some((x) => tracesReachAuxin(x) && s.runtime[x.id]?.status === "running" && (!flowIds.size || flowIds.has(x.id)));
 }
 
 function addSpans(f: Follow, root: string, doc: FlowDoc, key: string, o: StepOutcome, spans: Span[]) {

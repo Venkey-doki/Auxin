@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectPorts, refusedPort, takenPorts } from "./util";
+import { composedContainer, detectPorts, refusedPort, takenPorts } from "./util";
 
 describe("detectPorts", () => {
   it("finds the port a server announces", () => {
@@ -54,6 +54,27 @@ describe("refusedPort", () => {
       ["Seeding users: that email address is already in use, skipping", undefined],
     ];
     for (const [line, port] of lines) expect(refusedPort(line), line).toBe(port);
+  });
+});
+
+describe("composedContainer", () => {
+  it("finds the containers that Compose says are there", () => {
+    const lines: [string, string | undefined][] = [
+      // Compose 5.4, without a terminal and with one.
+      [" Container infra-db-1 Running ", "infra-db-1"],
+      [" ✔ Container my_shop.db-1    Started                               0.3s", "my_shop.db-1"],
+      [" Container infra-db-1 Created ", "infra-db-1"],
+      [" Container infra-db-1 Recreated ", "infra-db-1"],
+      ["[0]  Container infra-db-1  Healthy", "infra-db-1"],
+      // Another project's may have this name, or it's the one that has to go.
+      [" Container infra-db-1 Creating ", undefined],
+      [" Container infra-db-1 Recreate ", undefined],
+      [" Container infra-db-1 Stopped ", undefined],
+      [" Network infra_default Created ", undefined],
+      ['Error response from daemon: Conflict. The container name "/db" is already in use by container "8a169af342c0".', undefined],
+      ["Attaching to cache-1, db-1", undefined],
+    ];
+    for (const [line, name] of lines) expect(composedContainer(line), line).toBe(name);
   });
 });
 

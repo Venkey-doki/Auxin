@@ -25,7 +25,7 @@ It must work for any project:
 | `delay` | that much time has passed |
 | `exit` | it finished with code 0 |
 
-A start fails when a service crashes, is stopped, isn't ready within 60 s (except with `delay`), or was told to use a port that something else has. That includes one that was ready already, as long as others are waited for. The message says why, and what never started; services already started keep running. One that has been up for over 60 s is ready, unless its rule is `exit`. One that is restarted has to get ready again. Order and rules are those from when the start began; a service's command and variables, those from when its turn comes.
+A start fails when a service crashes, is stopped, isn't ready within 60 s (except with `delay`), or was told to use a port that something else has. That includes one that was ready already, as long as others are waited for. The message says why, and what never started; services already started keep running. One that has been up for over 60 s is ready, unless its rule is `exit`; if an earlier start went on without knowing that it's up, and that still can't be told, the notice is given again. One that is restarted has to get ready again. Order and rules are those from when the start began; a service's command and variables, those from when its turn comes.
 
 **The automatic rule** trusts, in this order:
 
@@ -44,20 +44,27 @@ A start fails when a service crashes, is stopped, isn't ready within 60 s (excep
 | finished with code 0, and its log says that its port is in use | no, it quit over that |
 
 - **Left running.** A service that finished and left its port open is up, and isn't started again. A port that only its log names counts too, unless it was open before or is another service's.
-- **The port shown,** used by flows and remembered, is the one it was told to use as soon as it listens there; else the one it does listen on. While its own is free, another is only remembered once the service got ready there, and never from outside Auxin.
+- **The port shown,** used by flows and remembered, is the one it was told to use as soon as it listens there; else the one it does listen on. While its own is free, another is only remembered once the service got ready there, and never from outside Auxin. A compose command with a `port` rule is always shown on that port, as a container's log only names the one inside it. A service that has ended shows none, unless it finished and left that port open.
 - **`docker compose up`.** Auxin asks Compose itself, with the service's own command and `ps` in place of `up`. It is ready once a container has been running for 2 s; if the command names services, all of them. A job is done when it has finished with code 0; one that failed keeps the command from being ready. With a `port` rule, a running container has to publish that port. The program inside may not take requests yet; a `log` rule can wait for that.
 - **`docker run -p 5433:5432`** is ready when port 5433 is open, whatever port its log gives.
 - **Outside Auxin** (`auxin run`, §5.0), a service isn't started again, and `log` means automatic, as its log can't be seen. If it runs the command that Auxin has for it, its port is only a hint, as its terminal may have given it another: a single other port will do after 2 s. The start only fails over its port if something else has that and the service listens on nothing. With any other command, automatic means up for 2 s.
 
 **When the system can't say** what a service listens on (Windows, no `lsof`, or work done by processes elsewhere: Docker inside a script, Gradle's daemon, `sudo`), an open port counts as its own if it was told to use it or its log names it, unless another service is known to have it or the system refused it. This is weaker: a port that something else opens during the start counts too.
 
-**When Compose can't say,** staying up for 2 s has to do: with `podman compose`, on Windows, without `ps --orphans`, and for a command only a shell can read (`cd infra && …`, `export TAG=dev && …`, `-f $DIR/…`). If another program runs the command (`dotenv -- docker compose up`), or a terminal outside Auxin does, Auxin may ask about the wrong project. That none of its containers run is then only a hint: automatic waits for one, and goes on after 60 s, also if the command has finished with code 0. A `port` rule goes by the port being open in all these cases. If it was open before the start, it counts once the command has run for 2 s: it may belong to containers left running, and Compose soon fails if it belongs to another program.
+**When Compose can't say,** staying up for 2 s has to do on automatic: with `podman compose`, on Windows, without `ps --orphans`, and for a command only a shell can read (`cd infra && …`, `export TAG=dev && …`, `-f $DIR/…`). If another program runs the command (`dotenv -- docker compose up`), or a terminal outside Auxin does, Auxin may ask about the wrong project. That none of its containers run is then only a hint: automatic waits for one, and goes on after 60 s, also if the command has finished with code 0.
+
+In all these cases, and always if another program runs the command, a `port` rule goes by which container has the port (`docker ps`). Docker doesn't know whose container that is, but Compose does, and names its own in its output (`Container infra-db-1 Running`):
+
+- **Before the start,** a port that is open and that no container has is another program's, and the start fails. This has to be checked first, as Docker Desktop publishes a port even if a local server has it on 127.0.0.1, and that one still gets the requests. If a container has it, the command runs, unless it finished earlier and that container is the one it was ready with. If the container is another project's, Compose fails.
+- **After the start,** the service is ready once the container on that port has been running for 2 s, and so has the command, and it's one that Compose has named. Compose names none while it pulls or builds, so until then a port that someone else's container has isn't ready, however long Compose takes to fail. With `--progress quiet` it never does: then it has to do that the command finished with code 0, or that the port was free when it began and Compose attached to its containers 2 s ago. Outside Auxin its output can't be seen: then it has to do that the command finished with code 0, that the port was free when it began, or that Compose lists the container, if it can be asked.
+- **If Docker can't say** (podman, Windows, a container on this machine's own network, or maybe another Docker after `eval "$(direnv …)"`), an open port has to do, unless it was open before the start.
 
 What needs a rule of its own:
 
 - A command that keeps running while a daemon it started has the port: `log` or `delay`.
 - A service that opens its own port more than 10 s after one for metrics: `port`.
 - A compose command that another program, or a terminal outside Auxin, has use another project: `port`. On automatic, each start takes 60 s.
+- A compose command that keeps running with its output in a file (`cd infra && docker compose up > up.log 2>&1`): `delay`.
 - A job whose log says that a port is "in use", or something "already running" there, although that's fine: `exit`.
 
 ## 2. Files and storage

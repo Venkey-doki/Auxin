@@ -96,22 +96,39 @@ pub type Containers = HashMap<String, Container>;
 /// The containers that a Compose command in `cwd` is about, by service. `command` is what comes before its "up", so
 /// Compose goes by the same Docker, project and files. None when it can't say; one too old to leave out the
 /// containers of a project's other files can't either.
-// TODO: Windows. Nobody has tried it there.
 pub fn compose_containers(cwd: &Path, command: &[String], services: &[String], env: &[(String, String)]) -> Option<Containers> {
-    let (program, options) = command.split_first().filter(|_| !cfg!(windows))?;
+    let (program, options) = command.split_first()?;
     let mut ask = Command::new(program);
     ask.args(options).args(["ps", "-a", "--orphans=false", "--format", COMPOSE_ROW]);
     // By name, those of a profile are found too.
     ask.args(services).current_dir(cwd).envs(env.iter().cloned());
+    list(&mut ask)
+}
+
+/// The containers that run, whatever project they are of, by name and id: another project can have one of the same name.
+/// `docker` is what a Compose command has before "compose": `docker --context dev`. None when Docker can't say.
+pub fn running_containers(docker: &[String], env: &[(String, String)]) -> Option<Containers> {
+    let (program, options) = docker.split_first()?;
+    let mut ask = Command::new(program);
+    ask.args(options).args(["ps", "--format", DOCKER_ROW]).envs(env.iter().cloned());
+    list(&mut ask)
+}
+
+/// Runs `ps`, whose rows are those of `COMPOSE_ROW` or `DOCKER_ROW`.
+fn list(ask: &mut Command) -> Option<Containers> {
+    // TODO: Windows. Nobody has tried it there.
+    if cfg!(windows) {
+        return None;
+    }
     // The first call after Docker has been idle can take seconds.
-    let (ok, out) = output(&mut ask, Duration::from_secs(5))?;
+    let (ok, out) = output(ask, Duration::from_secs(5))?;
     let mut found = Containers::new();
     for row in out.lines() {
         // Not those of "compose run".
-        let [service, "False", status, network, ports] = row.split('\t').collect::<Vec<_>>()[..] else { continue };
+        let [name, "False", status, network, ports] = row.split('\t').collect::<Vec<_>>()[..] else { continue };
         let state = state_from(status);
         let ports = (network != "host" || !status.starts_with("Up")).then(|| parse_published(ports));
-        let all = found.entry(service.to_string()).or_insert(Container { state, ports: Some(vec![]) });
+        let all = found.entry(name.to_string()).or_insert(Container { state, ports: Some(vec![]) });
         all.state = all.state.min(state);
         all.ports = all.ports.take().zip(ports).map(|(all, more)| [all, more].concat());
     }
@@ -130,6 +147,7 @@ fn state_from(status: &str) -> State {
 }
 
 const COMPOSE_ROW: &str = "{{.Service}}\t{{.Label \"com.docker.compose.oneoff\"}}\t{{.Status}}\t{{.Networks}}\t{{.Ports}}";
+const DOCKER_ROW: &str = "{{.Names}} {{.ID}}\tFalse\t{{.Status}}\t{{.Networks}}\t{{.Ports}}";
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -469,23 +487,27 @@ mod tests {
         words.iter().map(|w| w.to_string()).collect()
     }
 
-    /// With a stand-in for Docker.
+    /// Puts a stand-in for Docker in a folder, and gives the variables to find it with.
+    #[cfg(unix)]
+    fn stand_in(root: &Path, script: &str) -> [(String, String); 2] {
+        use std::os::unix::fs::PermissionsExt;
+        let row = r#"row() { printf '%s\t%s\t%s\t%s\t%s\n' "$@"; }"#;
+        std::fs::write(root.join("docker"), format!("#!/bin/sh\n{row}\n{script}\n")).unwrap();
+        std::fs::set_permissions(root.join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        [("PATH".to_string(), format!("{}:/usr/bin:/bin", root.display())), ("TAG".to_string(), "dev".to_string())]
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_compose_command_is_asked_about_its_containers() {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
-        let docker = |script: &str| {
-            std::fs::write(root.path().join("docker"), format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(root.path().join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
-        let env = [("PATH".to_string(), format!("{}:/usr/bin:/bin", root.path().display())), ("TAG".to_string(), "dev".to_string())];
+        let docker = |script: &str| stand_in(root.path(), script);
+        let env = docker("");
         let ask = |command: &[&str], services: &[&str]| compose_containers(root.path(), &strings(command), &strings(services), &env);
 
         docker(
             r#"[ -f docker ] && [ "$TAG" = dev ] || exit 1 # in the folder, with the variables
             case "$*" in "compose -f My Infra/c.yml ps -a --orphans=false --format "*" web db") ;; *) exit 1;; esac
-            row() { printf '%s\t%s\t%s\t%s\t%s\n' "$@"; }
             row db False 'Up 5 seconds' shop_default '0.0.0.0:5433->5432/tcp'
             row web False 'Up Less than a second' shop_default '0.0.0.0:8080->80/tcp'
             row web False 'Up 3 minutes' shop_default '0.0.0.0:8081->80/tcp'
@@ -512,6 +534,30 @@ mod tests {
         assert_eq!(ask(&[], &[]), None);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn docker_lists_the_containers_of_every_project() {
+        let root = tempfile::tempdir().unwrap();
+        let env = stand_in(
+            root.path(),
+            r#"[ "$TAG" = dev ] || exit 1
+            case "$*" in "--context dev ps --format {{.Names}} {{.ID}}"*) ;; *) exit 1;; esac
+            row 'shop-db-1 3f2a91c07b1e' False 'Up 5 seconds' shop_default '0.0.0.0:5433->5432/tcp, [::]:5433->5432/tcp'
+            row 'proxy 77aa91c07b1e' False 'Up 2 hours' host ''
+            row 'pg 1f0c91c07b1e' False 'Up 1 second' bridge '0.0.0.0:5434->5432/tcp'"#,
+        );
+        let all = HashMap::from([
+            ("shop-db-1 3f2a91c07b1e".to_string(), Container { state: State::Up, ports: Some(vec![(5433, 5432)]) }),
+            ("proxy 77aa91c07b1e".to_string(), Container { state: State::Up, ports: None }),
+            ("pg 1f0c91c07b1e".to_string(), Container { state: State::Down, ports: Some(vec![(5434, 5432)]) }),
+        ]);
+        assert_eq!(running_containers(&strings(&["docker", "--context", "dev"]), &env), Some(all));
+
+        let env = stand_in(root.path(), "exit 1"); // the daemon isn't running
+        assert_eq!(running_containers(&strings(&["docker"]), &env), None);
+        assert_eq!(running_containers(&[], &env), None);
+    }
+
     /// Against the real Docker, which has to run and to have the image alpine. By hand:
     /// `cargo test --lib -- --ignored real_containers`
     #[cfg(unix)]
@@ -535,7 +581,7 @@ mod tests {
         };
         let (db, app) = ("My Infra/db.yml", "My Infra/app.yml");
         let service = |name: &str, more: &str| format!("  {name}:\n    image: alpine\n    init: true\n    {more}\n");
-        std::fs::write(root.path().join(db), format!("services:\n{}", service("db", "command: sleep 60"))).unwrap();
+        std::fs::write(root.path().join(db), format!("services:\n{}", service("db", "command: sleep 60\n    ports: ['127.0.0.1::5432']"))).unwrap();
         let services = service("web", "command: sleep 60") + &service("job", "command: 'true'") + &service("tool", "profiles: [dev]\n    command: sleep 60");
         std::fs::write(root.path().join(app), format!("services:\n{services}")).unwrap();
 
@@ -547,7 +593,14 @@ mod tests {
             seen.push(ask(app, &[]));
         }
         seen.extend([ask(app, &["tool"]), ask(db, &[]), ask("link/db.yml", &[]), ask("nope.yml", &[])]);
+        let running = running_containers(&strings(&["docker"]), &[]).unwrap();
+        // The app reads this off the log of a command that Compose can't be asked about: `composedContainer`.
+        let again = Command::new("docker").args(["compose", "-p", "auxin-lf-real", "-f", db, "up", "-d"]).current_dir(root.path()).output().unwrap();
         compose(app, &["--profile", "dev", "down", "--remove-orphans", "-t", "1"]);
+        let (_, db_container) = running.iter().find(|(name, _)| name.starts_with("auxin-lf-real-db-1 ")).unwrap();
+        assert!(db_container.state == State::Up && db_container.ports.as_ref().is_some_and(|p| p[0].1 == 5432));
+        let said = String::from_utf8_lossy(&again.stderr).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(said.contains("Container auxin-lf-real-db-1 Running"), "{said}");
         let (none, both) = (Some(vec![]), Some(vec![("job".to_string(), State::Done), up("web")]));
         assert_eq!(seen, [none.clone(), none, both.clone(), both, Some(vec![up("tool")]), Some(vec![up("db")]), Some(vec![up("db")]), None]);
     }

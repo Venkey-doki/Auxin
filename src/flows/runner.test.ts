@@ -1379,6 +1379,26 @@ describe("following a request's trace", () => {
       expect(await statesDuring("a", () => sendStep(all.path, first(all)))).not.toContain("live");
     });
 
+    it("a service that only sends its Langfuse traces to Auxin is one that does", async () => {
+      const doc = setup([step({ id: "a", url: "{{gw}}/x" })]);
+      const set = (langfuseKeys: boolean, mode?: "receive" | "proxy") =>
+        useStore.setState((s) => ({
+          detected: s.detected.map((d) => ({ ...d, otel: false, langfuse: d.name === "model", langfuseKeys })),
+          config: { ...s.config, workspaces: s.config.workspaces.map((w) => ({ ...w, overrides: { [`${ROOT}/model`]: { langfuse: mode } } })) },
+        }));
+      for (const [keys, mode] of [[false, "receive"] as const, [true, "proxy"] as const]) {
+        // Its Langfuse traces go nowhere, or only to its own server.
+        set(keys);
+        expect(await statesDuring("a", () => sendStep(doc.path, first(doc))), mode).toEqual([undefined]);
+        set(keys, mode);
+        await sendStep(doc.path, first(doc));
+        await pass(3000);
+        expect(out("a").journeyState, mode).toBe("live");
+        await pass(6500);
+        expect(out("a").journeyState, mode).toBe("done");
+      }
+    });
+
     it("says so once a span comes anyway, as from a container set up by hand", async () => {
       const doc = setup([step({ id: "a", url: "{{gw}}/x" })]);
       noSdk("gw", "model");
