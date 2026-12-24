@@ -17,7 +17,7 @@ A desktop app for running a stack of local microservices from one window, instea
   - run history with each request's journey, comparisons against the previous run, trends and replay (`.auxin/runs/`, git-ignored).
 - **Traces**: a built-in OpenTelemetry receiver on `127.0.0.1:4318`. Services with an OpenTelemetry SDK are pointed at it when Auxin starts them. The Traces screen lists the latest traces, also those no flow started, and says which services send them. A service that uses the Langfuse SDK has a switch for its traces, off by default: without Langfuse keys they go to Auxin, with no Langfuse server needed; with keys they still go to its Langfuse, and Auxin shows them too. This needs the Python SDK 3 or later, or `@langfuse/otel` for JavaScript.
 - **Logs**: follow-tail with a "N new" jump pill, a filter, an errors-only toggle, timestamps, wrap, ANSI colours, and stdin input for the selected service.
-- **No orphans**: every service runs in its own process group. Stop kills the whole tree (SIGTERM, or Ctrl-C on Windows, then SIGKILL after 5 s), and quitting Auxin stops everything, also with Ctrl-C or a plain `kill`.
+- **No orphans**: every service runs in its own process group. Stop kills the whole tree (SIGTERM, or Ctrl-C on Windows, then SIGKILL after 5 s), and quitting Auxin stops everything. That includes what a service left running when it ended by itself, but not what leaves the group on purpose: daemons, and containers started with `docker compose up -d`. On macOS and Linux, a plain `kill` and Ctrl-C in the terminal Auxin was started from stop everything too.
 
 Shortcuts: `⌘K` jump to anything · `⌘1`–`⌘9` open service by its number · `⌘0` Running now · `⌘B` sidebar · in a flow, `⌘↵` sends the open request and `⌘⇧↵` runs the flow.
 

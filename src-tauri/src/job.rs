@@ -50,6 +50,22 @@ fn has_processes(job: &OwnedHandle) -> bool {
     asked != 0 && info[5] as u32 > 0
 }
 
+/// The ids of the processes in a job, or of the first ones if there are very many.
+fn processes(job: &OwnedHandle) -> Vec<u32> {
+    const PROCESS_IDS: i32 = 3;
+    /// JOBOBJECT_BASIC_PROCESS_ID_LIST
+    #[repr(C)]
+    struct ProcessIds {
+        in_job: u32,
+        listed: u32,
+        ids: [usize; 64],
+    }
+    let mut info = ProcessIds { in_job: 0, listed: 0, ids: [0; 64] };
+    // SAFETY: the size is that of `info`, which outlives the call.
+    unsafe { QueryInformationJobObject(job.as_raw_handle(), PROCESS_IDS, (&raw mut info).cast(), size_of_val(&info) as u32, null_mut()) };
+    info.ids.iter().take(info.listed as usize).map(|&id| id as u32).collect()
+}
+
 /// Whether any of the processes a service started is left.
 pub fn remains(service: u32) -> bool {
     JOBS.lock().unwrap().get(&service).is_some_and(has_processes)
@@ -63,29 +79,32 @@ pub fn kill(service: u32) {
     }
 }
 
-/// Has Auxin's program send a Ctrl-C to the console of the process with this id, and do nothing else.
+/// Has Auxin's program send a Ctrl-C to the console of the first of these processes that has one, and do nothing else.
 const INTERRUPT: &str = "AUXIN_INTERRUPT";
 
 /// Sends a service a Ctrl-C. That takes another process: one can only send it to the console it has itself, and gets it
 /// too. (`taskkill` without /F asks windows to close, and a service has none.)
 pub fn interrupt(service: u32) {
     let Ok(auxin) = std::env::current_exe() else { return };
+    // Its first process may have ended and left others running there.
+    let others = JOBS.lock().unwrap().get(&service).map(processes).unwrap_or_default();
+    let ids: Vec<String> = [service].iter().chain(&others).map(u32::to_string).collect();
     let mut helper = Command::new(auxin);
     // In a test, that program is the tests.
     #[cfg(test)]
     helper.args(["--exact", "job::tests::sends_a_ctrl_c_when_asked"]).stdout(std::process::Stdio::null());
-    let _ = without_window(&mut helper).env(INTERRUPT, service.to_string()).spawn();
+    let _ = without_window(&mut helper).env(INTERRUPT, ids.join(" ")).spawn();
 }
 
 /// Whether this program was only started to send a Ctrl-C, which is done then.
 pub fn only_interrupts() -> bool {
     const CTRL_C: u32 = 0;
     const EVERYONE: u32 = 0;
-    let Some(service) = std::env::var(INTERRUPT).ok().and_then(|id| id.parse().ok()) else { return false };
+    let Ok(ids) = std::env::var(INTERRUPT) else { return false };
     // SAFETY: system calls without pointers.
     unsafe {
         FreeConsole();
-        if AttachConsole(service) != 0 {
+        if ids.split(' ').filter_map(|id| id.parse().ok()).any(|id| AttachConsole(id) != 0) {
             GenerateConsoleCtrlEvent(CTRL_C, EVERYONE);
         }
     }
