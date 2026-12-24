@@ -416,6 +416,11 @@ describe("the curl command", () => {
   it("sends a file's content, not its name", () => {
     expect(command({ kind: "file", file: "payloads/a.json" })).toContain("--data-binary '@/w/payloads/a.json'");
   });
+
+  it("sends no content type when Auxin sends none, and no header without a name", () => {
+    const shown = command({ kind: "text", text: "hello" }, [{ key: " ", value: "x" }]);
+    expect(shown).toBe("curl -X POST 'http://localhost:4000/users' \\\n  -H 'Content-Type:' \\\n  --data-raw 'hello'");
+  });
 });
 
 describe("a body from a file", () => {
