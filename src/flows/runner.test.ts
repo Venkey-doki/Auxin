@@ -39,6 +39,7 @@ import { edgeKey, emptyTopology, mergeTopology } from "../map/model";
 import { editTopology, knownNodes, loadTopology, useMap } from "../map/store";
 import { appendLogs } from "../state/logs";
 import { selectServices, useStore } from "../state/store";
+import aiSdk6 from "./fixtures/ai/ai-sdk-6.json";
 import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
 import langfuse from "./fixtures/ai/langfuse-5.json";
 import {
@@ -748,6 +749,7 @@ describe("following a request's trace", () => {
 
   it.each([
     ["GenAI", aiSdk7],
+    ["AI SDK 6", aiSdk6],
     ["Langfuse", langfuse],
   ])("prompts and answers reach the screen, but no file (%s)", async (_, fixture) => {
     const said = /order 42|warehouse|shipped|You help customers/;

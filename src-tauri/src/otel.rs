@@ -50,9 +50,11 @@ const CUT: &str = "… (cut at 16 KB)";
 /// Kept before others when a span has more than `MAX_ATTRS`: what the journey reads (src/flows/ai.ts, gaps.ts,
 /// journey.ts and spans.ts), and who asked. OpenInference puts the prompt and the answer in `input.value` and `output.value`.
 #[rustfmt::skip]
-const KEEP_FIRST: [&str; 38] = [
+const KEEP_FIRST: [&str; 47] = [
     "gen_ai.", "llm.", "langfuse.", "openinference.", "input.value", "output.value", "db.", "messaging.", "http.",
     "agent.name", "tool.name", "embedding.model_name", "operation.cost", "pydantic_ai.all_messages", "final_result",
+    "ai.operationId", "ai.telemetry.functionId", "ai.model.", "ai.prompt", "ai.response.", "ai.toolCall.", "ai.usage.",
+    "ai.value", "ai.embedding",
     "tool_arguments", "tool_response", "session.id", "user.id", "url.", "server.", "net.peer.", "rpc.", "error.type", "exception.",
     "aws.queue_url", "aws.dynamodb.table_names", "celery.action", "bullmq.", "express.type", "koa.type",
     "hapi.type", "connect.type", "restify.type", "router.type", "nestjs.type", "fastify.type", "asgi.event.type",
@@ -2414,12 +2416,13 @@ pub(crate) mod tests {
             include_str!("../../src/flows/spans.ts"),
         ];
         // Texts in there that look like names, but are values of attributes or names of spans.
-        const OTHER: [&str; 5] = ["openai.chat", "microsoft.sql_server", "oracle.db", "pg.connect", "socket.io"];
-        let is_name = |s: &&str| s.contains('.') && s.split('.').all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+        const OTHER: [&str; 6] = ["openai.chat", "microsoft.sql_server", "oracle.db", "pg.connect", "socket.io", "ai.settings.maxRetries"];
+        let is_name = |s: &&str| s.contains('.') && s.split('.').all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_'));
         let mut read: HashSet<&str> = sources.iter().flat_map(|s| s.split('"')).filter(is_name).filter(|s| !OTHER.contains(s)).collect();
-        assert!(read.len() > 60 && read.contains("session.id") && read.contains("rpc.method"), "{read:?}");
+        assert!(read.len() > 60 && ["session.id", "rpc.method", "ai.toolCall.name"].iter().all(|k| read.contains(k)), "{read:?}");
         read.extend(["final_result", "tool_arguments", "tool_response", "express.type", "asgi.event.type", "user.id"]);
-        let own = (0..300).map(|i| kv(&format!("app.item{i}"), "x"));
+        // An application can also add its own to those of the AI SDK.
+        let own = (0..300).flat_map(|i| [kv(&format!("app.item{i}"), "x"), kv(&format!("ai.telemetry.metadata.item{i}"), "x")]);
         let s = received(with_attrs(own.chain(read.iter().map(|k| kv(k, "1"))).collect()));
         let lost: Vec<&&str> = read.iter().filter(|k| attr(&s, k).is_none()).collect();
         assert!(lost.is_empty(), "{lost:?}");

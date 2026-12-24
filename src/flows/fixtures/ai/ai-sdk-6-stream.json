@@ -1,0 +1,272 @@
+[
+  {
+    "traceId": "d9427317b1d22f882c1bb089d80e0e8b",
+    "spanId": "fe409f4eaca12cf8",
+    "parentSpanId": null,
+    "name": "ai.streamText",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "ai",
+    "startMs": 1798103070699,
+    "durationMs": 340.392584,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["operation.name", "ai.streamText"],
+      ["ai.operationId", "ai.streamText"],
+      ["ai.model.provider", "anthropic.messages"],
+      ["ai.model.id", "claude-sonnet-4-5"],
+      ["ai.settings.maxRetries", "2"],
+      ["ai.prompt", "{\"prompt\":\"Where is order 42?\"}"],
+      ["ai.response.finishReason", "stop"],
+      ["ai.response.text", "Order 42 left the warehouse this morning."],
+      ["ai.usage.inputTokens", "2820"],
+      ["ai.usage.inputTokenDetails.noCacheTokens", "2820"],
+      ["ai.usage.inputTokenDetails.cacheReadTokens", "0"],
+      ["ai.usage.inputTokenDetails.cacheWriteTokens", "0"],
+      ["ai.usage.outputTokens", "334"],
+      ["ai.usage.outputTokenDetails.textTokens", "334"],
+      ["ai.usage.outputTokenDetails.reasoningTokens", "0"],
+      ["ai.usage.totalTokens", "3154"],
+      ["ai.usage.reasoningTokens", "0"],
+      ["ai.usage.cachedInputTokens", "0"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "d9427317b1d22f882c1bb089d80e0e8b",
+    "spanId": "4710cd660eba9f23",
+    "parentSpanId": "fe409f4eaca12cf8",
+    "name": "ai.streamText.doStream",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "ai",
+    "startMs": 1798103070809,
+    "durationMs": 208.135042,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["operation.name", "ai.streamText.doStream"],
+      ["ai.operationId", "ai.streamText.doStream"],
+      ["ai.model.provider", "anthropic.messages"],
+      ["ai.model.id", "claude-sonnet-4-5"],
+      ["ai.settings.maxRetries", "2"],
+      ["ai.prompt.messages", "[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Where is order 42?\"}]}]"],
+      [
+        "ai.prompt.tools",
+        "[{\"type\":\"function\",\"name\":\"search_orders\",\"description\":\"Find orders\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"],\"additionalProperties\":true,\"$schema\":\"http://json-schema.org/draft-07/schema#\"}}]"
+      ],
+      ["ai.prompt.toolChoice", "{\"type\":\"auto\"}"],
+      ["gen_ai.system", "anthropic.messages"],
+      ["gen_ai.request.model", "claude-sonnet-4-5"],
+      ["ai.response.msToFirstChunk", "32.290917000000036"],
+      ["ai.response.msToFinish", "119.18720800000006"],
+      ["ai.response.avgOutputTokensPerSecond", "2600.950263051718"],
+      ["ai.response.finishReason", "tool-calls"],
+      ["ai.response.toolCalls", "[{\"type\":\"tool-call\",\"toolCallId\":\"toolu_1\",\"toolName\":\"search_orders\",\"input\":{\"query\":\"order 42\"}}]"],
+      ["ai.response.id", "msg_1"],
+      ["ai.response.model", "claude-sonnet-4-5-20250929"],
+      ["ai.response.timestamp", "2026-12-24T09:04:30.855Z"],
+      ["ai.usage.inputTokens", "1240"],
+      ["ai.usage.inputTokenDetails.noCacheTokens", "1240"],
+      ["ai.usage.inputTokenDetails.cacheReadTokens", "0"],
+      ["ai.usage.inputTokenDetails.cacheWriteTokens", "0"],
+      ["ai.usage.outputTokens", "310"],
+      ["ai.usage.outputTokenDetails.textTokens", "310"],
+      ["ai.usage.outputTokenDetails.reasoningTokens", "0"],
+      ["ai.usage.totalTokens", "1550"],
+      ["ai.usage.reasoningTokens", "0"],
+      ["ai.usage.cachedInputTokens", "0"],
+      ["gen_ai.response.finish_reasons", "[tool-calls]"],
+      ["gen_ai.response.id", "msg_1"],
+      ["gen_ai.response.model", "claude-sonnet-4-5-20250929"],
+      ["gen_ai.usage.input_tokens", "1240"],
+      ["gen_ai.usage.output_tokens", "310"],
+      ["ai.response.text", "Let me look."]
+    ],
+    "links": [],
+    "events": [
+      {
+        "name": "ai.stream.firstChunk",
+        "timeMs": 1798103070859.4778,
+        "attributes": [["ai.response.msToFirstChunk", "32.290917000000036"]]
+      },
+      {
+        "name": "ai.stream.finish",
+        "timeMs": 1798103070946.446,
+        "attributes": []
+      }
+    ]
+  },
+  {
+    "traceId": "d9427317b1d22f882c1bb089d80e0e8b",
+    "spanId": "abc7ee5619ee11a4",
+    "parentSpanId": "4710cd660eba9f23",
+    "name": "ai.toolCall",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "ai",
+    "startMs": 1798103070890,
+    "durationMs": 8.12925,
+    "status": "error",
+    "statusMessage": "The order service is down",
+    "attributes": [
+      ["operation.name", "ai.toolCall"],
+      ["ai.operationId", "ai.toolCall"],
+      ["ai.toolCall.name", "search_orders"],
+      ["ai.toolCall.id", "toolu_1"],
+      ["ai.toolCall.args", "{\"query\":\"order 42\"}"]
+    ],
+    "links": [],
+    "events": [
+      {
+        "name": "exception",
+        "timeMs": 1798103070897.8936,
+        "attributes": [
+          ["exception.type", "Error"],
+          ["exception.message", "The order service is down"],
+          ["exception.stacktrace", "Error: The order service is down"]
+        ]
+      }
+    ]
+  },
+  {
+    "traceId": "d9427317b1d22f882c1bb089d80e0e8b",
+    "spanId": "5c767bdc0d308091",
+    "parentSpanId": "fe409f4eaca12cf8",
+    "name": "ai.streamText.doStream",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "ai",
+    "startMs": 1798103071018,
+    "durationMs": 19.669875,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["operation.name", "ai.streamText.doStream"],
+      ["ai.operationId", "ai.streamText.doStream"],
+      ["ai.model.provider", "anthropic.messages"],
+      ["ai.model.id", "claude-sonnet-4-5"],
+      ["ai.settings.maxRetries", "2"],
+      [
+        "ai.prompt.messages",
+        "[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Where is order 42?\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Let me look.\"},{\"type\":\"tool-call\",\"toolCallId\":\"toolu_1\",\"toolName\":\"search_orders\",\"input\":{\"query\":\"order 42\"}}]},{\"role\":\"tool\",\"content\":[{\"type\":\"tool-result\",\"toolCallId\":\"toolu_1\",\"toolName\":\"search_orders\",\"output\":{\"type\":\"error-text\",\"value\":\"The order service is down\"}}]}]"
+      ],
+      [
+        "ai.prompt.tools",
+        "[{\"type\":\"function\",\"name\":\"search_orders\",\"description\":\"Find orders\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"],\"additionalProperties\":true,\"$schema\":\"http://json-schema.org/draft-07/schema#\"}}]"
+      ],
+      ["ai.prompt.toolChoice", "{\"type\":\"auto\"}"],
+      ["gen_ai.system", "anthropic.messages"],
+      ["gen_ai.request.model", "claude-sonnet-4-5"],
+      ["ai.response.msToFirstChunk", "10.095250000000078"],
+      ["ai.response.msToFinish", "19.326499999999896"],
+      ["ai.response.avgOutputTokensPerSecond", "1241.8182288567577"],
+      ["ai.response.finishReason", "stop"],
+      ["ai.response.id", "msg_2"],
+      ["ai.response.model", "claude-sonnet-4-5-20250929"],
+      ["ai.response.timestamp", "2026-12-24T09:04:31.026Z"],
+      ["ai.usage.inputTokens", "1580"],
+      ["ai.usage.inputTokenDetails.noCacheTokens", "1580"],
+      ["ai.usage.inputTokenDetails.cacheReadTokens", "0"],
+      ["ai.usage.inputTokenDetails.cacheWriteTokens", "0"],
+      ["ai.usage.outputTokens", "24"],
+      ["ai.usage.outputTokenDetails.textTokens", "24"],
+      ["ai.usage.outputTokenDetails.reasoningTokens", "0"],
+      ["ai.usage.totalTokens", "1604"],
+      ["ai.usage.reasoningTokens", "0"],
+      ["ai.usage.cachedInputTokens", "0"],
+      ["gen_ai.response.finish_reasons", "[stop]"],
+      ["gen_ai.response.id", "msg_2"],
+      ["gen_ai.response.model", "claude-sonnet-4-5-20250929"],
+      ["gen_ai.usage.input_tokens", "1580"],
+      ["gen_ai.usage.output_tokens", "24"],
+      ["ai.response.text", "Order 42 left the warehouse this morning."]
+    ],
+    "links": [],
+    "events": [
+      {
+        "name": "ai.stream.firstChunk",
+        "timeMs": 1798103071028.215,
+        "attributes": [["ai.response.msToFirstChunk", "10.095250000000078"]]
+      },
+      {
+        "name": "ai.stream.finish",
+        "timeMs": 1798103071037.383,
+        "attributes": []
+      }
+    ]
+  },
+  {
+    "traceId": "52e1c6696d986deedd3e67c453a44bc6",
+    "spanId": "ae1e45c2c851f3f1",
+    "parentSpanId": null,
+    "name": "ai.generateObject",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "ai",
+    "startMs": 1798103071260,
+    "durationMs": 13.579625,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["operation.name", "ai.generateObject"],
+      ["ai.operationId", "ai.generateObject"],
+      ["ai.model.provider", "anthropic.messages"],
+      ["ai.model.id", "claude-sonnet-4-5"],
+      ["ai.settings.maxRetries", "2"],
+      ["ai.request.headers.user-agent", "ai/6.0.353"],
+      ["ai.prompt", "{\"prompt\":\"Where is order 42?\"}"],
+      [
+        "ai.schema",
+        "{\"type\":\"object\",\"properties\":{\"state\":{\"type\":\"string\"}},\"required\":[\"state\"],\"additionalProperties\":false,\"$schema\":\"http://json-schema.org/draft-07/schema#\"}"
+      ],
+      ["ai.settings.output", "object"],
+      ["ai.response.finishReason", "stop"],
+      ["ai.response.object", "{\"state\":\"shipped\"}"],
+      ["ai.usage.promptTokens", "100"],
+      ["ai.usage.completionTokens", "7"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "52e1c6696d986deedd3e67c453a44bc6",
+    "spanId": "c3f5fe9a64125fe8",
+    "parentSpanId": "ae1e45c2c851f3f1",
+    "name": "ai.generateObject.doGenerate",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "ai",
+    "startMs": 1798103071266,
+    "durationMs": 7.512709,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["operation.name", "ai.generateObject.doGenerate"],
+      ["ai.operationId", "ai.generateObject.doGenerate"],
+      ["ai.model.provider", "anthropic.messages"],
+      ["ai.model.id", "claude-sonnet-4-5"],
+      ["ai.settings.maxRetries", "2"],
+      ["ai.request.headers.user-agent", "ai/6.0.353"],
+      ["ai.prompt.messages", "[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Where is order 42?\"}]}]"],
+      ["gen_ai.system", "anthropic.messages"],
+      ["gen_ai.request.model", "claude-sonnet-4-5"],
+      ["ai.response.finishReason", "stop"],
+      ["ai.response.object", "{\"state\":\"shipped\"}"],
+      ["ai.response.id", "msg_1"],
+      ["ai.response.model", "claude-sonnet-4-5-20250929"],
+      ["ai.response.timestamp", "2026-12-24T09:04:31.273Z"],
+      ["ai.usage.promptTokens", "100"],
+      ["ai.usage.completionTokens", "7"],
+      ["gen_ai.response.finish_reasons", "[stop]"],
+      ["gen_ai.response.id", "msg_1"],
+      ["gen_ai.response.model", "claude-sonnet-4-5-20250929"],
+      ["gen_ai.usage.input_tokens", "100"],
+      ["gen_ai.usage.output_tokens", "7"]
+    ],
+    "links": [],
+    "events": []
+  }
+]

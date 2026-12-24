@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Span } from "../lib/api";
 import type { AiInfo } from "./ai";
 import { AiDetail, tokensIn, usageOf } from "./AiDetail";
+import aiSdk4 from "./fixtures/ai/ai-sdk-4.json";
+import aiSdk6 from "./fixtures/ai/ai-sdk-6.json";
 import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
 import langfuse from "./fixtures/ai/langfuse-5.json";
 import { buildJourney, type JourneyStep } from "./journey";
@@ -37,6 +39,7 @@ describe("what the models took", () => {
     expect(usageOf(steps)).toBe("3,162 tokens");
     expect(usageOf([steps[0]])).toBe("");
     expect(tokensIn(steps)).toBe("3,162 tokens");
+    for (const older of [aiSdk4, aiSdk6]) expect(usageOf(buildJourney(older as unknown as Span[], []))).toBe("3,162 tokens");
   });
 
   it("shows nothing for what nobody reported, instead of 0", () => {

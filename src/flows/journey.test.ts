@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Span } from "../lib/api";
+import aiSdk4 from "./fixtures/ai/ai-sdk-4.json";
+import aiSdk5 from "./fixtures/ai/ai-sdk-5.json";
 import aiSdk6 from "./fixtures/ai/ai-sdk-6.json";
+import aiSdk6Stream from "./fixtures/ai/ai-sdk-6-stream.json";
 import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
 import langfuse from "./fixtures/ai/langfuse-5.json";
 import openinference from "./fixtures/ai/openinference-0.1.json";
@@ -1585,7 +1588,8 @@ describe("AI steps", () => {
       "  asked claude-sonnet-4-5 (1,580 in · 24 out)",
       "made embeddings with text-embedding-3-small (8 in)",
     ]);
-    expect(outline(aiSdk6)).toEqual(["ai.generateText", "  asked claude-sonnet-4-5 (1,580 in · 24 out)"]);
+    // The same code on older versions, which had names of their own.
+    for (const older of [aiSdk4, aiSdk5, aiSdk6]) expect(outline(older)).toEqual(outline(aiSdk7));
     expect(outline(openllmetry)).toEqual(["made embeddings with text-embedding-3-small (8 in)", "asked gpt-4o (1,580 in · 24 out)"]);
     const story = [
       "agent planner started",
@@ -1599,9 +1603,33 @@ describe("AI steps", () => {
     expect(outline(openinference)).toEqual(story);
   });
 
+  it("a tool the AI SDK ran while the answer still streamed in is the agent's, not the model's", () => {
+    expect(outline(aiSdk6Stream)).toEqual([
+      "agent started",
+      "  asked claude-sonnet-4-5 (1,240 in · 310 out)",
+      "  used tool search_orders",
+      "  asked claude-sonnet-4-5 (1,580 in · 24 out)",
+      "agent started",
+      "  asked claude-sonnet-4-5 (100 in · 7 out)",
+    ]);
+    const failed = buildJourney(aiSdk6Stream as unknown as Span[], []).filter((s) => s.state !== "ok");
+    expect(failed).toMatchObject([{ kind: "tool", state: "error", error: "The order service is down" }]);
+  });
+
+  it("reads the AI SDK's calls while they run, from what is known at their start", () => {
+    const later = /^(gen_ai|ai)\.(response|usage|embeddings?)\b|^ai\.toolCall\.result$/;
+    const begun = (fixture: unknown) =>
+      (fixture as Span[]).map((s) => ({ ...s, durationMs: 0, inProgress: true, attributes: s.attributes.filter(([name]) => !later.test(name)) }));
+    const asked = "  asked claude-sonnet-4-5";
+    const embeddings = "made embeddings with text-embedding-3-small";
+    expect(outline(begun(aiSdk4))).toEqual(["agent planner started", asked, "  used tool search_orders", asked, embeddings]);
+    expect(outline(begun(aiSdk6Stream))).toEqual(["agent started", asked, "  used tool search_orders", asked, "agent started", asked]);
+    expect(buildJourney(begun(aiSdk6Stream), []).every((s) => s.state === "running")).toBe(true);
+  });
+
   it("never shows a prompt or an answer in a step's text", () => {
-    for (const fixture of [aiSdk6, aiSdk7, langfuse, openinference, openllmetry]) {
-      expect(outline(fixture).join("\n")).not.toMatch(/order 42|warehouse|shipped|two days/i);
+    for (const fixture of [aiSdk4, aiSdk5, aiSdk6, aiSdk6Stream, aiSdk7, langfuse, openinference, openllmetry]) {
+      expect(outline(fixture).join("\n")).not.toMatch(/order 42|warehouse|shipped|two days|let me look/i);
     }
   });
 

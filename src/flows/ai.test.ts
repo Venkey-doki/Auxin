@@ -1,8 +1,10 @@
 /**
  * The fixtures are what real SDKs sent while talking to a local stand-in for a model
- * server, passed through the receiver's own `flatten()`:
+ * server or to their own mock model, passed through the receiver's own `flatten()`:
  * - ai-sdk-7: ai 7.1.18 with @ai-sdk/otel 1.0.209 (OpenTelemetry GenAI names)
- * - ai-sdk-6: ai 6.0.352 (GenAI names, without an operation name)
+ * - ai-sdk-4, ai-sdk-5 and ai-sdk-6: ai 4.3.19, 5.0.303 and 6.0.353 (names of its own, and GenAI's on model calls
+ *   only), doing the same as in ai-sdk-7. "ai-sdk-6-stream" is streamText with a tool that throws, then generateObject,
+ *   neither with a functionId. ai 3.4.33 has the same names
  * - openllmetry-0.38: opentelemetry-instrumentation-openai 0.38.9 (the names GenAI had before)
  * - langfuse-5: langfuse 5.3.0 for Python, with its OpenAI wrapper
  * - openinference-0.1: openinference-instrumentation 0.1.86 and -openai 0.1.81
@@ -14,7 +16,10 @@
 import { describe, expect, it } from "vitest";
 import type { Span } from "../lib/api";
 import { aiInfo, contentOf } from "./ai";
+import aiSdk4 from "./fixtures/ai/ai-sdk-4.json";
+import aiSdk5 from "./fixtures/ai/ai-sdk-5.json";
 import aiSdk6 from "./fixtures/ai/ai-sdk-6.json";
+import aiSdk6Stream from "./fixtures/ai/ai-sdk-6-stream.json";
 import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
 import langfuse from "./fixtures/ai/langfuse-5.json";
 import openinference from "./fixtures/ai/openinference-0.1.json";
@@ -95,14 +100,82 @@ describe("what real SDKs send", () => {
     ]);
   });
 
-  it("GenAI names without an operation name (AI SDK 6)", () => {
-    expect(infos(aiSdk6)).toEqual([
-      ["ai.generateText", null],
-      [
-        "ai.generateText.doGenerate",
-        { role: "model", model: "claude-sonnet-4-5", provider: "anthropic", inputTokens: 1580, outputTokens: 24, finishReason: "stop" },
-      ],
-    ]);
+  describe("the names the AI SDK had before version 7", () => {
+    /** By name, because an outer span and the first one in it can begin in the same millisecond. */
+    const byName = (fixture: unknown) => infos(fixture).sort(([a], [b]) => (a! < b! ? -1 : a! > b! ? 1 : 0));
+    const model = { role: "model", model: "claude-sonnet-4-5", provider: "anthropic" };
+    const embedding = { role: "embedding", model: "text-embedding-3-small", provider: "openai", inputTokens: 8 };
+
+    it.each([
+      // These two give an agent the counts of its last answer only, which aren't what it took.
+      ["4", aiSdk4, {}],
+      ["5", aiSdk5, {}],
+      ["6", aiSdk6, { inputTokens: 2820, outputTokens: 334 }],
+    ])("version %s", (_, fixture, taken) => {
+      expect(byName(fixture)).toEqual([
+        ["ai.embed", { ...embedding, input: `"${QUESTION}"`, output: "[0.1,0.2,0.3]" }],
+        ["ai.embed.doEmbed", { ...embedding, input: `["${QUESTION}"]`, output: "[[0.1,0.2,0.3]]" }],
+        [
+          "ai.generateText",
+          {
+            ...model,
+            role: "agent",
+            name: "planner",
+            ...taken,
+            input: `{"system":"You help customers find their orders.","prompt":"${QUESTION}"}`,
+            output: ANSWER,
+            finishReason: "stop",
+          },
+        ],
+        [
+          "ai.generateText.doGenerate",
+          {
+            ...model,
+            inputTokens: 1240,
+            outputTokens: 310,
+            input: expect.stringMatching(/You help customers.*Where is order 42\?"}]}]$/) as string,
+            output: expect.stringMatching(/"toolName":"search_orders".*order 42/) as string,
+            finishReason: "tool-calls",
+          },
+        ],
+        ["ai.generateText.doGenerate", { ...model, inputTokens: 1580, outputTokens: 24, input: wholeConversation, output: ANSWER, finishReason: "stop" }],
+        ["ai.toolCall", { role: "tool", name: "search_orders", input: '{"query":"order 42"}', output: '{"id":42,"state":"shipped"}' }],
+      ]);
+    });
+
+    it("streams, objects, and a tool that threw", () => {
+      const agent = { ...model, role: "agent", input: `{"prompt":"${QUESTION}"}`, finishReason: "stop" };
+      const object = '{"state":"shipped"}';
+      const input = expect.stringContaining(QUESTION) as string;
+      expect(byName(aiSdk6Stream)).toEqual([
+        ["ai.generateObject", { ...agent, output: object }],
+        ["ai.generateObject.doGenerate", { ...model, inputTokens: 100, outputTokens: 7, input, output: object, finishReason: "stop" }],
+        ["ai.streamText", { ...agent, inputTokens: 2820, outputTokens: 334, output: ANSWER }],
+        [
+          "ai.streamText.doStream",
+          {
+            ...model,
+            inputTokens: 1240,
+            outputTokens: 310,
+            input,
+            // What it wrote, and what it asked for.
+            output: expect.stringMatching(/^Let me look\.\n\[{.*"toolName":"search_orders"/) as string,
+            finishReason: "tool-calls",
+          },
+        ],
+        ["ai.streamText.doStream", { ...model, inputTokens: 1580, outputTokens: 24, input, output: ANSWER, finishReason: "stop" }],
+        ["ai.toolCall", { role: "tool", name: "search_orders", input: '{"query":"order 42"}' }],
+      ]);
+    });
+
+    it("one provider has one name, also where its embeddings have another ending", () => {
+      const provider = (id: string) => aiInfo(span({ "ai.operationId": "ai.embed", "ai.model.provider": id }))?.provider;
+      expect(["openai.embedding", "cohere.textEmbedding", "voyage.embedding"].map(provider)).toEqual(["openai", "cohere", "voyage"]);
+    });
+
+    it("leaves its other work alone", () => {
+      expect(aiInfo(span({ "ai.operationId": "ai.rerank", "ai.model.id": "rerank-v3.5" }))).toBeNull();
+    });
   });
 
   it("the names GenAI had before (OpenLLMetry 0.38)", () => {
@@ -270,10 +343,13 @@ describe("what real SDKs send", () => {
 
 describe("contentOf", () => {
   // What was said in the captured runs. The names of agents and tools aren't content.
-  const said = /Where is order|left the warehouse|shipped|ship within|"?query"?: ?"order|You help customers/;
+  const said = /Where is order|left the warehouse|shipped|ship within|"?query"?: ?"order|You help customers|Let me look/;
 
   it.each([
+    ["ai-sdk-4", aiSdk4],
+    ["ai-sdk-5", aiSdk5],
     ["ai-sdk-6", aiSdk6],
+    ["ai-sdk-6-stream", aiSdk6Stream],
     ["ai-sdk-7", aiSdk7],
     ["langfuse-5", langfuse],
     ["openinference-0.1", openinference],
