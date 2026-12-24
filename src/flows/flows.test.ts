@@ -150,6 +150,11 @@ describe("variables", () => {
     expect(resolve("{{$uuid}}", src).text).toMatch(/^[0-9a-f-]{36}$/);
     expect(resolveHidingSecrets("Bearer {{token}} {{region}}", src)).toBe("Bearer {{token}} eu-west");
   });
+
+  it("keeps values hidden that a response gave for a token or a secret", () => {
+    const extra = { accessToken: "eyJ-live", pin: "rotated", jobId: "42" };
+    expect(resolveHidingSecrets("{{accessToken}} {{pin}} {{jobId}}", { ...src, extra, secrets: { pin: "s3cret" } })).toBe("{{accessToken}} {{pin}} 42");
+  });
 });
 
 describe("flow files", () => {

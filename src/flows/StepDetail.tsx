@@ -12,7 +12,7 @@ import { api } from "../lib/api";
 import { toCurl } from "../lib/curl";
 import { FILE_MANAGER, formatClock, isAbsolute, isWindows, joinPath, pathInside, SERVICE_COLORS } from "../lib/util";
 import { selectServices, startService, toast, useStore } from "../state/store";
-import { prepareRequest, SENSITIVE_KEY } from "./engine";
+import { prepareRequest } from "./engine";
 import { JourneyView, type JourneyViewProps } from "./JourneyView";
 import { allSteps, CHECK_OPS, outsideWorkspace, type BodyKind, type Check, type CheckOp, type FlowDoc, type FlowStep } from "./model";
 import { formatBytes, formatMs, Json, KVTable, METHOD_COLOR, METHODS, Tabs, VarInput } from "./parts";
@@ -20,7 +20,7 @@ import { AllSpans } from "./SpanWaterfall";
 import { cancelStep, journeyOf, sendStep, type StepOutcome } from "./runner";
 import { rk, serviceIdFor, updateStep, useFlows, varSources } from "./store";
 import type { TraceLine, TraceResult } from "./trace";
-import { resolve, resolveHidingSecrets } from "./vars";
+import { isSecret, resolve, resolveHidingSecrets } from "./vars";
 import { hasUnreadMessages, ownSpans } from "./watch";
 
 /* ---------------- request | response ---------------- */
@@ -476,7 +476,7 @@ function CurlExport({ doc, step }: { doc: FlowDoc; step: FlowStep }) {
   const src = varSources(doc, extracted);
   const root = useFlows((s) => s.root);
   // What a run record hides too.
-  const secret = [...Object.keys(src.secrets), ...Object.keys(extracted ?? {}).filter((name) => SENSITIVE_KEY.test(name))];
+  const secret = Object.keys({ ...src.secrets, ...extracted }).filter((name) => isSecret(name, src));
   const build = (withSecrets: boolean) => {
     const names = [...prepareRequest(step, src, false).missing, ...(withSecrets ? [] : secret)];
     const kept = Object.fromEntries(names.map((name) => [name, `{{${name}}}`]));

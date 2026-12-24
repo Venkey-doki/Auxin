@@ -8,7 +8,7 @@ import type { HttpBody, HttpRequest, HttpResponse, NetPolicy } from "../lib/api"
 import { evalCheck, extractValue, type CheckResult, type ResponseView } from "./eval";
 import { allSteps, isStep, type FlowItem, type FlowStep, type KV } from "./model";
 import { newTraceIds } from "./trace";
-import { resolve, type VarSources } from "./vars";
+import { resolve, SENSITIVE_KEY, type VarSources } from "./vars";
 
 /* ---------- building a request ---------- */
 
@@ -419,8 +419,6 @@ export function validateFlow(items: FlowItem[], ctx: ValidateContext): Issue[] {
 export const RECORD_BODY_CAP = 64 * 1024;
 const HIDDEN = "••••••";
 const SENSITIVE_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)$/i;
-/** Names whose values are never shown. */
-export const SENSITIVE_KEY = /token|secret|passw|api[-_]?key|authorization|cookie|session|jwt|credential|private[-_]?key/i;
 
 const maskAll = (text: string, secrets: string[]) => secrets.filter((v) => v.length >= 4).reduce((t, v) => t.split(v).join(HIDDEN), text);
 

@@ -47,11 +47,17 @@ export function resolve(text: string, src: VarSources): { text: string; missing:
   return { text: out, missing: [...missing], usedSecrets: [...usedSecrets] };
 }
 
-/** Like `resolve`, but keeps secrets as `{{name}}` (for copying requests safely). */
+/** Names whose values are never shown. */
+export const SENSITIVE_KEY = /token|secret|passw|api[-_]?key|authorization|cookie|session|jwt|credential|private[-_]?key/i;
+
+/** Whether a variable holds a secret: one of the environment's, or a value that a response gave for a token or the like. */
+export const isSecret = (name: string, src: VarSources) => name in src.secrets || (!!src.extra && name in src.extra && SENSITIVE_KEY.test(name));
+
+/** Like `resolve`, but keeps secrets as `{{name}}`. */
 export function resolveHidingSecrets(text: string, src: VarSources): string {
   return text.replace(VAR_RE, (m, name: string) => {
     const hit = lookup(name, src);
-    return !hit || hit.origin === "secret" ? m : hit.value;
+    return !hit || isSecret(name, src) ? m : hit.value;
   });
 }
 
