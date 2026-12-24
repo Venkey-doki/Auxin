@@ -261,6 +261,7 @@ export function GraphCanvas({
         }),
     [edges, pos],
   );
+  const labels = new Map(nodes.map((n) => [n.id, n.label]));
   const sel = edges.find((e) => graphEdgeId(e) === selected);
   const dimmed = (id: string) => !!focus && !focus.includes(id);
   const offPath = (e: GraphEdge) => !!focus && !(focus.includes(e.from) && focus.includes(e.to));
@@ -324,7 +325,7 @@ export function GraphCanvas({
                 )}
                 style={{ left: mid.x, top: mid.y }}
                 title={e.title}
-                aria-label={`${e.from} to ${e.to}: ${e.title}`}
+                aria-label={`${labels.get(e.from)} to ${labels.get(e.to)}: ${e.title}`}
               >
                 {edgeRuns[id] === "bad" && <span className="size-1.5 rounded-full bg-bad" />}
                 {e.label}

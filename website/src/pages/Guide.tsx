@@ -30,11 +30,13 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
       <>
         <p>
           A workspace is one folder whose subfolders are your service repos, for example <C>~/code</C> holding <C>api-gateway</C>, <C>orders-service</C> and{" "}
-          <C>pricing-model</C>. Choose <B>Open folder…</B> and pick it.
+          <C>pricing-model</C>. Choose <B>Open folder…</B> and pick it. If the folder itself can be started too, say with a compose file for the databases, it
+          is listed next to them.
         </p>
         <p>
           Auxin reads every repo and lists the services it found in the sidebar, each with a status mark, its colour and a two-digit number. It reads
-          package.json scripts, Procfiles, Makefile targets, Python entry points and virtualenvs, go.mod and Cargo.toml. A service it missed can be added with{" "}
+          package.json scripts, Procfiles, Python entry points and virtualenvs, go.mod, Cargo.toml, Maven and Gradle builds, compose files, and Makefiles with a
+          target called <C>dev</C>, <C>run</C>, <C>start</C>, <C>serve</C>, <C>up</C> or <C>local</C>. A service it missed can be added with{" "}
           <B>Add service folder</B> (the <B>+</B> beside Services), and <B>Rescan folder</B> picks up new repos.
         </p>
         <p>You can open several workspaces and switch between them from the top of the sidebar.</p>
@@ -278,7 +280,9 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
           <B>macOS won't open Auxin.</B> Follow the first-launch steps on the <Link to="/download">download page</Link>.
         </li>
         <li>
-          <B>A service isn't listed.</B> Use <B>Add service folder</B>, or <B>Rescan folder</B> after adding a repo.
+          <B>A service isn't listed.</B> Use <B>Add service folder</B>, or <B>Rescan folder</B> after adding a repo. Auxin skips folders called <C>data</C>,{" "}
+          <C>logs</C>, <C>build</C> and the like. When the workspace is a service itself, it also skips subfolders it has no command for and those called{" "}
+          <C>docs</C>, <C>examples</C>, <C>tests</C> or similar.
         </li>
         <li>
           <B>A flow says a service's port isn't known.</B> Start the service once so Auxin sees its port, or set its address in the environment.

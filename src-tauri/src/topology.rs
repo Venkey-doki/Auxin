@@ -221,8 +221,7 @@ impl Graph<'_> {
         for dir in std::iter::once(self.root.to_path_buf()).chain(self.services.iter().map(|s| PathBuf::from(&s.path))) {
             let Ok(entries) = fs::read_dir(&dir) else { continue };
             for e in entries.flatten() {
-                let name = e.file_name().to_string_lossy().to_lowercase();
-                if (name.starts_with("docker-compose") || name.starts_with("compose")) && is_yaml(&name) && e.path().is_file() {
+                if deps::is_compose_file(&e.path()) && e.path().is_file() {
                     files.push(e.path());
                 }
             }
@@ -399,7 +398,7 @@ impl Graph<'_> {
                     }
                     let Some((key, value)) = t.split_once('=') else { continue };
                     let value = value.trim().trim_matches(['"', '\'']);
-                    self.env_value(&svc.key, &key.trim().to_ascii_uppercase(), value, ev("env", false, &rel, &text, i));
+                    self.env_value(&svc.key, key, value, ev("env", false, &rel, &text, i));
                 }
             }
         }
@@ -407,10 +406,12 @@ impl Graph<'_> {
 
     fn env_value(&mut self, from: &str, key: &str, value: &str, e: Evidence) {
         let Some(t) = parse_target(value) else { return };
-        let kafka_key = (key.contains("KAFKA") && key.contains("BROKER")) || key.ends_with("_BROKERS");
+        if is_only_a_name(&t.host) {
+            return;
+        }
         let infra = match t.scheme.as_deref() {
             Some(s) => SCHEMES.iter().find(|(name, ..)| *name == s).copied(),
-            None if kafka_key => Some(KAFKA),
+            None if is_broker_list(key) => Some(KAFKA),
             None => None,
         };
         let local = deps::LOCAL_HOSTS.contains(&t.host.as_str());
@@ -445,12 +446,33 @@ impl Graph<'_> {
         }
     }
 
-    // ---- service → service (deps.rs) ----
+    // ---- config files, and service → service (deps.rs) ----
+
+    /// What a config file says is used, found as in a `.env` file.
+    fn config_file(&mut self, file: &deps::ConfigFile) {
+        let lines: Vec<&str> = file.text.lines().collect();
+        // By line, because a file can have all of its values on one.
+        let mut details = HashMap::new();
+        let mut last_key = String::new();
+        for s in file.settings() {
+            let value = with_defaults(&s.value);
+            let Some(t) = parse_target(&value) else { continue };
+            let is_link = matches!(t.scheme.as_deref(), Some("http" | "https")) && is_public_host(&t.host) && !file.can_be_api(&s.key);
+            // Several brokers are one Kafka, which goes by the first.
+            let is_next_broker = t.scheme.is_none() && s.key == last_key;
+            if !is_link && !is_next_broker {
+                let detail = details.entry(s.line).or_insert_with(|| format!("{}:{}  {}", file.rel, s.line + 1, deps::snippet(lines[s.line])));
+                let e = Evidence { source: "config".into(), confidence: "inferred".into(), detail: detail.clone() };
+                self.env_value(file.service, &s.key, &value, e);
+            }
+            last_key = s.key;
+        }
+    }
 
     fn service_edges(&mut self, code_scan: bool) {
         let infos: Vec<deps::ServiceInfo> =
             self.services.iter().map(|s| deps::ServiceInfo { alias: s.key.clone(), path: s.path.clone(), port: s.port }).collect();
-        for d in deps::scan_dependencies(self.root, &infos, code_scan) {
+        for d in deps::scan_dependencies(self.root, &infos, code_scan, &mut |file| self.config_file(&file)) {
             for detail in &d.evidence {
                 let e = Evidence { source: d.source.clone(), confidence: "inferred".into(), detail: redact(detail) };
                 self.edge(&d.from, &d.to, e);
@@ -567,7 +589,34 @@ fn is_public_host(host: &str) -> bool {
         && ![".local", ".internal", ".localhost", ".svc", ".cluster.local", ".lan", ".test"].iter().any(|s| host.ends_with(s))
 }
 
-/// One reference: `scheme://user@host:port/…` or bare `host:port`. Host and scheme lowercase.
+/// Whether nothing is called there: a domain reserved for examples, or one that schemas and namespaces go by. A container
+/// can be called just `example`.
+fn is_only_a_name(host: &str) -> bool {
+    const DOMAINS: &[&str] = &["example.com", "example.org", "example.net", "w3.org", "json-schema.org", "schemastore.org", "xmlsoap.org"];
+    let is_in = |domain: &&str| host.strip_suffix(*domain).is_some_and(|sub| sub.is_empty() || sub.ends_with('.'));
+    host.ends_with(".example") || host.ends_with(".invalid") || DOMAINS.iter().any(is_in)
+}
+
+/// Whether a value under this key lists Kafka brokers: `KAFKA_BROKERS`, `spring.kafka.bootstrap-servers`, `BootstrapServers`.
+fn is_broker_list(key: &str) -> bool {
+    let k: String = key.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect();
+    let is_other = ["MQTT", "RABBIT", "AMQP"].iter().any(|w| k.contains(w));
+    k.contains("BOOTSTRAPSERVER") || (k.contains("KAFKA") && k.contains("BROKER")) || (k.ends_with("BROKERS") && !is_other)
+}
+
+/// `value` with the defaults of its placeholders in their place: `redis://localhost` for `redis://${HOST:localhost}`.
+/// One without a default leaves a `$`, which no host has.
+fn with_defaults(value: &str) -> String {
+    let mut value = value.to_string();
+    while let Some(at) = value.rfind("${") {
+        let Some(len) = value[at..].find('}') else { break };
+        let default = value[at + 2..at + len].split_once(':').map_or("$", |(_, d)| d.trim_start_matches('-')).to_string();
+        value.replace_range(at..=at + len, &default);
+    }
+    value
+}
+
+/// One reference: `scheme://user@host:port/…`, also behind `jdbc:`, or bare `host:port`. Host and scheme lowercase.
 struct Target {
     scheme: Option<String>,
     host: String,
@@ -576,6 +625,7 @@ struct Target {
 
 fn parse_target(value: &str) -> Option<Target> {
     let value = value.trim();
+    let value = value.strip_prefix("jdbc:").or_else(|| value.strip_prefix("r2dbc:")).unwrap_or(value);
     let (scheme, rest) = match value.split_once("://") {
         Some((s, r)) => (Some(s), r),
         None => (None, value),
@@ -1156,5 +1206,332 @@ mod tests {
         let pairs: Vec<(&str, &str)> = d.edges.iter().map(|e| (e.from.as_str(), e.to.as_str())).collect();
         assert_eq!(pairs, [("api", "kafka@k1:9093"), ("api", "redis@localhost:6379")]);
         assert_eq!(d.edges[1].evidence[0].detail, "api/.env.local:2  REDIS_URL=redis://localhost");
+    }
+
+    /// Its nodes, and its links as "api→db  <evidence>", from these files in a service `api` (and in others, if named).
+    fn from_files(files: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            write(dir.path(), path, text);
+        }
+        let d = discover(dir.path(), &[svc(dir.path(), "api", None), svc(dir.path(), "orders", Some(4100))], false);
+        let details = |e: &Edge| e.evidence.iter().map(|x| format!("{}→{}  [{}] {}", e.from, e.to, x.source, x.detail)).collect::<Vec<_>>();
+        (d.nodes.iter().map(|n| n.key.clone()).collect(), d.edges.iter().flat_map(details).collect())
+    }
+
+    #[test]
+    fn spring_config_puts_infrastructure_on_the_map() {
+        let yml = r#"# The API of https://docs.spring.io and postgres://commented:5432/out
+server:
+  port: 8080
+spring:
+  application:
+    name: api
+  datasource:
+    url: jdbc:postgresql://localhost:5432/orders?user=app&password=hunter2 # not redis://comment:6379
+    username: app
+  data:
+    mongodb:
+      uri: ${MONGO_URI:mongodb://app:hunter2@${MONGO_HOST:localhost}:27017/orders}
+    redis:
+      url: "redis://:hunter2@cache.internal:6379"
+  kafka:
+    bootstrap-servers:
+      - k1:9092
+      - k2:9092
+    consumer:
+      group-id: api
+  rabbitmq:
+    addresses: ${RABBIT_URL}
+stripe:
+  base-url: https://api.stripe.com/v1
+  docs-url: https://docs.stripe.com/api
+orders:
+  url: http://localhost:4100
+---
+spring:
+  config:
+    activate:
+      on-profile: prod
+  datasource:
+    url: jdbc:postgresql://prod-db:5432/orders
+---
+spring:
+  config:
+    activate:
+      on-profile: "!prod | staging"
+  flyway:
+    url: jdbc:mysql://localhost/legacy
+"#;
+        let (nodes, links) = from_files(&[
+            ("api/src/main/resources/application.yml", yml),
+            ("api/src/main/resources/application-prod.yml", "spring.datasource.url: jdbc:postgresql://prod-db:5432/orders\n"),
+            ("api/src/test/resources/application.yml", "spring.datasource.url: jdbc:postgresql://test-db:5432/orders\n"),
+            ("api/target/classes/application.yml", "spring.datasource.url: jdbc:postgresql://built:5432/orders\n"),
+        ]);
+        assert_eq!(
+            nodes,
+            ["ext:api.stripe.com", "kafka@k1:9092", "mongodb@localhost:27017", "mysql@localhost:3306", "postgres@localhost:5432", "redis@cache.internal:6379"]
+        );
+        let at = |line: usize, text: &str| format!("  [config] api/src/main/resources/application.yml:{line}  {text}");
+        assert_eq!(
+            links,
+            [
+                "api→ext:api.stripe.com".to_string() + &at(24, "base-url: https://api.stripe.com/v1"),
+                "api→kafka@k1:9092".to_string() + &at(17, "- k1:9092"),
+                "api→mongodb@localhost:27017".to_string() + &at(12, "uri: ${MONGO_URI:mongodb://••••@${MONGO_HOST:localhost}:27017/orders}"),
+                "api→mysql@localhost:3306".to_string() + &at(41, "url: jdbc:mysql://localhost/legacy"),
+                "api→orders".to_string() + &at(27, "url: http://localhost:4100"),
+                "api→postgres@localhost:5432".to_string() + &at(8, "url: jdbc:postgresql://localhost:5432/orders?user=app&password=••••••"),
+                "api→redis@cache.internal:6379".to_string() + &at(14, "url: \"redis://••••@cache.internal:6379\""),
+            ]
+        );
+    }
+
+    #[test]
+    fn properties_ini_and_toml_put_infrastructure_on_the_map() {
+        let (nodes, links) = from_files(&[
+            (
+                "api/src/main/resources/application.properties",
+                "#spring.datasource.url=jdbc:postgresql://old:5432/x\n! redis://old:6379\nspring.datasource.url = jdbc:mariadb://localhost:3307/shop\n\
+                 spring.kafka.bootstrap-servers=localhost:9092,localhost:9093\n%prod.spring.redis.url=redis://prod:6379\nabout=see https://spring.io for more\n",
+            ),
+            ("api/alembic.ini", "[alembic]\n; sqlalchemy.url = postgresql://old/x\nsqlalchemy.url = postgresql://app:hunter2@localhost/app ; the local one\n"),
+            (
+                "api/config.toml",
+                "# redis = \"redis://old:6379\"\n[queue]\nurl = \"amqp://localhost\" # local\n[kafka]\nbrokers = [\n  \"k1:9092\",\n]\n[cache]\nprimary = { url = 'redis://localhost:6380' }\n\
+                 [test.cache]\nurl = \"redis://test:6379\"\n",
+            ),
+            ("api/Cargo.toml", "[package]\nhomepage = \"https://shop.io\"\nrepository = \"https://github.com/shop/api\"\n"),
+        ]);
+        assert_eq!(
+            nodes,
+            ["kafka@k1:9092", "kafka@localhost:9092", "mysql@localhost:3307", "postgres@localhost:5432", "rabbitmq@localhost:5672", "redis@localhost:6380"]
+        );
+        assert!(
+            links.contains(&"api→postgres@localhost:5432  [config] api/alembic.ini:3  sqlalchemy.url = postgresql://••••@localhost/app ; the local one".into()),
+            "{links:#?}"
+        );
+        assert!(links.contains(&"api→kafka@k1:9092  [config] api/config.toml:6  \"k1:9092\",".into()), "{links:#?}");
+    }
+
+    #[test]
+    fn dotnet_config_puts_infrastructure_on_the_map() {
+        let json = r#"{
+  // Comments are allowed here: "amqp://commented:5672"
+  "$schema": "https://json.schemastore.org/appsettings.json",
+  "Logging": { "LogLevel": { "Default": "Information" } }, /* "redis://commented:6379" */
+  "AllowedHosts": "*",
+  "Cors": { "AllowedOrigins": ["https://app.shop.io"] },
+  "Kestrel": { "Endpoints": { "Http": { "Url": "http://*:5000" } } },
+  "RabbitMq": { "Uri": "amqp://guest:hunter2@localhost:5672/" },
+  "Kafka": { "BootstrapServers": "localhost:9092", "ApiKey": "hunter2" },
+  "Stripe": { "BaseUrl": "https://api.stripe.com", "Name": "Stripe", "LicenseUrl": "https://stripe.com/legal" },
+  "Test": { "Redis": "redis://test-cache:6379" },
+}"#;
+        let (nodes, links) = from_files(&[
+            ("api/appsettings.json", json),
+            ("api/appsettings.Development.json", r#"{"Cache":{"Url":"redis://localhost:6379"}}"#),
+            ("api/appsettings.Production.json", r#"{"Cache":{"Url":"redis://prod-cache:6379"}}"#),
+            ("api/bin/Debug/net9.0/appsettings.json", r#"{"Cache":{"Url":"redis://built:6379"}}"#),
+            ("api/Api.Tests/appsettings.json", r#"{"Cache":{"Url":"redis://test-cache:6379"}}"#),
+        ]);
+        assert_eq!(nodes, ["ext:api.stripe.com", "kafka@localhost:9092", "rabbitmq@localhost:5672", "redis@localhost:6379"]);
+        assert!(
+            links.contains(
+                &r#"api→kafka@localhost:9092  [config] api/appsettings.json:9  "Kafka": { "BootstrapServers": "localhost:9092", "ApiKey": "••••••" },"#.into()
+            ),
+            "{links:#?}"
+        );
+        assert!(!links.join("").contains("hunter2"), "{links:#?}");
+    }
+
+    #[test]
+    fn node_and_python_config_put_infrastructure_on_the_map() {
+        let (nodes, links) = from_files(&[
+            (
+                "api/config/default.json",
+                r#"{"db":{"url":"postgres://localhost:5432/app"},"kafka":{"brokers":["localhost:9092","localhost:9093"]},"payments":"https://api.stripe.com","orders":"http://orders:4100"}"#,
+            ),
+            ("api/config/production.json", r#"{"db":{"url":"postgres://prod:5432/app"}}"#),
+            ("api/config/README.md", "Set `redis://readme:6379` or \"redis://readme:6379\".\n"),
+            (
+                "api/config/config.json",
+                "{\n  \"development\": { \"url\": \"mysql://root:hunter2@127.0.0.1:3306/dev\" },\n  \"test\": { \"url\": \"mysql://ci-db:3306/test\" },\n  \"production\": { \"url\": \"mysql://prod-db:3306/shop\" }\n}\n",
+            ),
+            (
+                "api/config/cache.js",
+                "// e.g. 'redis://commented:6379'\n/**\n * 'redis://commented:6379'\n */\nmodule.exports = {\n  help: \"it's at 'redis://quoted:6379'\",\n  \
+                 cache: process.env.REDIS_URL || 'redis://localhost:6379',\n  sessions: process.env.NODE_ENV === 'production' ? 'redis://prod:6379' : `redis://localhost:6380`,\n};\n",
+            ),
+            (
+                "api/src/kafka.config.ts",
+                "export default new Kafka({\n  brokers: [process.env.BROKER ?? 'k1:9092'],\n  docs: { href: 'https://kafka.js.org' },\n});\n",
+            ),
+            (
+                "api/settings.py",
+                "\"\"\"\nSee\nhttps://docs.djangoproject.com/en/5.1/topics/settings/\n\"\"\"\n# CELERY = 'amqp://commented:5672'\nCELERY_BROKER_URL = os.environ.get('BROKER', \"amqp://localhost:5672\")\n\
+                 KAFKA = env(\"KAFKA_BOOTSTRAP_SERVERS\", 'k2:9092')\n",
+            ),
+            (
+                "api/package.json",
+                r#"{"homepage":"https://shop.io","repository":{"url":"https://github.com/shop/api"},"scripts":{"db":"psql postgres://script:5432/app"}}"#,
+            ),
+        ]);
+        assert_eq!(
+            nodes,
+            [
+                "ext:api.stripe.com",
+                "kafka@k1:9092",
+                "kafka@k2:9092",
+                "kafka@localhost:9092",
+                "mysql@localhost:3306",
+                "postgres@localhost:5432",
+                "rabbitmq@localhost:5672",
+                "redis@localhost:6379",
+                "redis@localhost:6380"
+            ]
+        );
+        for link in [
+            "api→mysql@localhost:3306  [config] api/config/config.json:2  \"development\": { \"url\": \"mysql://••••@127.0.0.1:3306/dev\" },",
+            "api→redis@localhost:6379  [config] api/config/cache.js:7  cache: process.env.REDIS_URL || 'redis://localhost:6379',",
+            "api→rabbitmq@localhost:5672  [config] api/settings.py:6  CELERY_BROKER_URL = os.environ.get('BROKER', \"amqp://localhost:5672\")",
+        ] {
+            assert!(links.contains(&link.to_string()), "{link}\n{links:#?}");
+        }
+        assert!(links.iter().any(|l| l.starts_with("api→orders  [config] api/config/default.json:1  ")), "{links:#?}");
+    }
+
+    #[test]
+    fn other_files_with_addresses_add_no_nodes() {
+        let (nodes, links) = from_files(&[
+            // Outside APIs count only in files that are config by name.
+            ("api/locales/en.json", r#"{"help":"https://help.shop.io"}"#),
+            ("api/tsconfig.json", r#"{"$schema":"https://json.schemastore.org/tsconfig"}"#),
+            ("api/config/site.json", r#"{"url":"https://shop.io","links":{"code":"https://github.com/shop"}}"#),
+            ("api/openapi.yaml", "servers:\n  - url: https://api.shop.io\ncomponents:\n  x: postgres://docs:5432/x\n"),
+            // Example domains, wherever they are.
+            ("api/.env", "PAYMENTS=https://api.example.com\nDATABASE_URL=postgres://db.example.org:5432/x\nHOOK=https://shop.example\n"),
+            ("api/config/default.yml", "payments: https://payments.example.net\n"),
+            // What a cluster or a build runs with, not this machine.
+            ("api/.github/workflows/ci.yml", "env:\n  DATABASE_URL: postgres://ci:5432/x\n"),
+            ("api/helm/values.yaml", "redis: redis://redis-master:6379\n"),
+            ("api/deploy/api.yaml", "apiVersion: v1\nkind: ConfigMap\ndata:\n  REDIS_URL: redis://cluster:6379\n"),
+            // Not addresses, and files that can't be read.
+            (
+                "api/config/odd.yml",
+                "a: 10:30\nb: jdbc:h2:mem:test\nc: jdbc:postgresql://${DB_HOST}:5432/x\nd: https://${REGION}.api.shop.io\ne: ${UNCLOSED\n1: x:1\n",
+            ),
+            ("api/config/broken.yml", "a: [redis://localhost:6379\n"),
+            ("api/config/broken.json", "{\"a\": \"redis://localhost"),
+            ("api/config/spring.xml", "<beans xmlns=\"http://www.springframework.org/schema/beans\">"),
+        ]);
+        assert_eq!((nodes, links), (vec![], vec![]));
+    }
+
+    #[test]
+    fn spring_files_are_read_as_spring_does() {
+        let (nodes, links) = from_files(&[
+            // Maven replaces `@…@` when it builds. No YAML text can begin so.
+            (
+                "api/src/main/resources/application.yml",
+                "info:\n  version: @project.version@\nspring:\n  profiles:\n    active:\n      - @profile@\n  datasource:\n    url: jdbc:postgresql://localhost:5432/orders\n",
+            ),
+            // One file can have a document for each profile.
+            (
+                "api/src/main/resources/application.properties",
+                "a.url=redis://localhost:6379\n#---\nspring.config.activate.on-profile=prod\na.url=redis://prod:6379\n#---\n\
+                 spring.config.activate.on-profile=dev\na.url=redis://dev:6379\n!---\na.url=redis://prod:6379\nspring.config.activate.on-profile=prod | staging\n",
+            ),
+        ]);
+        assert_eq!(nodes, ["postgres@localhost:5432", "redis@dev:6379", "redis@localhost:6379"]);
+        assert!(
+            links.contains(
+                &"api→postgres@localhost:5432  [config] api/src/main/resources/application.yml:8  url: jdbc:postgresql://localhost:5432/orders".into()
+            ),
+            "{links:#?}"
+        );
+    }
+
+    #[test]
+    fn addresses_that_nothing_calls_add_no_nodes() {
+        let (nodes, _) = from_files(&[
+            // Names of schemas and namespaces, whatever they stand under.
+            ("api/config/Names.java", "String XSD = \"http://www.w3.org/2001/XMLSchema\"; String SOAP = \"http://schemas.xmlsoap.org/soap/envelope/\";"),
+            ("api/config/rules.json", r#"{"draft":"https://json-schema.org/draft-07","lint":"https://json.schemastore.org/eslintrc"}"#),
+            // Pages to be opened.
+            ("api/config/OpenApiConfig.java", "new OpenAPI().info(new Info().contact(new Contact().name(\"Shop\").url(\"https://shop.io\")));"),
+            ("api/next.config.js", "module.exports = { redirects: () => [{ source: '/x', destination: 'https://social.shop.io/x' }] };\n"),
+            // Brokers of something else than Kafka.
+            ("api/config/queues.yml", "mqtt:\n  brokers: [\"localhost:1883\"]\nrabbit:\n  brokers: [\"localhost:5672\"]\n"),
+        ]);
+        assert_eq!(nodes, [""; 0]);
+    }
+
+    #[test]
+    fn a_container_can_be_called_example() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "compose.yml", "services:\n  example:\n    image: shop\n  invalid:\n    image: redis\n");
+        write(root, "api/.env", "SHOP=http://example:3000\nCACHE=redis://invalid:6379\nHOOK=https://shop.invalid\n");
+        assert_eq!(summary(&discover(root, &[svc(root, "api", None)], false)).1, ["api→example", "api→invalid"]);
+    }
+
+    #[test]
+    fn config_files_lead_to_the_nodes_of_compose() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(
+            root,
+            "compose.yml",
+            "services:\n  db:\n    image: postgres:16\n    ports: [\"5432:5432\"]\n  search:\n    image: elasticsearch:9\n  jobs:\n    image: jobs\n    \
+             environment:\n      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/jobs\n",
+        );
+        write(root, "api/application.yml", "spring.datasource.url: jdbc:postgresql://localhost:5432/orders\nsearch.url: http://search:9200\n");
+        // Read as the compose file it is.
+        write(root, "api/compose-dev.yml", "services:\n  tool:\n    image: tool\n    environment:\n      DATABASE_URL: postgres://elsewhere:5432/x\n");
+        let d = discover(root, &[svc(root, "api", None)], false);
+        assert_eq!(summary(&d).1, ["api→db", "api→search", "jobs→db"]);
+        assert_eq!(edge(&d, "api", "db").evidence[0].detail, "api/application.yml:1  spring.datasource.url: jdbc:postgresql://localhost:5432/orders");
+        assert_eq!(edge(&d, "api", "search").kind, "database");
+    }
+
+    #[test]
+    fn env_files_know_jdbc_urls_and_every_name_for_a_broker_list() {
+        for (line, node) in [
+            ("SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/orders", "postgres@localhost:5432"),
+            ("SPRING_R2DBC_URL=r2dbc:mysql://localhost/orders", "mysql@localhost:3306"),
+            ("KAFKA_BROKERS=k1:9092,k2:9092", "kafka@k1:9092"),
+            ("EVENT_BROKERS=k1:9092", "kafka@k1:9092"),
+            ("KAFKA_BROKER_LIST=k1:9092", "kafka@k1:9092"),
+            ("KAFKA_BOOTSTRAP_SERVERS=k1:9092", "kafka@k1:9092"),
+            ("KAFKA_BOOTSTRAP_SERVER=k1:9092", "kafka@k1:9092"),
+            ("SPRING_KAFKA_BOOTSTRAP_SERVERS=k1:9092", "kafka@k1:9092"),
+            ("BOOTSTRAP_SERVERS=k1:9092", "kafka@k1:9092"),
+            ("Kafka__BootstrapServers=k1:9092", "kafka@k1:9092"),
+            ("kafka.bootstrap.servers=k1:9092", "kafka@k1:9092"),
+        ] {
+            assert_eq!(from_files(&[("api/.env", line)]).0, [node], "{line}");
+        }
+        assert_eq!(from_files(&[("api/.env", "BROKER_ADDRESS=mqtt:1883\nSERVERS=a:80\nDB=jdbc:h2:mem:test\n")]).0, [""; 0]);
+    }
+
+    #[test]
+    fn quotes_in_a_text_dont_hide_what_comes_after_it() {
+        let json = r#"{ "quote": "\"", "path": "C:\\", "latest": "redis://localhost:6379" }"#;
+        assert_eq!(from_files(&[("api/config/latest.json", json)]).0, ["redis@localhost:6379"]);
+        let python = "QUOTE = '\"'\nNOTE = '''it's\nhere'''\nCACHE = 'redis://localhost:6379'\n";
+        assert_eq!(from_files(&[("api/settings.py", python)]).1, ["api→redis@localhost:6379  [config] api/settings.py:4  CACHE = 'redis://localhost:6379'"]);
+    }
+
+    #[test]
+    fn a_large_config_file_is_read_fast() {
+        let rows: Vec<String> =
+            (0..4_000).map(|i| format!(r#"{{"id":{i},"password":"x","image":"https://cdn.shop.io/{i}.png","cache":"redis://h:{i}"}}"#)).collect();
+        for separator in [",", ",\n"] {
+            let started = std::time::Instant::now();
+            assert_eq!(from_files(&[("api/config/rows.json", &format!("[{}]", rows.join(separator)))]).0.len(), 4_000);
+            assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        }
     }
 }

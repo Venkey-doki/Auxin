@@ -22,8 +22,8 @@ let root: Root;
 let host: HTMLElement;
 const button = (name: string) => [...host.querySelectorAll("button")].find((b) => b.textContent.trim() === name || b.getAttribute("aria-label") === name)!;
 const click = (el: Element) => act(() => void el.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-/** The links that are drawn, by node key. */
-const links = () => [...host.querySelectorAll("button")].flatMap((b) => /^(\S+ to \S+): .* source/.exec(b.getAttribute("aria-label") ?? "")?.[1] ?? []).sort();
+/** The links that are drawn, by what a screen reader calls them. */
+const links = () => [...host.querySelectorAll("button")].flatMap((b) => /^(.+ to .+): .* source/.exec(b.getAttribute("aria-label") ?? "")?.[1] ?? []).sort();
 const infrastructure = () => host.querySelector('[aria-label="Infrastructure"]')!.textContent;
 /** What compose says of that server. Discovery can't always read the port. */
 const compose = (key: string, endpoint?: string) => ({ key, kind: "cache" as const, label: key, tech: "redis", endpoint, evidence: [] });
@@ -62,6 +62,34 @@ it("says where a service is, also one that is the workspace's own folder", () =>
   expect([titleOf("api"), titleOf("w")]).toEqual(["api", "The workspace folder"]);
 });
 
+it("calls a link by the names of its services, also once one of them is gone", () => {
+  const shop = { ...service("w"), id: "/w", name: "shop", path: "/w" };
+  const web = { ...service("web"), id: "/w/apps/web", path: "/w/apps/web" };
+  act(() => useStore.setState({ detected: [service("api"), shop, web] }));
+  scan(
+    [{ ...compose("ext:api.stripe.com"), label: "api.stripe.com" }],
+    [
+      ["api", "."],
+      ["apps/web", "ext:api.stripe.com"],
+    ],
+  );
+  expect(links()).toEqual(["api to shop", "web to api.stripe.com"]);
+  for (const link of ["api to shop", "web to api.stripe.com"]) {
+    click(host.querySelector(`[aria-label^="${link}"]`)!);
+    click(button("Remove"));
+  }
+  expect(infrastructure()).toContain("Removed by youapi → shopweb → api.stripe.comScanning");
+  act(() => useStore.setState({ detected: [service("api")] }));
+  scan([]);
+  expect(infrastructure()).toContain("Removed by youapi → The workspace folderapps/web → api.stripe.comScanning");
+});
+
+it("lists a node you removed by its name, with the address if it goes by one", () => {
+  scan([{ ...compose("ext:openai"), label: "OpenAI" }, compose(node.key, "localhost:6379"), compose("cache")]);
+  for (const name of ["OpenAI", node.key, "cache"]) click(button(`Remove ${name} from the map`));
+  expect(infrastructure()).toContain("Removed by youOpenAIredis · localhost:6379cacheScanning");
+});
+
 describe("a server seen in traces, on the Map screen", () => {
   beforeEach(() => act(() => recordObserved("/w", [{ from: "api", to: node.key, source: "otel", detail: "api used redis", node }])));
 
@@ -70,7 +98,7 @@ describe("a server seen in traces, on the Map screen", () => {
   });
 
   it("stays with its link once you keep that, after runs no longer show it", () => {
-    click(host.querySelector('[aria-label^="api to redis@localhost:6379"]')!);
+    click(host.querySelector('[aria-label^="api to redis:"]')!);
     click(button("Keep link"));
     act(() => useMap.setState({ observed: [] }));
     expect(infrastructure()).toContain("Added by you · used by api");
@@ -80,30 +108,30 @@ describe("a server seen in traces, on the Map screen", () => {
     click(button("Remove redis from the map"));
     act(() => recordObserved("/w", [{ from: "api", to: node.key, source: "otel", detail: "again", node }]));
     expect(infrastructure()).not.toContain("used by api");
-    expect(infrastructure()).toContain("Removed by youredis@localhost:6379");
+    expect(infrastructure()).toContain("Removed by youredis · localhost:6379");
     click(button("Bring back"));
     expect(infrastructure()).toContain("used by api");
   });
 
   it("keeps its own link when you keep the one to a server elsewhere, and the other way round", () => {
-    const office = { ...node, key: "redis@10.0.0.6:6379" };
+    const office = { ...node, key: "redis@10.0.0.6:6379", label: "office redis" };
     act(() => useStore.setState({ detected: [service("api"), service("model")] }));
     act(() => recordObserved("/w", [{ from: "model", to: office.key, source: "otel", detail: "", node: office }]));
-    for (const link of [`api to ${node.key}`, `model to ${office.key}`]) {
+    for (const link of ["api to redis", "model to office redis"]) {
       act(() => useMap.setState({ file: emptyTopology() }));
       click(host.querySelector(`[aria-label^="${link}"]`)!);
       click(button("Keep link"));
-      expect(links()).toEqual([`api to ${node.key}`, `model to ${office.key}`]);
+      expect(links()).toEqual(["api to redis", "model to office redis"]);
       expect(infrastructure()).toMatch(/10\.0\.0\.6:6379.*used by model.*localhost:6379.*used by api/);
     }
   });
 
   it("stays removed when a compose file names it later, until you bring it back", () => {
-    click(host.querySelector('[aria-label^="api to redis@localhost:6379"]')!);
+    click(host.querySelector('[aria-label^="api to redis:"]')!);
     click(button("Remove"));
     scan([compose("cache", "localhost:6379")]);
     expect(links()).toEqual([]);
-    expect(infrastructure()).toContain("Removed by youapi → redis@localhost:6379");
+    expect(infrastructure()).toContain("Removed by youapi → redis · localhost:6379");
     click(button("Bring back"));
     expect(links()).toEqual(["api to cache"]);
   });
@@ -112,7 +140,7 @@ describe("a server seen in traces, on the Map screen", () => {
     act(() => useStore.setState({ detected: [service("api"), service("worker")] }));
     // Two containers have ports that can't be read, so nothing says whose this one is.
     scan([compose("cache"), compose("sessions")], [["worker", "cache"]]);
-    expect(links()).toEqual(["api to redis@localhost:6379", "worker to cache"]);
+    expect(links()).toEqual(["api to redis", "worker to cache"]);
     click(button("Remove redis from the map"));
     expect(links()).toEqual(["worker to cache"]);
     scan([compose("cache", "localhost:6379"), compose("sessions")], [["worker", "cache"]]);
@@ -127,11 +155,11 @@ describe("a server seen in traces, on the Map screen", () => {
     fill("Endpoint", "localhost:6379");
     act(() => void document.querySelector("form")!.requestSubmit());
     expect(infrastructure()).toContain("Main cachelocalhost:6379Added by you · used by api");
-    expect(links()).toEqual(["api to main-cache"]);
+    expect(links()).toEqual(["api to Main cache"]);
   });
 
   it.each(["the link", "the node"])("isn't back as kept by you when you removed %s under the name compose gave it", (what) => {
-    click(host.querySelector('[aria-label^="api to redis@localhost:6379"]')!);
+    click(host.querySelector('[aria-label^="api to redis:"]')!);
     click(button("Keep link"));
     scan([compose("cache", "localhost:6379")]);
     if (what === "the node") click(button("Remove cache from the map"));
@@ -177,24 +205,24 @@ describe("a server on this machine, saved when each of its names was a node of i
   it("isn't listed as removed when you only removed a duplicate of it", () => {
     const edges = [{ from: "api", to: db, kind: "database" as const, evidence: [], written: [byIp, db] }];
     act(() => useMap.setState({ discovery: { ...useMap.getState().discovery!, edges }, file: { ...emptyTopology(), removed: [db, `api→${db}`] } }));
-    expect(links()).toEqual([`api to ${db}`]);
+    expect(links()).toEqual(["api to postgres"]);
     expect(infrastructure()).not.toContain("Removed by you");
   });
 
   it("is removed and brought back as one, by all of its names", () => {
     click(button("Remove postgres from the map"));
     expect(useMap.getState().file.removed).toEqual([db, byIp]);
-    expect(infrastructure()).toContain(`Removed by you${db}Scanning again`);
+    expect(infrastructure()).toContain("Removed by youpostgres · localhost:5432Scanning again");
     click(button("Bring back"));
     expect(useMap.getState().file.removed).toEqual([]);
-    expect(links()).toEqual([`api to ${db}`]);
+    expect(links()).toEqual(["api to postgres"]);
   });
 
   it("is listed as removed by the name you removed, and comes back from there", () => {
     act(() => useMap.setState({ file: { ...emptyTopology(), removed: [`api→${byIp}`] } }));
     expect(links()).toEqual([]);
-    expect(infrastructure()).toContain(`Removed by youapi → ${byIp}`);
+    expect(infrastructure()).toContain("Removed by youapi → postgres · 127.0.0.1:5432");
     click(button("Bring back"));
-    expect(links()).toEqual([`api to ${db}`]);
+    expect(links()).toEqual(["api to postgres"]);
   });
 });

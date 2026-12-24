@@ -184,7 +184,7 @@ describe("what a request used, on the map", () => {
     expect(cards()).toEqual(["gw", "worker"]);
     used("a", { spans: [server, get, send, work], journeyState: "done" });
     expect(cards()).toEqual(["gw", "worker", "redis", "emails"]);
-    expect(links()).toEqual(expect.arrayContaining(["gw to redis@localhost", "gw to sqs@emails", "worker to sqs@emails"]));
+    expect(links()).toEqual(expect.arrayContaining(["gw to redis", "gw to emails", "worker to emails"]));
     expect(play().pop()).toBe("gw: Passed, worker: Passed, redis: Passed, emails: Passed");
     used("b", { spans: [server], journeyState: "done" });
     open("b");

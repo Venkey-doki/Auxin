@@ -39,7 +39,7 @@ export const AREAS: FeatureArea[] = [
         items: [
           {
             name: "Reads the folder itself",
-            body: "package.json scripts (npm, pnpm, yarn, bun), Python entry points such as main_local.py, uvicorn apps and Django, Makefile targets, Procfiles, go.mod, Cargo.toml, Maven, Gradle and docker-compose.",
+            body: "package.json scripts (npm, pnpm, yarn, bun), Python entry points such as main_local.py, uvicorn apps and Django, Makefile targets called dev, run, start, serve, up or local, Procfiles, go.mod, Cargo.toml, Maven, Gradle and compose files.",
             token: "Open folder…",
           },
           { name: "Suggests a start command", body: "Each service it finds gets a command to start with. You change it only where the guess is wrong." },

@@ -58,15 +58,26 @@ const SKIP_DIRS: &[&str] =
 /// Containers that commonly hold several services in a monorepo.
 const NESTED_PARENTS: &[&str] = &["apps", "services", "packages", "backend", "servers"];
 
+/// The names under which Compose looks for its file.
+const COMPOSE_FILES: &[&str] = &["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
+
+const JAVA_BUILDS: &[&str] = &["pom.xml", "build.gradle", "build.gradle.kts"];
+
+/// The Makefile targets that make a folder a service, the likeliest first.
+const RUN_TARGETS: &[&str] = &["dev", "run", "start", "serve", "up", "local"];
+
+/// Folders of a repo that by their name only hold samples or tests.
+const SAMPLE_DIRS: &[&str] = &["example", "examples", "sample", "samples", "fixtures", "test", "tests", "__tests__", "e2e", "docs"];
+
 pub fn scan(root: &Path) -> Vec<DetectedService> {
     let mut found = Vec::new();
     if let Some(svc) = detect(root) {
-        // The root itself is one service (single-repo workspace). Still look for
-        // monorepo children below it.
-        found.push(svc);
-        for parent in NESTED_PARENTS {
-            scan_children(&root.join(parent), &mut found, 0);
-        }
+        // Either a single repo, or a folder of repos with a compose file for the databases or a package.json for some
+        // tools next to them.
+        let is_python = has_python_manifest(root) || svc.suggestions.iter().any(|s| s.source.ends_with(".py"));
+        let depth_left = u8::from(has_only_compose(&svc));
+        push_with_nested(svc, root, &mut found);
+        scan_inside(root, root, is_python, &mut found, depth_left);
     } else {
         scan_children(root, &mut found, 1);
     }
@@ -76,22 +87,96 @@ pub fn scan(root: &Path) -> Vec<DetectedService> {
 }
 
 fn scan_children(dir: &Path, found: &mut Vec<DetectedService>, depth_left: u8) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !is_skipped(p)).collect();
-    dirs.sort();
-    for d in dirs {
-        if is_venv(&d) {
-            continue;
-        }
+    for d in folders_in(dir) {
         if let Some(svc) = detect(&d) {
-            found.push(svc);
-            for parent in NESTED_PARENTS {
-                scan_children(&d.join(parent), found, 0);
+            let goes_on = depth_left > 0 && has_only_compose(&svc);
+            push_with_nested(svc, &d, found);
+            if goes_on {
+                scan_inside(&d, &d, false, found, depth_left - 1);
             }
         } else if depth_left > 0 {
             scan_children(&d, found, depth_left - 1);
         }
     }
+}
+
+/// Finds the services in `dir`, which is a service too, except those in the folders of `NESTED_PARENTS`.
+fn scan_inside(dir: &Path, root: &Path, is_python: bool, found: &mut Vec<DetectedService>, depth_left: u8) {
+    for d in folders_in(dir) {
+        let name = file_name(&d);
+        // A link to another folder of the workspace is no service of its own.
+        let is_link = d.is_symlink() && fs::canonicalize(&d).ok().zip(fs::canonicalize(root).ok()).is_some_and(|(to, root)| to.starts_with(root));
+        if is_link || SAMPLE_DIRS.contains(&name.to_lowercase().as_str()) {
+            continue;
+        }
+        let svc = detect(&d);
+        let goes_on = depth_left > 0 && svc.as_ref().is_none_or(has_only_compose) && !NESTED_PARENTS.contains(&name.as_str());
+        if let Some(svc) = svc.filter(|s| stands_alone(&d, root, s, is_python)) {
+            push_with_nested(svc, &d, found);
+        }
+        if goes_on {
+            scan_inside(&d, root, is_python, found, depth_left - 1);
+        }
+    }
+}
+
+/// Whether nothing but a compose file makes it a service. That says little about the folders next to the file, so the search
+/// goes as deep as without it.
+fn has_only_compose(svc: &DetectedService) -> bool {
+    svc.kind == "docker"
+}
+
+fn push_with_nested(svc: DetectedService, dir: &Path, found: &mut Vec<DetectedService>) {
+    found.push(svc);
+    for parent in NESTED_PARENTS {
+        scan_children(&dir.join(parent), found, 0);
+    }
+}
+
+/// Whether `svc`, in the folder `dir` of a workspace `root` that is a service too, is one of its own: it can be started, and
+/// is no part of the workspace's own code.
+fn stands_alone(dir: &Path, root: &Path, svc: &DetectedService, is_python: bool) -> bool {
+    let Some(command) = &svc.default_command else { return false };
+    let is_library = match command.as_str() {
+        "cargo run" => {
+            dir.join("src/lib.rs").is_file()
+                && !dir.join("src/main.rs").is_file()
+                && !dir.join("src/bin").is_dir()
+                && !read(&dir.join("Cargo.toml")).is_some_and(|t| t.contains("[[bin]]"))
+        }
+        // Only a module of the workspace's own build: a repo of its own may start in a way that isn't known here.
+        "go run ." => root.join("go.mod").is_file() && !dir.join("cmd").is_dir() && !has_code(dir, false, &["go"], &["package main"]),
+        c if c.ends_with("spring-boot:run") || c.ends_with("bootRun") => {
+            JAVA_BUILDS.iter().any(|f| root.join(f).is_file()) && !has_code(&dir.join("src/main"), true, &["java", "kt"], &["void main(", "fun main("])
+        }
+        _ => false,
+    };
+    // A main.py without a manifest can also be a module of the workspace, or a script.
+    let only_code = svc.suggestions.iter().all(|s| s.source.ends_with(".py")) && !has_python_manifest(dir);
+    !is_library && !(only_code && (is_python || ["src", "scripts", "tools"].contains(&file_name(dir).as_str())))
+}
+
+/// Whether a file in `dir` with one of these extensions has one of these texts.
+fn has_code(dir: &Path, deep: bool, exts: &[&str], texts: &[&str]) -> bool {
+    fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        let path = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            return deep && has_code(&path, deep, exts, texts);
+        }
+        path.extension().is_some_and(|x| exts.iter().any(|e| x == *e)) && read(&path).is_some_and(|code| texts.iter().any(|t| code.contains(t)))
+    })
+}
+
+/// The folders in `dir` that can be services, by name.
+fn folders_in(dir: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    let mut dirs: Vec<PathBuf> = entries.filter(|p| p.is_dir() && !is_skipped(p) && !is_venv(p)).collect();
+    dirs.sort();
+    dirs
+}
+
+fn has_python_manifest(dir: &Path) -> bool {
+    ["requirements.txt", "pyproject.toml", "setup.py", "Pipfile", "manage.py"].iter().any(|m| dir.join(m).is_file())
 }
 
 fn is_skipped(p: &Path) -> bool {
@@ -126,6 +211,11 @@ impl Builder {
             self.suggestions.push(CommandSuggestion { label: label.into(), command, source: source.into() });
         }
     }
+    fn push_make(&mut self, targets: &[&String]) {
+        for t in targets {
+            self.push(format!("make {t}"), format!("make {t}"), "Makefile");
+        }
+    }
     fn kind(&mut self, k: &'static str) {
         if self.kind.is_none() {
             self.kind = Some(k);
@@ -141,19 +231,23 @@ fn detect(dir: &Path) -> Option<DetectedService> {
     // explicit Procfile / package script / Makefile target beats a guess.
     detect_procfile(dir, &mut b);
     detect_node(dir, &mut b);
-    let has_make = detect_makefile(dir, &mut b);
+    let make = make_targets(dir);
+    let runs: Vec<&String> = RUN_TARGETS.iter().filter_map(|t| make.iter().find(|m| m == t)).collect();
+    b.push_make(&runs);
     let python_port = detect_python(dir, &mut b);
     detect_simple(dir, &mut b);
-    if dir.join("docker-compose.yml").is_file() || dir.join("compose.yaml").is_file() || dir.join("docker-compose.yaml").is_file() {
+    if COMPOSE_FILES.iter().any(|f| dir.join(f).is_file()) {
         b.kind("docker");
         b.push("docker compose up", "docker compose up", "docker-compose");
     }
-    if has_make {
+    if !runs.is_empty() {
         b.kind("make");
     }
 
     let kind = b.kind?;
     let default_command = b.suggestions.first().map(|s| s.command.clone());
+    // Only offered: `make worker` can run for long, but doesn't tell that the folder is a service.
+    b.push_make(&make.iter().filter(|t| may_run_on(t)).collect::<Vec<_>>());
     let langfuse_js = has_node_dep(dir, |n| n == "langfuse" || n.starts_with("@langfuse/"));
     let path = dir.to_string_lossy().into_owned();
     Some(DetectedService {
@@ -307,11 +401,9 @@ fn detect_node(dir: &Path, b: &mut Builder) {
 
 /// Returns a port found in a self-launching entry point (`uvicorn.run(..., port=8000)`).
 fn detect_python(dir: &Path, b: &mut Builder) -> Option<u16> {
-    let markers = ["requirements.txt", "pyproject.toml", "setup.py", "Pipfile", "manage.py"];
     let entries = ["main_local.py", "app.py", "main.py", "server.py", "run.py", "wsgi.py", "serve.py"];
-    let has_marker = markers.iter().any(|m| dir.join(m).is_file());
     let has_entry = entries.iter().any(|e| dir.join(e).is_file());
-    if !has_marker && !has_entry {
+    if !has_python_manifest(dir) && !has_entry {
         return None;
     }
     b.kind("python");
@@ -397,25 +489,21 @@ fn detect_simple(dir: &Path, b: &mut Builder) {
     }
 }
 
-/// Returns whether the Makefile has a runnable target.
-fn detect_makefile(dir: &Path, b: &mut Builder) -> bool {
-    let Some(text) = read(&dir.join("Makefile")) else { return false };
-    let targets: Vec<&str> = text
-        .lines()
+fn make_targets(dir: &Path) -> Vec<String> {
+    let text = read(&dir.join("Makefile")).unwrap_or_default();
+    text.lines()
         .filter(|l| !l.starts_with('\t') && !l.starts_with('.') && !l.starts_with('#'))
         .filter_map(|l| l.split_once(':').map(|(t, rest)| (t.trim(), rest)))
         .filter(|(t, rest)| !rest.starts_with('=') && !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_'))
-        .map(|(t, _)| t)
-        .collect();
-    let runnable = ["dev", "run", "start", "serve", "up", "local"];
-    let mut any = false;
-    for t in runnable {
-        if targets.contains(&t) {
-            b.push(format!("make {t}"), format!("make {t}"), "Makefile");
-            any = true;
-        }
-    }
-    any
+        .map(|(t, _)| t.to_string())
+        .collect()
+}
+
+/// Whether a make target sounds like something that keeps running, such as `worker` or `migrate-watch`.
+fn may_run_on(target: &str) -> bool {
+    const OTHERS: &[&str] = &["build", "check", "clean", "down", "format", "fmt", "install", "lint", "logs", "stop", "test", "tests"];
+    let is = |words: &[&str]| target.split(['-', '_']).any(|w| words.contains(&w));
+    (is(RUN_TARGETS) || is(&["server", "watch", "worker"])) && !is(OTHERS)
 }
 
 fn find_venv(dir: &Path) -> Option<PathBuf> {
@@ -634,6 +722,207 @@ mod tests {
             fs::write(p, text).unwrap();
         }
         dir
+    }
+
+    /// The services in a workspace with these files, as `folder: default command`.
+    fn listed(files: &[(&str, &str)]) -> Vec<String> {
+        let dir = workspace(files);
+        let mut list: Vec<String> = scan(dir.path())
+            .into_iter()
+            .map(|s| {
+                let folder = crate::deps::rel_path(dir.path(), Path::new(&s.path));
+                format!("{}: {}", if folder.is_empty() { "." } else { &folder }, s.default_command.unwrap_or("-".into()))
+            })
+            .collect();
+        list.sort();
+        list
+    }
+
+    const DEV: &str = r#"{"scripts":{"dev":"node ."}}"#;
+
+    #[test]
+    fn lists_the_services_below_a_workspace_that_is_one_itself() {
+        let below = [
+            ("api-gateway/package.json", DEV),
+            ("Orders/go.mod", "module orders\n"),
+            ("worker/main.py", "print(1)\n"),
+            // Folders for services can be one too, and each has more in it.
+            ("backend/package.json", DEV),
+            ("backend/auth/package.json", DEV),
+            ("services/pay/package.json", DEV),
+            // As in any other service's folder.
+            ("shop/package.json", DEV),
+            ("shop/apps/web/package.json", DEV),
+        ];
+        let expected = [
+            "Orders: go run .",
+            "api-gateway: npm run dev",
+            "backend/auth: npm run dev",
+            "backend: npm run dev",
+            "services/pay: npm run dev",
+            "shop/apps/web: npm run dev",
+            "shop: npm run dev",
+            "worker: python main.py",
+        ];
+        for (own, command) in [
+            (("docker-compose.yml", "services:\n  db:\n    image: postgres:16\n"), "docker compose up"),
+            (("package.json", r#"{"devDependencies":{"husky":"^9","prettier":"^3"}}"#), "-"),
+            (("Makefile", "up:\n\tdocker compose up\n"), "make up"),
+            (("package.json", DEV), "npm run dev"),
+        ] {
+            let found = listed(&[&[own], &below[..]].concat());
+            assert_eq!(found, [&[format!(".: {command}")], &expected.map(String::from)[..]].concat(), "{}", own.0);
+        }
+    }
+
+    #[test]
+    fn the_folders_of_a_single_repo_are_not_services() {
+        let found = listed(&[
+            ("requirements.txt", "fastapi\n"),
+            // Modules of the service itself.
+            ("app/main.py", "app = FastAPI()\n"),
+            ("src/main.py", "print(1)\n"),
+            ("scripts/run.py", "print(1)\n"),
+            // Nothing to start.
+            ("lib/package.json", r#"{"scripts":{"build":"tsc","test":"vitest"}}"#),
+            ("sdk/pyproject.toml", "[project]\n"),
+            ("core/Cargo.toml", "[package]\n"),
+            ("core/src/lib.rs", ""),
+            // Samples and tests, whatever they can do.
+            ("docs/package.json", DEV),
+            ("Examples/package.json", DEV),
+            ("examples/shop/package.json", DEV),
+            ("fixtures/package.json", DEV),
+            ("sample/package.json", DEV),
+            ("__tests__/package.json", DEV),
+            ("test/package.json", DEV),
+            ("tests/requirements.txt", "pytest\n"),
+            ("tests/app.py", ""),
+            ("e2e/package.json", DEV),
+            // Skipped anywhere.
+            ("node_modules/package.json", DEV),
+            ("build/package.json", DEV),
+            (".github/package.json", DEV),
+            ("py-env/pyvenv.cfg", ""),
+            ("py-env/app.py", ""),
+            // These can be started.
+            ("web/package.json", DEV),
+            ("cli/Cargo.toml", "[package]\n"),
+            ("cli/src/lib.rs", ""),
+            ("cli/src/main.rs", "fn main() {}\n"),
+        ]);
+        assert_eq!(found, [".: uvicorn app.main:app --reload", "cli: cargo run", "web: npm run dev"]);
+        for own in [("Makefile", "run:\n\tpython src/main.py\n"), ("package.json", DEV), ("compose.yaml", "")] {
+            assert_eq!(listed(&[own, ("src/main.py", "print(1)\n"), ("scripts/run.py", ""), ("tools/app.py", "")]).len(), 1, "{}", own.0);
+        }
+    }
+
+    #[test]
+    fn the_libraries_of_a_java_or_go_build_are_not_services() {
+        let java = [
+            ("web/pom.xml", ""),
+            ("web/src/main/java/io/shop/Web.java", "class Web { public static void main(String[] args) {} }"),
+            ("jobs/build.gradle.kts", ""),
+            ("jobs/src/main/kotlin/Jobs.kt", "fun main() {}"),
+            ("common/pom.xml", ""),
+            ("common/src/main/java/io/shop/Money.java", "class Money {}"),
+            ("common/src/test/java/io/shop/Try.java", "class Try { static void main(String[] args) {} }"),
+            ("buildSrc/build.gradle", ""),
+            // Says itself how to start it.
+            ("proxy/pom.xml", ""),
+            ("proxy/Makefile", "run:\n\tdocker run proxy\n"),
+        ];
+        let programs = ["jobs: gradle bootRun", "proxy: make run", "web: mvn spring-boot:run"];
+        assert_eq!(listed(&[&java[..], &[("pom.xml", "")]].concat()), [&[".: mvn spring-boot:run"], &programs[..]].concat());
+        assert_eq!(listed(&[&java[..], &[("build.gradle", "")]].concat()), [&[".: gradle bootRun"], &programs[..]].concat());
+        let go = [
+            ("mail/go.mod", ""),
+            ("mail/mail.go", "// Sends mail.\npackage main\n"),
+            ("pay/go.mod", ""),
+            ("pay/cmd/server/main.go", "package main\n"),
+            ("sdk/go.mod", ""),
+            ("sdk/sdk.go", "package sdk\n"),
+        ];
+        assert_eq!(listed(&[&go[..], &[("go.mod", "")]].concat()), [".: go run .", "mail: go run .", "pay: go run ."]);
+        // A repo of its own is listed however it's built, because Auxin can't tell how it starts.
+        let found = listed(&[&java[..], &go[..], &[("compose.yaml", "")]].concat());
+        for name in ["common: mvn spring-boot:run", "buildSrc: gradle bootRun", "sdk: go run ."] {
+            assert!(found.contains(&name.to_string()), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn folders_found_before_are_still_found_whatever_they_are_called() {
+        let files = [("services/docs/package.json", DEV), ("services/test/package.json", "{}"), ("e2e/package.json", DEV), ("team/api/package.json", DEV)];
+        assert_eq!(listed(&files), ["e2e: npm run dev", "services/docs: npm run dev", "services/test: -", "team/api: npm run dev"]);
+        let with_compose = [&files[..], &[("compose.yaml", "")]].concat();
+        assert_eq!(listed(&with_compose), [".: docker compose up", "services/docs: npm run dev", "services/test: -", "team/api: npm run dev"]);
+    }
+
+    #[test]
+    fn a_compose_file_alone_hides_no_services_below_it() {
+        // All of these were found without the compose files.
+        let below =
+            [("team/billing/package.json", DEV), ("src/Orders/go.mod", "module orders\n"), ("shop/api/package.json", DEV), ("shop/web/package.json", DEV)];
+        let services = ["shop/api: npm run dev", "shop/web: npm run dev", "src/Orders: go run .", "team/billing: npm run dev"];
+        assert_eq!(listed(&below), services);
+        for name in COMPOSE_FILES {
+            let shop = format!("shop/{name}");
+            let mut with_shop = services.map(String::from).to_vec();
+            with_shop.insert(2, "shop: docker compose up".into());
+            assert_eq!(listed(&[&below[..], &[(shop.as_str(), "")]].concat()), with_shop, "{name}");
+            let with_both = [&[".: docker compose up".to_string()], &with_shop[..]].concat();
+            assert_eq!(listed(&[&below[..], &[(shop.as_str(), ""), (name, "")]].concat()), with_both, "{name}");
+        }
+        // What is in a repo with code of its own is part of it, and what can't be started isn't listed next to a compose file.
+        let repo = [("package.json", DEV), ("compose.yml", ""), ("src/Orders/package.json", DEV)];
+        assert_eq!(listed(&repo), [".: npm run dev"]);
+        let odd = [("shop/compose.yml", ""), ("shop/lib/package.json", "{}"), ("shop/tests/package.json", DEV), ("shop/services/api/package.json", DEV)];
+        assert_eq!(listed(&odd), ["shop/services/api: npm run dev", "shop: docker compose up"]);
+    }
+
+    #[test]
+    fn finds_a_compose_file_by_each_name_that_compose_knows() {
+        for name in ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"] {
+            assert_eq!(listed(&[(&format!("infra/{name}"), "services: {}\n")]), ["infra: docker compose up"], "{name}");
+        }
+        assert!(listed(&[("infra/compose.json", "{}"), ("other/my-compose.yml", "")]).is_empty());
+    }
+
+    #[test]
+    fn suggests_make_targets_that_may_run_for_long_without_taking_one_for_the_default() {
+        const TARGETS: &str = "PORT := 80\nbuild: gen\nstop-server:\ndev-down:\nserver-logs:\nworker:\nmigrate-watch: gen\nrun_api:\nrun-tests:\nupdate:\nserver:\n\tgo run .\nfmt:\nlint-watch:\n";
+        let found = scan_files(&[
+            ("api/Makefile", &format!("dev:\n{TARGETS}")),
+            ("jobs/Makefile", TARGETS),
+            ("jobs/go.mod", "module jobs\n"),
+            ("lib/Makefile", TARGETS),
+            ("lib/pyproject.toml", "[project]\n"),
+            // None of these says that there is a service.
+            ("tools/Makefile", TARGETS),
+        ]);
+        let of =
+            |s: &DetectedService| (s.name.clone(), s.default_command.clone(), s.suggestions.iter().map(|c| c.command.clone()).collect::<Vec<_>>().join(", "));
+        let row = |name: &str, default: Option<&str>, all: &str| (name.to_string(), default.map(String::from), all.to_string());
+        assert_eq!(
+            found.iter().map(of).collect::<Vec<_>>(),
+            [
+                row("api", Some("make dev"), "make dev, make worker, make migrate-watch, make run_api, make server"),
+                row("jobs", Some("go run ."), "go run ., make worker, make migrate-watch, make run_api, make server"),
+                row("lib", None, "make worker, make migrate-watch, make run_api, make server"),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_that_is_listed_adds_no_second_entry() {
+        let dir = workspace(&[("package.json", DEV), ("services/api/package.json", DEV), ("web/package.json", DEV)]);
+        for (to, link) in [("services/api", "api"), (".", "current"), ("web", "a-web")] {
+            std::os::unix::fs::symlink(dir.path().join(to), dir.path().join(link)).unwrap();
+        }
+        let names: Vec<String> = scan(dir.path()).into_iter().map(|s| crate::deps::rel_path(dir.path(), Path::new(&s.path))).collect();
+        assert!(names.len() == 3 && names.contains(&"services/api".into()) && names.contains(&"web".into()), "{names:?}");
     }
 
     #[test]

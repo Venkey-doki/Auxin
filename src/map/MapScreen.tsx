@@ -51,7 +51,7 @@ export function MapScreen() {
   const file = useMap((s) => s.file);
   const discovering = useMap((s) => s.discovering);
   const broken = useMap((s) => s.broken);
-  const { nodes, edges } = useTopology();
+  const { nodes, edges, known } = useTopology();
   const [panel, setPanel] = useState(true);
 
   const gnodes: GraphNode[] = useMemo(
@@ -78,7 +78,10 @@ export function MapScreen() {
   const gedges = edges.map((e) => toGraphEdge(e, (k) => k));
   const infra = nodes.filter(isInfra);
   const removed = removedByYou(file, nodes, edges);
-  const label = (key: string) => nodes.find((n) => n.key === key)?.label ?? key;
+  /** What people see a node called. One that's off the map goes by its technology and address too, to tell it apart. */
+  const label = (key: string) =>
+    nodes.find((n) => n.key === key)?.label ??
+    (/^[\w.+-]+@/.test(key) ? key.replace("@", " · ") : (known.find((n) => n.key === key)?.label ?? folderName(key.replace(/^ext:/, ""))));
 
   if (!root) return <div className="grid flex-1 place-items-center text-fg-3">Open a workspace to see its map.</div>;
 

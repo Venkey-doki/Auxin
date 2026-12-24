@@ -19,9 +19,12 @@ If `topology.json` can't be read (often a git merge conflict), the Map screen sa
 ## What discovery reads
 
 - **docker-compose** files at the root and in each service folder: services (matched to folders by `build` context or name), `container_name` (unless services of one name have several), images (postgres → database, redis → cache, rabbitmq/kafka → queue, …), published ports, `depends_on` and `links` (**declared**), and URLs in `environment` (**inferred**).
-- **.env** files in each service: database, cache and queue URLs (`postgres://`, `redis://`, `amqp://`, `KAFKA_BROKERS`, …) and outside APIs (`https://api.stripe.com`).
+- **.env** files in each service, also `.env.production` and the like: database, cache and queue URLs (`postgres://`, `jdbc:postgresql://`, `redis://`, `amqp://`, …), broker lists (`KAFKA_BROKERS`, `KAFKA_BOOTSTRAP_SERVERS`, …) and outside APIs (`https://api.stripe.com`). Domains reserved for examples, such as `example.com`, and those that only name a schema, such as `www.w3.org`, don't count.
 - **Kubernetes** manifests (best-effort, matched by name; Helm templates are skipped).
-- **Config files** in each service (`config/`, `*.config.*`, `settings.py`, `appsettings.json`, …).
+- **Config files** in each service (`application.yml`, `appsettings.json`, `settings.py`, `config/`, `*.config.*` and other YAML, JSON, TOML and INI files): addresses of other services, and the same URLs and broker lists as in `.env`, also where they are the default of a placeholder (`${DB_URL:jdbc:postgresql://localhost:5432/orders}`).
+  - Databases, caches, queues and APIs in files or under keys for production, staging, tests, samples or a cluster are left out: `application-prod.yml`, `appsettings.Production.json`, `src/test/`, `"test": { … }`, and the part of a Spring file that is for the `prod` profile. So are those in comments.
+  - Outside APIs count only in files that are config by their name or folder, and not under keys that are for links or for who may call the service, such as `homepage`, `docsUrl` or `AllowedOrigins`.
+  - Only whole addresses are read. A host and a port in two settings (`spring.data.redis.host`), or a connection string such as `Host=localhost;Port=5432`, add nothing.
 - **Source code** only after you turn on *Code scan* on the Map screen. That choice is saved on this machine, never in the project, so a teammate's checkout doesn't read code without their consent.
 
 Passwords never reach the map: URL credentials become `••••`, and values of keys like `PASSWORD`, `SECRET`, `TOKEN`, `API_KEY` and `Authorization` become `••••••`, before evidence leaves the backend. An unquoted value is hidden to the end of the line (`Authorization: Bearer …`, `PASSWORD=two words`), stopping earlier only at the next `key=` or a separator such as `,`, `;` or `&`.
