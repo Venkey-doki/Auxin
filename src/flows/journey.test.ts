@@ -1579,6 +1579,23 @@ describe("work that failed in the end", () => {
     expect(failed(sent("emails"), read("emails", 10, "ok", { spanId: "done" }), ...next)).toEqual([["worker", "mails", 30, "error"]]);
   });
 
+  it("each consumer group of a service answers for itself, also through its retry topic", () => {
+    const by = (group: string, topic = "emails", name = "messaging.consumer.group.name"): Part => ({
+      attributes: { ...kafka("process", topic).attributes, [name]: group },
+    });
+    for (const name of ["messaging.consumer.group.name", "messaging.kafka.consumer.group"])
+      expect(failed(sent("emails"), read("emails", 10, "failed", by("mail", "emails", name)), read("emails", 20, "ok", by("audit", "emails", name)))).toEqual([
+        ["worker", "emails", 10, "error"],
+      ]);
+    expect(failed(sent("emails"), read("emails", 10, "failed", by("mail")), read("emails", 20, "ok", by("mail")))).toEqual([]);
+    // As Spring names them.
+    const again = sent("emails-retry-0", { spanId: "again", parentSpanId: "first", service: "worker", startMs: 12 });
+    const first = read("emails", 10, "failed", { spanId: "first", ...by("mail") });
+    const retry = by("mail-retry-0", "emails-retry-0");
+    expect(failed(sent("emails"), first, read("emails-retry-0", 20, "ok", retry))).toEqual([]);
+    expect(failed(sent("emails"), first, again, read("emails-retry-0", 20, "ok", { parentSpanId: "again", ...retry }))).toEqual([]);
+  });
+
   it("several messages sent in one go are told apart by their ids", () => {
     expect(failed(sent("emails"), read("emails", 10, "failed", id("1")), read("emails", 20, "ok", id("2")))).toEqual([["worker", "emails", 10, "error"]]);
     expect(failed(sent("emails"), read("emails", 10, "failed", id("1")), read("emails", 20, "ok", id("1")))).toEqual([]);

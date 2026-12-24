@@ -143,6 +143,30 @@ describe("whether the work went well in the end", () => {
     ["celery-failed", 'worker: picked up a message from "celery" (Celery) FAILED: There is no such address'],
   ])("%s: the last attempt failed, and counts once", (name, last) => expect(failed(name)).toEqual([last]));
 
+  describe("a task that Celery will try again, which it marks as no error", () => {
+    const spans = files["./fixtures/queues/celery-retried.json"];
+    const { traceId } = spans.find((s) => s.kind === "server")!;
+    const [second, first] = spans.filter((s) => s.name.startsWith("run/")).sort((a, b) => b.startMs - a.startMs);
+    const left = (of: Span[]) => failedWork(buildJourney(of, [traceId])).map((s) => [s.spans[0].spanId, s.state]);
+    /** With this attribute of the second attempt, and of the message that led to it, changed. */
+    const changed = (name: string, value: string, status: Span["status"] = "unset") =>
+      spans.map((s) => {
+        if (s !== second && s.spanId !== second.parentSpanId) return s;
+        return { ...s, status: s === second ? status : s.status, attributes: s.attributes.map(([k, v]): [string, string] => [k, k === name ? value : v]) };
+      });
+
+    it("isn't done while the next attempt is still to come, which by default takes 3 minutes", () => {
+      expect(left(spans.filter((s) => s !== second && s.parentSpanId !== second.spanId))).toEqual([[first.spanId, "ok"]]);
+      // Another task that it handed on is none.
+      expect(left(changed("messaging.message.id", "another"))).toEqual([[first.spanId, "ok"]]);
+    });
+
+    it("is done once that attempt went well, also in another queue", () => {
+      expect(left(changed("messaging.destination", "slow"))).toEqual([]);
+      expect(left(changed("messaging.destination", "slow", "error"))).toEqual([[second.spanId, "error"]]);
+    });
+  });
+
   it("celery-handed-on: another task that the failed one put in the same queue makes up for nothing", () => {
     expect(failed("celery-handed-on")).toEqual(['worker: picked up a message from "celery" (Celery) FAILED: There is no such product']);
   });

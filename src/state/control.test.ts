@@ -1067,6 +1067,14 @@ describe("flow.run", () => {
       expect(last(asked).result).toMatchObject({ passed: false, record: { failedWork: [{ service: "mailer", text, state: "unfinished" }] } });
     });
 
+    it("is unfinished when Celery is still to try again after two minutes", async () => {
+      const retry = { attributes: [...queue("emails").attributes!, ["celery.state", "RETRY"]] as Span["attributes"] };
+      queued(retry, { kind: "producer", parentSpanId: "try0" });
+      const asked = run({ wait: true });
+      await pass(125_000);
+      expect(last(asked).result).toMatchObject({ passed: false, record: { failedWork: [{ service: "mailer", text, state: "unfinished" }] } });
+    });
+
     it("is told for each request, also when a response failed", async () => {
       save("Checkout", [step("Create order"), step("Get order", { checks: [is("status", "200")] })]);
       queued(failed);

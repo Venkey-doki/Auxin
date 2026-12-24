@@ -667,7 +667,8 @@ function collapse(steps: JourneyStep[]): JourneyStep[] {
 
 /**
  * The messages whose handling failed in the end or isn't over, each by the step of its last attempt. A failed step
- * alone doesn't say so: its worker may have coped with it, or tried the message again since.
+ * alone doesn't say so: its worker may have coped with it, or tried the message again since. One that is "ok" is an
+ * attempt that Celery is still to make again.
  */
 export function failedWork(steps: JourneyStep[]): JourneyStep[] {
   const byId = new Map(steps.map((s) => [s.id, s]));
@@ -689,9 +690,10 @@ export function failedWork(steps: JourneyStep[]): JourneyStep[] {
     for (const message of messages.get(s)!) last.set(message, s);
     const message = byId.get(s.parentId ?? "");
     const before = message?.kind === "sent" && during.get(message.id);
-    if (before && isRetry(message, before) && workOf(s) === workOf(before)) sentAgain.add(before);
+    if (before && isRetry(message, before, s)) sentAgain.add(before);
   }
-  return attempts.filter((s) => s.state !== "ok" && !sentAgain.has(s) && messages.get(s)!.some((message) => last.get(message) === s));
+  const isOpen = (s: JourneyStep) => s.state !== "ok" || isToBeRetried(s);
+  return attempts.filter((s) => isOpen(s) && !sentAgain.has(s) && messages.get(s)!.some((message) => last.get(message) === s));
 }
 
 /** Whether `s` is something its service did in the middle of `p`. Then how `p` ended says whether it mattered. */
@@ -705,18 +707,28 @@ const isPartOf = (s: JourneyStep, p: JourneyStep | undefined) =>
  */
 function messagesRead(s: JourneyStep, senders: Map<string, string>): string[] {
   const { links } = ownSpan(s);
-  const id = reader(ownSpan(s))("messaging.message.id", "messaging.message_id", "bullmq.job.id");
+  const id = messageId(s);
   const sent = [s.parentId ?? "", ...links.map((l) => keyOf(l.traceId, l.spanId))].flatMap((key) => senders.get(key) ?? []);
-  return (id ? [id] : sent.length ? sent : [s.id]).map((message) => `${workOf(s)} ${message}`);
+  // Every consumer group of a service gets the message, for work of its own.
+  const group = reader(ownSpan(s))("messaging.consumer.group.name", "messaging.kafka.consumer.group") ?? "";
+  return (id ? [id] : sent.length ? sent : [s.id]).map((message) => `${workOf(s)} ${withoutRetry(group)} ${message}`);
 }
 
 const ownSpan = (s: JourneyStep) => s.spans.find((x) => keyOf(x.traceId, x.spanId) === s.id)!;
+const messageId = (s: JourneyStep) => reader(ownSpan(s))("messaging.message.id", "messaging.message_id", "bullmq.job.id");
+
+/** Celery's word for an attempt that failed and will be made again. It doesn't mark that as an error. */
+const isToBeRetried = (s: JourneyStep) => reader(ownSpan(s))("celery.state") === "RETRY";
 
 /**
- * Whether a message sent during an attempt is there to try again, going by the queue's name. In the same queue it may
- * as well be other work: a task that hands on another one, an event about what was done.
+ * Whether a message sent during an attempt was there to try again, and `next` did. Celery sends the same one, to any
+ * queue. Else the queue's name says so: in the same queue it may as well be other work, such as a task that hands on
+ * another one, or an event about what was done.
  */
-const isRetry = (sent: JourneyStep, attempt: JourneyStep) => /retr(y|ies)/i.test(sent.target?.label ?? "") && workOf(sent) === workOf(attempt);
+function isRetry(sent: JourneyStep, attempt: JourneyStep, next: JourneyStep): boolean {
+  if (isToBeRetried(attempt) && messageId(sent) === messageId(attempt)) return true;
+  return /retr(y|ies)/i.test(sent.target?.label ?? "") && workOf(sent) === workOf(attempt) && workOf(next) === workOf(attempt);
+}
 
 /**
  * The work a service does for a queue. A retry queue ("orders-retry-2") goes on with that of "orders". One for dead
@@ -725,6 +737,11 @@ const isRetry = (sent: JourneyStep, attempt: JourneyStep) => /retr(y|ies)/i.test
 function workOf(s: JourneyStep): string {
   // RabbitMQ names the exchange, which can lead to several queues. A reader's span is called after its queue.
   const queue = (s.target?.tech === "rabbitmq" && /^(.+) process$/.exec(ownSpan(s).name)?.[1]) || (s.target?.label ?? s.text);
-  const name = queue.toLowerCase().replace(/retr(y|ies)([^a-z0-9]*\d+(ms|[smh])?(?![a-z0-9]))*/g, "");
-  return `${s.service} ${name.replace(/[^\p{L}\p{N}]+/gu, "")}`;
+  return `${s.service} ${withoutRetry(queue)}`;
+}
+
+/** The name of a queue or a consumer group, the same for the one that tries again. */
+function withoutRetry(name: string): string {
+  const first = name.toLowerCase().replace(/retr(y|ies)([^a-z0-9]*\d+(ms|[smh])?(?![a-z0-9]))*/g, "");
+  return first.replace(/[^\p{L}\p{N}]+/gu, "");
 }
