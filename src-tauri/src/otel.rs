@@ -520,6 +520,8 @@ struct Paths<'a> {
 #[derive(Clone, Copy)]
 struct Read<'a> {
     from: &'a str,
+    /// The span that read it.
+    by: &'a str,
     /// At the earliest and at the latest.
     sent: (f64, f64),
     /// At the earliest.
@@ -604,35 +606,51 @@ impl<'a> Paths<'a> {
         let time = |s: &'a Span| (s.start_ms, if s.links.is_empty() { s.start_ms } else { f64::INFINITY });
         let spans = traces.iter().flat_map(|&id| &store.traces[id]);
         let sent: HashMap<(&str, &str), (f64, f64)> = spans.map(|s| ((s.trace_id.as_str(), s.span_id.as_str()), time(s))).collect();
-        // What each trace read, the earliest first, and what it read first of each other one.
+        // What each trace read, the earliest first, what each of its spans read, what it read first of each other one, and
+        // when anyone first read something of it.
         let mut reads: HashMap<&str, Vec<Read>> = HashMap::new();
+        let mut together: HashMap<(&str, &str), Vec<Read>> = HashMap::new();
         let mut first: HashMap<(&str, &str), Read> = HashMap::new();
+        let mut first_read: HashMap<&str, f64> = HashMap::new();
         for &id in traces {
             let in_loop = store.read_by(id).filter(|(_, l)| traces.contains(l.trace_id.as_str()));
             let read = in_loop.map(|(s, l)| {
                 let sent = sent.get(&(l.trace_id.as_str(), l.span_id.as_str())).copied().unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
                 // A span can have begun to wait before the message was sent.
-                Read { from: &l.trace_id, sent, at: s.start_ms.max(sent.0) }
+                Read { from: &l.trace_id, by: &s.span_id, sent, at: s.start_ms.max(sent.0) }
             });
             let mut read: Vec<Read> = read.collect();
             read.sort_by(|a, b| a.at.total_cmp(&b.at));
             for r in &read {
+                together.entry((id, r.by)).or_default().push(*r);
                 first.entry((id, r.from)).or_insert(*r);
+                first_read.entry(r.from).and_modify(|at| *at = at.min(r.at)).or_insert(r.at);
             }
             reads.insert(id, read);
         }
         // When `id` asked for what `r` brought it, at the latest. Node gives whole milliseconds, so less than one apart is
         // no order.
         let asked = |id: &str, r: &Read<'a>| {
-            let (mut from, mut until) = (r.from, r.sent.1 + 1.0);
-            for _ in 0..MAX_LEVELS {
-                if let Some(question) = first.get(&(from, id)) {
-                    return (question.at < until).then_some(question.sent.1);
+            let mut level = vec![(r.from, r.sent.1 + 1.0)];
+            let mut seen = HashSet::new();
+            // Each service that one asks before it answers makes two more levels.
+            for _ in 0..MAX_TRACES {
+                for (from, until) in std::mem::take(&mut level) {
+                    if let Some(question) = first.get(&(from, id)) {
+                        if question.at < until {
+                            return Some(question.sent.1);
+                        }
+                        continue;
+                    }
+                    // It never read anything of `id` itself, but what it heard last may have passed it on. If one span read
+                    // several messages then, each of them may have.
+                    let before = reads[from].partition_point(|r| r.at < until);
+                    let last = reads[from][..before].last().filter(|last| seen.insert((from, last.by)));
+                    let heard = last.into_iter().flat_map(|last| together[&(from, last.by)].iter().rev());
+                    let sent = heard.filter(|r| r.at < until).map(|r| (r.from, until.min(r.sent.1 + 1.0)));
+                    // Not back to when nobody had read anything of `id` yet, as that would go through all that is stored.
+                    level.extend(sent.filter(|(_, until)| *until > first_read[id]));
                 }
-                // It never read anything of `id` itself, but the one that it heard last may have passed it on.
-                let before = reads[from].partition_point(|r| r.at < until);
-                let last = &reads[from][before.checked_sub(1)?];
-                (from, until) = (last.from, until.min(last.sent.1 + 1.0));
             }
             None
         };
@@ -1684,6 +1702,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn requests_whose_jobs_one_worker_read_together_are_told_apart() {
+        // Requests 1 and 2 each queue a job, 11 and 12. Both hand on to worker 3, which reads the two messages in one go
+        // and answers both requests. Request 1 fails.
+        let asks = |id: usize| Span { kind: "server", ..step(id, 1, 100.0 + id as f64, &[]) };
+        let hands_on = |id: usize| [step(id, 1, 105.0, &[(id - 10, 1)]), step(id, 2, 100.0 + id as f64, &[])];
+        let worker = [step(3, 1, 120.0, &[(11, 2), (12, 2)]), step(3, 2, 125.0, &[]), step(3, 3, 126.0, &[])];
+        let hears = [Span { status: "error", ..step(1, 2, 130.0, &[(3, 2)]) }, step(2, 2, 130.0, &[(3, 3)])];
+        let state = OtelState::default();
+        state.insert([&[asks(1), asks(2)][..], &hands_on(11), &hands_on(12), &worker, &hears].concat());
+        assert_eq!([1, 2].map(|t| BTreeSet::from_iter(traces_for(&state, t))), [[1, 3, 11], [2, 3, 12]].map(BTreeSet::from));
+        let lines: Vec<_> = state.recent(10).into_iter().map(|t| (t.trace_id, t.spans, t.error)).collect();
+        assert_eq!(lines, [(tid(2), 7, false), (tid(1), 7, true)]);
+    }
+
+    #[test]
     fn a_worker_that_was_there_before_the_request_keeps_what_it_led_to() {
         // Its trace needn't begin with the message: it can be a loop around all jobs, or a long poll told as a call.
         for kind in ["internal", "client", "server", "consumer"] {
@@ -1874,15 +1907,89 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn every_trace_is_in_the_list_whatever_reads_whatever() {
+    /// Throws a die with `n` sides, numbered from 0. Every run throws the same.
+    fn dice() -> impl FnMut(usize) -> usize {
         let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
-        let mut any = |n: usize| {
+        move |n| {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
             (seed >> 11) as usize % n
-        };
+        }
+    }
+
+    #[test]
+    fn a_request_shows_its_own_work_however_its_jobs_are_read() {
+        let mut any = dice();
+        for case in 0..150 {
+            // Requests whose jobs go through one to three queues. Whoever reads a queue takes up to `batch` messages at
+            // once, in a trace of its own. For each it asks up to three helpers, then hands it on. The last one answers.
+            let (requests, queues, batch) = (2 + any(6), 1 + case % 3, 1 + any(4));
+            let mut spans = Vec::new();
+            // What each trace led to. Answers don't count.
+            let mut led_to: Vec<Vec<usize>> = vec![vec![]; requests + 1];
+            // When a message was sent, for which request, and by which span.
+            let mut sent = Vec::new();
+            for id in 1..=requests {
+                let at = 100 + any(60);
+                spans.push(Span { kind: ["server", "internal"][any(2)], ..step(id, 1, at as f64, &[]) });
+                sent.push((at, id, (id, 1)));
+            }
+            for queue in 1..=queues {
+                let mut waiting = std::mem::take(&mut sent);
+                waiting.sort_unstable();
+                while !waiting.is_empty() {
+                    let mut at = waiting[0].0 + 1 + any(20);
+                    let count = waiting.iter().take(batch).take_while(|m| m.0 < at).count();
+                    let read: Vec<_> = waiting.drain(..count).collect();
+                    let job = led_to.len();
+                    led_to.push(vec![]);
+                    // The reader can have begun to wait long before.
+                    let links: Vec<_> = read.iter().map(|m| m.2).collect();
+                    spans.push(Span { kind: "consumer", ..step(job, 1, [at, 50][any(2)] as f64, &links) });
+                    for (i, (_, request, (from, _))) in read.into_iter().enumerate() {
+                        led_to[from].push(job);
+                        let id = 10 * (i + 1);
+                        for ask in 1..=any(4) {
+                            let helper = led_to.len();
+                            led_to.push(vec![]);
+                            led_to[job].push(helper);
+                            at += 1 + any(9);
+                            spans.extend([step(job, id + ask, at as f64, &[]), step(helper, 1, at as f64 + 2.0, &[(job, id + ask)])]);
+                            at += 6;
+                            spans.extend([step(helper, 2, at as f64 - 2.0, &[]), step(job, id + ask + 3, at as f64, &[(helper, 2)])]);
+                        }
+                        at += 1 + any(9);
+                        spans.push(step(job, id, at as f64, &[]));
+                        if queue < queues {
+                            sent.push((at, request, (job, id)));
+                        } else {
+                            spans.push(step(request, 2, at as f64 + 5.0, &[(job, id)]));
+                        }
+                    }
+                }
+            }
+            spans.sort_by_cached_key(|_| any(1000));
+            let state = OtelState::default();
+            state.insert(spans);
+            let shape = format!("{case}: {requests} requests, {queues} queues, {batch} at once");
+            assert_eq!(BTreeSet::from_iter(listed(&state, 100)), (1..=requests).collect(), "{shape}");
+            for id in 1..=requests {
+                let mut own = BTreeSet::new();
+                let mut todo = vec![id];
+                while let Some(t) = todo.pop() {
+                    if own.insert(t) {
+                        todo.extend(&led_to[t]);
+                    }
+                }
+                assert_eq!(BTreeSet::from_iter(traces_for(&state, id)), own, "{shape}, request {id}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_trace_is_in_the_list_whatever_reads_whatever() {
+        let mut any = dice();
         for case in 0..1000 {
             let traces = 4 + any(4);
             let mut spans = Vec::new();
@@ -1952,8 +2059,11 @@ pub(crate) mod tests {
         // Many requests are answered by one worker, or it hands each on to another one that answers.
         let one_answers_many = all.iter().map(|&t| server(t, &[1])).chain([linked(1, &all)]).collect();
         let others_answer = all.iter().flat_map(|&t| [server(t, &[t + N]), linked(t + N, &[1])]).chain([linked(1, &all)]).collect();
-        let shapes: [(Vec<Span>, usize, usize, usize); 3] =
-            [(one_asks_many, 1, 1, MAX_TRACES), (one_answers_many, 2, 100, 2), (others_answer, 2, 100, MAX_TRACES)];
+        // Many requests each queue a job, and one worker reads all the jobs in one go and answers.
+        let jobs: Vec<usize> = all.iter().map(|&t| t + N).collect();
+        let one_answers_jobs = all.iter().flat_map(|&t| [server(t, &[1]), linked(t + N, &[t])]).chain([linked(1, &jobs)]).collect();
+        let shapes: [(Vec<Span>, usize, usize, usize); 4] =
+            [(one_asks_many, 1, 1, MAX_TRACES), (one_answers_many, 2, 100, 2), (others_answer, 2, 100, MAX_TRACES), (one_answers_jobs, 2, 100, 3)];
         for (i, (spans, asked, lines, shown)) in shapes.into_iter().enumerate() {
             let state = OtelState::default();
             state.insert(spans);
@@ -1966,6 +2076,36 @@ pub(crate) mod tests {
             let took = worked() - begun;
             assert!(took < Duration::from_secs(3), "shape {i} took {took:?}");
         }
+    }
+
+    #[test]
+    fn jobs_handed_on_in_batches_dont_make_reading_slow() {
+        // 40 clients each queue 30 jobs, one after the other's answer. A worker reads ten at once and hands them on. The next
+        // one reads ten of those at once, from all batches of the first, and answers. Each batch has a trace of its own.
+        let mut spans = Vec::new();
+        for round in 1..=30 {
+            let (at, first, second) = (round as f64 * 100.0, round * 100, round * 100 + 10);
+            for batch in 0..4 {
+                let queued: Vec<_> = (0..40).filter(|c| c % 4 == batch).map(|c| (c + 1, 2 * round)).collect();
+                let handed_on: Vec<_> = (0..40).filter(|c| c / 10 == batch).map(|c| (first + c % 4, c + 2)).collect();
+                spans.extend([step(first + batch, 1, at + 10.0, &queued), step(second + batch, 1, at + 30.0, &handed_on)]);
+            }
+            for c in 0..40 {
+                spans.extend([step(c + 1, 2 * round, at, &[]), step(first + c % 4, c + 2, at + 20.0, &[])]);
+                spans.extend([step(second + c / 10, c + 2, at + 40.0, &[]), step(c + 1, 2 * round + 1, at + 50.0, &[(second + c / 10, c + 2)])]);
+            }
+        }
+        let state = OtelState::default();
+        state.insert(spans);
+        let begun = worked();
+        assert_ne!(state.revision(&[tid(1)]), 0);
+        assert_eq!(BTreeSet::from_iter(listed(&state, 100)), (1..=40).collect());
+        assert_eq!(state.trace(&tid(1)).unwrap().line, tid(1));
+        // In each round one batch of the first worker and, as that had jobs for them, all four of the second.
+        assert_eq!(BTreeSet::from_iter(traces_for(&state, 1)).len(), 1 + 30 * 5);
+        // A fraction of it, but this also runs on slow machines.
+        let took = worked() - begun;
+        assert!(took < Duration::from_secs(3), "{took:?}");
     }
 
     #[test]
