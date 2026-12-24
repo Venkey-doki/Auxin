@@ -1230,6 +1230,52 @@ describe("following a request's trace", () => {
     expect(spanIds("a")).toBeUndefined();
   });
 
+  it("a journey isn't over when its workspace is left before a long grace period has ended", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 40_000 });
+    http.disk = [[doc.path, serializeFlow(doc).text]];
+    const p = runFlow(doc.path, { wait: true });
+    await pass(100);
+    add(span(out("a").traceId!, "server"));
+    await pass(9900);
+    expect(out("a").journeyState).toBe("done");
+    const trace = out("a").traceId!;
+    await syncWorkspace("/other");
+    // Nobody reads this one, so nobody can say that all went well.
+    add(span(trace, "late", { service: "model", status: "error" }));
+    await pass(35_000);
+    const { journeys } = (await p)!;
+    await journeys[0].ended;
+    expect(journeys[0].stopped()).toBe(true);
+    await syncWorkspace(ROOT);
+    expect(out("a")).toMatchObject({ tracing: false, journeyState: "stopped" });
+  });
+
+  it("nor when it's left during the last read", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 10_000 });
+    http.disk = [[doc.path, serializeFlow(doc).text]];
+    const p = runFlow(doc.path, { wait: true });
+    await pass(9000);
+    expect(out("a").journeyState).toBe("done");
+    let answer: (spans: Span[]) => void = () => undefined;
+    vi.mocked(api.otelSpans).mockImplementation(() => new Promise((r) => (answer = r)));
+    await pass(1500);
+    const trace = out("a").traceId!;
+    await syncWorkspace("/other");
+    answer([span(trace, "late", { status: "error" })]);
+    const { journeys } = (await p)!;
+    expect(journeys[0].stopped()).toBe(true);
+  });
+
+  it("one that was read to its end stays so when you leave after that", async () => {
+    const doc = setup([step({ id: "a", url: "{{gw}}/jobs" })], { services: SERVICES, graceMs: 100 });
+    const p = runFlow(doc.path, { wait: true });
+    await pass(8000);
+    const { journeys } = (await p)!;
+    await syncWorkspace("/other");
+    await pass(5000);
+    expect(journeys[0].stopped()).toBe(false);
+  });
+
   it("a request sent while its workspace was closed gets its spans if you are back in time", async () => {
     http.handler = async () => {
       await sleep(3000);

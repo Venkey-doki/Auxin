@@ -331,12 +331,22 @@ function withSpanHops(trace: TraceResult, hops: Hop[]): TraceResult {
 const sameHops = (a: Pick<Hop, "alias" | "ms" | "ok">[], b: Pick<Hop, "alias" | "ms" | "ok">[]) =>
   a.length === b.length && a.every((h, i) => h.alias === b[i].alias && h.ms === b[i].ms && h.ok === b[i].ok);
 
+/** The last read of a request's spans can't be made, as its workspace isn't open any more: nobody saw how its work ended. */
+function endUnseen(f: Follow, root: string, key: string, reqId: string) {
+  if (!f.state) return;
+  f.state = "stopped";
+  if (sliceOf(root)?.responses[key]?.journeyState) patchOutcome(root, key, reqId, { journeyState: f.state });
+}
+
 /** Waits the grace period (late log lines), then matches lines (§5). */
 async function matchLogs(f: Follow, root: string, doc: FlowDoc, step: FlowStep, o: StepOutcome, requestBody: string, secretValues: string[], envName: string) {
   const key = rk(doc.path, step.id);
   await sleep(doc.graceMs);
   // Logs, services and spans on screen belong to the open workspace; a run left running elsewhere goes without a trace.
-  if (get().root !== root) return patchOutcome(root, key, o.reqId, { tracing: false });
+  if (get().root !== root) {
+    endUnseen(f, root, key, o.reqId);
+    return patchOutcome(root, key, o.reqId, { tracing: false });
+  }
   const s = useStore.getState();
   const services = selectServices(s);
   const flowIds = new Set(doc.services.map((f) => serviceIdFor(f.ref)));
@@ -384,8 +394,9 @@ async function matchLogs(f: Follow, root: string, doc: FlowDoc, step: FlowStep, 
   // Once its spans are no longer read (stopped, or quiet before a long grace period ended), more may have come since, so read once more.
   if (f.state && f.state !== "live" && o.traceId) {
     const read = await api.otelSpans([o.traceId]).catch(() => []);
+    if (get().root !== root) return endUnseen(f, root, key, o.reqId);
     const spans = mergeSpans(f.spans, read);
-    if (spans !== f.spans && get().root === root) addSpans(f, root, doc, key, o, spans);
+    if (spans !== f.spans) addSpans(f, root, doc, key, o, spans);
   }
 }
 
