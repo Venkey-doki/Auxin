@@ -498,8 +498,9 @@ pub fn read_shell_env() -> Vec<(String, String)> {
 mod tests {
     use super::*;
     use crate::otel::decode_starts;
-    use std::sync::Mutex as StdMutex;
+    use std::sync::{LockResult, Mutex as StdMutex, MutexGuard};
     use tauri::Listener;
+    use tauri::test::MockRuntime;
 
     fn group_alive(pid: u32) -> bool {
         unsafe { libc::kill(-(pid as i32), 0) == 0 }
@@ -507,14 +508,7 @@ mod tests {
 
     #[test]
     fn start_streams_output_and_stop_kills_whole_tree() {
-        let app = tauri::test::mock_app();
-        let manager = Arc::new(Manager::new(app.handle().clone()));
-        app.manage(manager.clone());
-
-        let lines: Arc<StdMutex<Vec<String>>> = Arc::default();
-        let sink = lines.clone();
-        app.listen("auxin://logs", move |e| sink.lock().unwrap().push(e.payload().to_string()));
-
+        let (_dir, manager, _otel, _port, lines) = with_receiver();
         // A parent that also forks a background child, like `npm run dev` -> node.
         let pid = manager
             .start(StartSpec {
@@ -530,10 +524,9 @@ mod tests {
             "double start must fail"
         );
 
-        thread::sleep(Duration::from_millis(800));
-        let got = lines.lock().unwrap().join("\n");
-        assert!(got.contains("hello-from-auxin"), "stdout streamed: {got}");
-        assert!(got.contains("custom-env-ok"), "custom env applied: {got}");
+        for line in ["hello-from-auxin", "custom-env-ok"] {
+            wait_until(line, || lines.lock().unwrap().contains(&(line.to_string(), "stdout".to_string())));
+        }
         assert!(group_alive(pid));
 
         manager.stop("svc").unwrap();
@@ -545,10 +538,22 @@ mod tests {
         assert!(!group_alive(pid), "background child survived stop");
     }
 
+    /// The text and stream of each line that services print.
+    #[derive(Debug)]
+    struct Lines(AppHandle<MockRuntime>, Arc<StdMutex<Vec<(String, String)>>>);
+
+    impl Lines {
+        fn lock(&self) -> LockResult<MutexGuard<'_, Vec<(String, String)>>> {
+            // An event that is sent while another one is can be kept back by Tauri until the next one that has a listener.
+            // After the last lines there would be none.
+            self.0.emit("auxin://logs", [(); 0]).unwrap();
+            self.1.lock()
+        }
+    }
+
     /// A manager that writes its helpers to a folder with spaces in its name, as macOS has. With a receiver
-    /// on a free port, and the text and stream of each line that its services print.
-    #[allow(clippy::type_complexity)]
-    fn with_receiver() -> (tempfile::TempDir, Arc<Manager<tauri::test::MockRuntime>>, Arc<OtelState>, u16, Arc<StdMutex<Vec<(String, String)>>>) {
+    /// on a free port, and what its services print.
+    fn with_receiver() -> (tempfile::TempDir, Arc<Manager<MockRuntime>>, Arc<OtelState>, u16, Lines) {
         let app = tauri::test::mock_app();
         let dir = tempfile::tempdir().unwrap();
         let mut manager = Manager::new(app.handle().clone());
@@ -557,8 +562,8 @@ mod tests {
         let (otel, port) = crate::otel::tests::start(&[0]);
         app.manage(manager.clone());
         app.manage(otel.clone());
-        let lines: Arc<StdMutex<Vec<(String, String)>>> = Arc::default();
-        let sink = lines.clone();
+        let lines = Lines(app.handle().clone(), Arc::default());
+        let sink = lines.1.clone();
         app.listen("auxin://logs", move |e| {
             let batch: Vec<serde_json::Value> = serde_json::from_str(e.payload()).unwrap();
             let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
@@ -762,7 +767,7 @@ mod tests {
     }
 
     /// Starts a service with the helper on another thread. Returns what gets the outcome.
-    fn start_with_helper(manager: &Arc<Manager<tauri::test::MockRuntime>>, id: &str, cwd: &Path) -> Receiver<Result<u32, String>> {
+    fn start_with_helper(manager: &Arc<Manager<MockRuntime>>, id: &str, cwd: &Path) -> Receiver<Result<u32, String>> {
         let (tell, told) = mpsc::channel();
         let (manager, spec) = (
             manager.clone(),
