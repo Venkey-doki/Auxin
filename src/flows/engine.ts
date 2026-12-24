@@ -8,7 +8,7 @@ import type { HttpBody, HttpRequest, HttpResponse, NetPolicy } from "../lib/api"
 import { evalCheck, extractValue, type CheckResult, type ResponseView } from "./eval";
 import { allSteps, isStep, type FlowItem, type FlowStep, type KV } from "./model";
 import { newTraceIds } from "./trace";
-import { resolve, SENSITIVE_KEY, type VarSources } from "./vars";
+import { isSecret, resolve, SENSITIVE_HEADER, SENSITIVE_KEY, type VarSources } from "./vars";
 
 /* ---------- building a request ---------- */
 
@@ -89,15 +89,18 @@ export function prepareRequest(step: FlowStep, src: VarSources, injectHeaders: b
   };
 }
 
+/** So that a value that begins with another one is hidden whole. */
+const longestFirst = (values: string[]) => values.sort((a, b) => b.length - a.length);
+
 /**
- * Replaces the values of the secrets a request used, and of token-like values
+ * Replaces the values of the secrets a request used, and of secret ones
  * extracted earlier (`accessToken`, `sessionId`…), also in their URL-encoded form.
  */
 export function mask(text: string, used: Iterable<string>, src: VarSources): string {
   const values = [...used].map((name) => src.secrets[name]);
-  for (const [k, v] of Object.entries(src.extra ?? {})) if (SENSITIVE_KEY.test(k) && v.length >= 4) values.push(v);
+  for (const [k, v] of Object.entries(src.extra ?? {})) if (isSecret(k, src) && v.length >= 4) values.push(v);
   let out = text;
-  for (const v of values) if (v) for (const form of new Set([v, encodeURIComponent(v)])) out = out.split(form).join(HIDDEN);
+  for (const v of longestFirst(values)) if (v) for (const form of new Set([v, encodeURIComponent(v)])) out = out.split(form).join(HIDDEN);
   return out;
 }
 
@@ -418,29 +421,34 @@ export function validateFlow(items: FlowItem[], ctx: ValidateContext): Issue[] {
 /** Run records keep at most this much of each request and response body. */
 export const RECORD_BODY_CAP = 64 * 1024;
 const HIDDEN = "••••••";
-const SENSITIVE_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)$/i;
 
-const maskAll = (text: string, secrets: string[]) => secrets.filter((v) => v.length >= 4).reduce((t, v) => t.split(v).join(HIDDEN), text);
+const maskAll = (text: string, hidden: string[]) => hidden.filter((v) => v.length >= 4).reduce((t, v) => t.split(v).join(HIDDEN), text);
 
-/** What a text from outside, such as a service's spans, may hold and a record must not show: secrets, and values extracted as a token. */
-export function hiddenValues(secrets: Record<string, string>, extracted: Record<string, string>): string[] {
-  const tokens = Object.entries(extracted).flatMap(([k, v]) => (SENSITIVE_KEY.test(k) ? [v] : []));
-  return [...Object.values(secrets), ...tokens].flatMap((v) => [v, encodeURIComponent(v)]);
+/** What a response or a service's spans may hold and a record must not show: secrets, and every value a run extracted as one. */
+export function hiddenValues(secrets: Record<string, string>, extracted: KV[]): string[] {
+  const tokens = extracted.flatMap(({ key, value }) => (isSecret(key, { secrets, extra: { [key]: value } }) ? [value] : []));
+  return longestFirst([...Object.values(secrets), ...tokens]).flatMap((v) => [v, encodeURIComponent(v)]);
 }
 
 export const redactText = (text: string, hidden: string[]) => maskAll(text, hidden);
 
-export function redactHeaders(headers: [string, string][], secrets: string[]): [string, string][] {
-  return headers.map(([k, v]) => [k, SENSITIVE_HEADER.test(k) ? HIDDEN : maskAll(v, secrets)]);
+export function redactHeaders(headers: [string, string][], hidden: string[]): [string, string][] {
+  return headers.map(([k, v]) => [k, SENSITIVE_HEADER.test(k) ? HIDDEN : maskAll(v, hidden)]);
 }
 
-/** Hides secret values and the values of token-like JSON keys, then caps the size. */
-export function redactBody(text: string | null | undefined, secrets: string[]): { body: string; truncated: boolean } | undefined {
+/** Hides the `hidden` values and those of token-like JSON keys, then caps the size. */
+export function redactBody(text: string | null | undefined, hidden: string[]): { body: string; truncated: boolean } | undefined {
   if (text == null || text === "") return undefined;
   let out = text;
   try {
     let changed = false;
     const scrub = (v: unknown): unknown => {
+      if (typeof v === "string") {
+        // Here and not only in the text, where a server may have written a character of it as an escape (\/ or \u002B).
+        const clean = maskAll(v, hidden);
+        changed ||= clean !== v;
+        return clean;
+      }
       if (Array.isArray(v)) return v.map(scrub);
       if (!v || typeof v !== "object") return v;
       return Object.fromEntries(
@@ -454,8 +462,8 @@ export function redactBody(text: string | null | undefined, secrets: string[]): 
     // Re-serialising can round long integers, so the original text is kept unless something was hidden.
     if (changed) out = JSON.stringify(clean, null, 2);
   } catch {
-    /* not JSON: secret values are still masked below */
+    /* not JSON: hidden values are still masked below */
   }
-  out = maskAll(out, secrets);
+  out = maskAll(out, hidden);
   return out.length > RECORD_BODY_CAP ? { body: out.slice(0, RECORD_BODY_CAP), truncated: true } : { body: out, truncated: false };
 }

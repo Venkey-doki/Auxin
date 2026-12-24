@@ -635,7 +635,9 @@ export async function runFlow(path: string, opts: RunOptions = {}): Promise<Fini
   // History includes each step's trace summary, so wait for the log lines, but not for work
   // that goes on after them. It has this run's own traces: a send made meanwhile must not leak in.
   await Promise.all([...follows.values()].map((f) => f.matched));
-  const hidden = hiddenValues(sliceOf(root)?.envs[env]?.secrets ?? {}, extra);
+  // All of them, because a later request can have replaced a token (`extra` has only the last one).
+  const extracted = [...outcomes.values()].flatMap((o) => o.extracted);
+  const hidden = hiddenValues(sliceOf(root)?.envs[env]?.secrets ?? {}, extracted);
   const final = steps.map((st) => {
     const o = outcomes.get(st.id);
     return o && { ...o, ...recordedTrace(follows.get(st.id), hidden) };
@@ -651,6 +653,7 @@ export async function runFlow(path: string, opts: RunOptions = {}): Promise<Fini
     status,
     final,
     branches,
+    hidden,
     replay?.runId,
   );
   // The flow may be running again by now. The history panel must still hear of this run's file.
@@ -799,8 +802,9 @@ export const harmlessGot = (c: CheckResult) => (/^(status|time)\b/.test(c.label)
 
 /**
  * `doc` is the flow the run used, so a mid-run edit can't misalign outcomes;
- * `outcomes` follows `allSteps(doc.steps)`. Bodies are kept redacted: secret
- * values and token-like JSON fields are hidden, and each body is capped.
+ * `outcomes` follows `allSteps(doc.steps)`. Requests and responses are kept
+ * redacted: the `hidden` values and token-like JSON fields don't show, and each
+ * body is capped.
  * Returns the record and where it was written, for spans that come later.
  */
 async function saveHistory(
@@ -814,9 +818,9 @@ async function saveHistory(
   status: FlowRunState["status"],
   outcomes: ((StepOutcome & ReturnType<typeof recordedTrace>) | undefined)[],
   branches: Record<string, "then" | "else">,
+  hidden: string[],
   replayOf?: string,
 ) {
-  const secrets = Object.values(sliceOf(root)?.envs[env]?.secrets ?? {});
   const rec: RunRecord = {
     version: 2,
     flow: doc.name,
@@ -831,19 +835,19 @@ async function saveHistory(
     branches,
     steps: allSteps(doc.steps).map((st, i) => {
       const o = outcomes[i];
-      const reqBody = o?.res || o?.state === "error" ? redactBody(o?.body ?? requestBodyText(st), secrets) : undefined;
-      const resBody = redactBody(o?.res?.bodyText, secrets);
+      const reqBody = o?.res || o?.state === "error" ? redactBody(o?.body ?? requestBodyText(st), hidden) : undefined;
+      const resBody = redactBody(o?.res?.bodyText, hidden);
       return {
         id: st.id,
         name: st.name,
         method: st.method,
-        url: o?.url ?? st.url,
+        url: redactText(o?.url ?? st.url, hidden),
         state: o?.state ?? "skipped",
         status: o?.res?.status,
         ms: o?.res?.totalMs,
         tries: o?.tries,
         attempts: o?.attempts,
-        error: o?.error,
+        error: o?.error && redactText(o.error, hidden),
         // Only status/time readings are kept; other "got" values can be tokens.
         checks: (o?.checks ?? []).map((c) => ({ label: c.label, ok: c.ok, got: harmlessGot(c) })),
         // Names only: values can be tokens returned by a login call.
@@ -851,13 +855,13 @@ async function saveHistory(
         hops: o?.hops ?? [],
         journey: o?.journey,
         ...(o && o.state !== "queued" && o.state !== "skipped" && o.state !== "cancelled"
-          ? { request: { headers: redactHeaders(o.headers, secrets), ...(reqBody ? { body: reqBody.body, truncated: reqBody.truncated } : {}) } }
+          ? { request: { headers: redactHeaders(o.headers, hidden), ...(reqBody ? { body: reqBody.body, truncated: reqBody.truncated } : {}) } }
           : {}),
         ...(o?.res
           ? {
               response: {
                 status: o.res.status,
-                headers: redactHeaders(o.res.headers, secrets),
+                headers: redactHeaders(o.res.headers, hidden),
                 ...(resBody ? { body: resBody.body, truncated: resBody.truncated || o.res.truncated } : {}),
               },
             }

@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { HttpRequest, HttpResponse } from "../lib/api";
-import { PARALLEL_LIMIT, prepareRequest, redactBody, redactHeaders, runHttpStep, runItems, validateFlow, type ValidateContext } from "./engine";
+import {
+  hiddenValues,
+  mask,
+  PARALLEL_LIMIT,
+  prepareRequest,
+  redactBody,
+  redactHeaders,
+  runHttpStep,
+  runItems,
+  validateFlow,
+  type ValidateContext,
+} from "./engine";
 import {
   allSteps,
   blankBlock,
@@ -314,6 +325,34 @@ describe("redaction", () => {
     expect(redactBody('{"id":12345678901234567890}', [])!.body).toBe('{"id":12345678901234567890}');
     expect(redactBody("Bearer s3cret-value", ["s3cret-value"])!.body).toBe("Bearer ••••••");
     expect(redactBody("x".repeat(70_000), [])!.truncated).toBe(true);
+  });
+
+  it.each([
+    ["PHP", String.raw`{"value":"ab\/cd+ef=="}`],
+    [".NET", String.raw`{"value":"ab/cd\u002Bef=="}`],
+  ])("hides a token in JSON however %s writes its characters", (_, body) => {
+    expect(JSON.parse(body)).toEqual({ value: "ab/cd+ef==" });
+    expect(JSON.parse(redactBody(body, ["ab/cd+ef=="])!.body)).toEqual({ value: "••••••" });
+  });
+
+  it("knows what is secret by the same rule for a request and for a record", () => {
+    const secrets = { pin: "1234-old" };
+    const extracted = { accessToken: "tok/1", pin: "rotated", jobId: "job-42" };
+    const text = "1234-old tok/1 tok%2F1 rotated job-42";
+    const hidden = "•••••• •••••• •••••• •••••• job-42";
+    expect(mask(text, ["pin"], { secrets, extra: extracted, vars: {}, serviceUrls: {} })).toBe(hidden);
+    const rows = Object.entries(extracted).map(([key, value]) => ({ key, value }));
+    expect(redactBody(text, hiddenValues(secrets, rows))!.body).toBe(hidden);
+  });
+
+  it("leaves nothing of a value that begins with another one", () => {
+    const extracted = [
+      { key: "sessionId", value: "s-1234" },
+      { key: "sessionCookie", value: "s-1234.signature" },
+    ];
+    expect(redactBody("s-1234.signature", hiddenValues({}, extracted))!.body).toBe("••••••");
+    const extra = Object.fromEntries(extracted.map((e) => [e.key, e.value]));
+    expect(mask("s-1234.signature", [], { secrets: {}, extra, vars: {}, serviceUrls: {} })).toBe("••••••");
   });
 
   it("hides credential headers whatever their value", () => {
