@@ -56,6 +56,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("says where a service is, also one that is the workspace's own folder", () => {
+  act(() => useStore.setState({ detected: [service("api"), { ...service("w"), id: "/w", path: "/w" }] }));
+  const titleOf = (name: string) => [...host.querySelectorAll<HTMLElement>("[title]")].find((el) => el.textContent.startsWith(name))?.title;
+  expect([titleOf("api"), titleOf("w")]).toEqual(["api", "The workspace folder"]);
+});
+
 describe("a server seen in traces, on the Map screen", () => {
   beforeEach(() => act(() => recordObserved("/w", [{ from: "api", to: node.key, source: "otel", detail: "api used redis", node }])));
 

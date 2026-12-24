@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Popover } from "../components/Popover";
 import { Button, CheckBox, cx, IconButton, inputClass, MenuItem, MenuLabel } from "../components/ui";
 import type { Service } from "../lib/types";
-import { SERVICE_COLORS } from "../lib/util";
+import { folderName, SERVICE_COLORS } from "../lib/util";
 import { EdgePanel, toGraphEdge } from "../map/EdgePanel";
 import { autoLayout, GraphCanvas, graphEdgeId, type EdgeRun, type GraphNode, type NodeRun } from "../map/GraphCanvas";
 import { edgeKey, keepEdge, kindTo, removeEdge, serviceKey } from "../map/model";
@@ -42,7 +42,7 @@ export function ServiceMap({ doc, openId, height, setHeight }: { doc: FlowDoc; o
         const service = services.find((s) => s.id === serviceIdFor(f.ref));
         const port = service ? (runtime[service.id]?.port ?? service.portHint ?? undefined) : undefined;
         const running = !!service && runtime[service.id]?.status === "running";
-        const folder = f.ref === "." ? "The workspace folder" : f.ref;
+        const folder = folderName(f.ref);
         return {
           id: f.alias,
           label: f.alias,

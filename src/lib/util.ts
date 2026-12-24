@@ -133,6 +133,9 @@ export function folderAt(root: string, key: string): string {
   return isAbsolute(key) ? key : joinPath(root, key);
 }
 
+/** The same for people to read. */
+export const folderName = (key: string) => (key === "." ? "The workspace folder" : key);
+
 export const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
 export const isWindows = typeof navigator !== "undefined" && /^Win/i.test(navigator.platform);
 /** What comes before a shortcut's key. */

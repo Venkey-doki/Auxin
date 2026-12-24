@@ -15,7 +15,7 @@
         "type": "object",
         "required": ["ref"],
         "properties": {
-          "ref": { "type": "string", "description": "The service's folder, relative to the workspace." },
+          "ref": { "type": "string", "description": "The service's folder, relative to the workspace. \".\" is the workspace's own folder." },
           "alias": { "type": "string" },
           "x": { "type": "number" },
           "y": { "type": "number" }

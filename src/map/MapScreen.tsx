@@ -26,6 +26,7 @@ import { Popover } from "../components/Popover";
 import { Button, cx, IconButton, inputClass, MenuLabel, Switch, TopBar } from "../components/ui";
 import { slugify } from "../flows/model";
 import { useFlows } from "../flows/store";
+import { folderName } from "../lib/util";
 import { useStore } from "../state/store";
 import { EdgePanel, SOURCE_LABEL, toGraphEdge } from "./EdgePanel";
 import { autoLayout, GraphCanvas, type GraphNode } from "./GraphCanvas";
@@ -68,7 +69,7 @@ export function MapScreen() {
           lang: n.service?.kind,
           color: n.service?.color,
           tag: n.service && !running ? { text: "stopped" } : n.manual && !n.service ? { text: "added by you" } : undefined,
-          title: n.service ? n.key : `${KIND_LABEL[n.kind]}${n.evidence[0] ? ` · ${SOURCE_LABEL[n.evidence[0].source]}` : ""}`,
+          title: n.service ? folderName(n.key) : `${KIND_LABEL[n.kind]}${n.evidence[0] ? ` · ${SOURCE_LABEL[n.evidence[0].source]}` : ""}`,
           ...[n.key, ...(n.savedAs ?? [])].map((key) => file.positions[key]).find(Boolean),
         };
       }),
