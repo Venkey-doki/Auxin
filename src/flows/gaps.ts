@@ -284,7 +284,7 @@ const SWITCH = `# and turn on "Send OpenTelemetry traces to Auxin", then start i
  */
 const OTEL: Record<Language, string> = {
   node: `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node @opentelemetry/instrumentation
-# then, in the service's settings in Auxin, add this variable
+# then, in its settings in Auxin, add this variable
 NODE_OPTIONS=--require @opentelemetry/auto-instrumentations-node/register
 # with "type": "module" in package.json, or .mjs files, also put this at its end, after a space
 --experimental-loader=@opentelemetry/instrumentation/hook.mjs
@@ -293,7 +293,7 @@ process.once("SIGTERM", () => setTimeout(process.exit, 1000));
 ${SWITCH}`,
   python: `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 opentelemetry-bootstrap -a install
-# then, in the service's settings in Auxin, put this before its start command
+# then, in its settings in Auxin, put this before its start command
 opentelemetry-instrument
 # add this variable, or its log loses the lines of Flask and Celery
 OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
@@ -304,17 +304,20 @@ const setInShell = (name: string, value: string) => `export ${name}="${value}"`;
 /** Windows opens a terminal with PowerShell. It has no `export`, and cmd doesn't understand this line. */
 const setInPowerShell = (name: string, value: string) => `$env:${name} = "${value}" # in PowerShell`;
 
-/** The same for a service that `auxin run` started: of its settings in Auxin it gets only where to send traces. */
+/**
+ * The same for a service that `auxin run` started: of its settings in Auxin it gets only where to send traces.
+ * No comment has an apostrophe: zsh runs a pasted comment as a command, and would wait for the closing quote.
+ */
 const OTEL_OUTSIDE: Record<Language, (set: typeof setInShell) => string> = {
   node: (set) => `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node @opentelemetry/instrumentation
-# in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
+# in its settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
 # then, in its terminal, set this variable and start it again with auxin run
 ${set("NODE_OPTIONS", "--require @opentelemetry/auto-instrumentations-node/register")}
 # with "type": "module" in package.json, or .mjs files, also put this inside the quotes, after a space
 --experimental-loader=@opentelemetry/instrumentation/hook.mjs`,
   python: (set) => `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 opentelemetry-bootstrap -a install
-# in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
+# in its settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
 # then, in its terminal, set this variable, or its output loses the lines of Flask and Celery
 ${set("OTEL_PYTHON_DISABLED_INSTRUMENTATIONS", "logging")}
 # and start it again with this before its own command

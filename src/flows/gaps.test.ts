@@ -526,7 +526,7 @@ describe("a call to a service without OpenTelemetry", () => {
     const lines = (kind: string) => gapsOf([call()], { billing: "none" }, { ...known, kinds: { billing: kind } })[0].snippet;
     expect(lines("node")).toBe(
       `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node @opentelemetry/instrumentation
-# then, in the service's settings in Auxin, add this variable
+# then, in its settings in Auxin, add this variable
 NODE_OPTIONS=--require @opentelemetry/auto-instrumentations-node/register
 # with "type": "module" in package.json, or .mjs files, also put this at its end, after a space
 --experimental-loader=@opentelemetry/instrumentation/hook.mjs
@@ -539,7 +539,7 @@ process.once("SIGTERM", () => setTimeout(process.exit, 1000));
     expect(lines("python")).toBe(
       `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 opentelemetry-bootstrap -a install
-# then, in the service's settings in Auxin, put this before its start command
+# then, in its settings in Auxin, put this before its start command
 opentelemetry-instrument
 # add this variable, or its log loses the lines of Flask and Celery
 OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
@@ -552,7 +552,7 @@ OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=logging
     const lines = (kind: string) => gapsOf([call()], { billing: "none" }, { ...known, kinds: { billing: kind }, outside: ["billing"] })[0].snippet;
     expect(lines("node")).toBe(
       `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node @opentelemetry/instrumentation
-# in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
+# in its settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
 # then, in its terminal, set this variable and start it again with auxin run
 export NODE_OPTIONS="--require @opentelemetry/auto-instrumentations-node/register"
 # with "type": "module" in package.json, or .mjs files, also put this inside the quotes, after a space
@@ -561,13 +561,21 @@ export NODE_OPTIONS="--require @opentelemetry/auto-instrumentations-node/registe
     expect(lines("python")).toBe(
       `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 opentelemetry-bootstrap -a install
-# in the service's settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
+# in its settings in Auxin, turn on "Send OpenTelemetry traces to Auxin"
 # then, in its terminal, set this variable, or its output loses the lines of Flask and Celery
 export OTEL_PYTHON_DISABLED_INSTRUMENTATIONS="logging"
 # and start it again with this before its own command
 auxin run -- opentelemetry-instrument`,
     );
     expect(lines("go")).toBeUndefined();
+  });
+
+  it("has no lone quote that keeps a terminal waiting, since zsh takes a pasted comment for a command", () => {
+    for (const kind of ["node", "python"])
+      for (const outside of [[], ["billing"]]) {
+        const lines = gapsOf([call()], { billing: "none" }, { ...known, kinds: { billing: kind }, outside })[0].snippet!.split("\n");
+        for (const line of lines) expect([...line.matchAll(/'/g)].length % 2, line).toBe(0);
+      }
   });
 
   it("sets the variable as PowerShell does on Windows, which has no export", () => {
