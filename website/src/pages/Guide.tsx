@@ -52,8 +52,8 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
           line.
         </p>
         <p>
-          <B>Running now</B> (<K>⌘0</K>) shows every running service side by side. <B>Stop all</B> at the bottom of the sidebar stops everything, and quitting
-          Auxin stops every process it started.
+          <B>Running now</B> (<K>⌘0</K>) shows every running service side by side. <B>Stop all</B> at the bottom of the sidebar stops everything, and so does
+          quitting Auxin, along with what a service left running when it ended. Only daemons and containers that detach go on.
         </p>
       </>
     ),

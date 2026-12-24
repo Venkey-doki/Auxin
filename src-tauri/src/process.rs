@@ -76,6 +76,8 @@ struct Running {
 
 pub struct Manager<R: Runtime = Wry> {
     procs: Mutex<HashMap<String, Running>>,
+    /// What services have left running that ended by themselves. Auxin lets it be until it quits.
+    left: Mutex<Vec<Running>>,
     /// Nothing may start any more: nobody would stop it.
     closing: AtomicBool,
     log_tx: Sender<LogLine>,
@@ -98,7 +100,7 @@ impl<R: Runtime> Manager<R> {
             shell_env();
         });
         let helpers = app.path().app_data_dir().ok().map(|d| d.join("helpers"));
-        Self { procs: Mutex::new(HashMap::new()), closing: AtomicBool::new(false), log_tx, app, helpers }
+        Self { procs: Mutex::default(), left: Mutex::default(), closing: AtomicBool::new(false), log_tx, app, helpers }
     }
 
     /// What makes a service's programs load the start helpers. Nothing while the receiver is off. It gets both,
@@ -212,17 +214,26 @@ impl<R: Runtime> Manager<R> {
         let id = spec.id.clone();
         thread::spawn(move || {
             let status = child.wait();
+            let manager = app.state::<Arc<Manager<R>>>();
             // A shell ends as soon as it's told to, while what it started may still be cleaning up. Until that is over,
             // it's stopping, so that it gets the time for it and is killed if it doesn't end. One that can't even be
             // killed doesn't keep it so for ever.
             let limit = Instant::now() + KILL_AFTER + Duration::from_secs(1);
-            while stop_requested.load(Ordering::SeqCst) && group_remains(pid) && Instant::now() < limit {
+            let stopped = loop {
+                let mut procs = manager.procs.lock().unwrap();
+                let (stopped, remains) = (stop_requested.load(Ordering::SeqCst), group_remains(pid));
+                if !(stopped && remains && Instant::now() < limit) {
+                    // Under the same lock, so that quitting finds it in one place or the other.
+                    if let Some(ended) = procs.remove(&id).filter(|_| remains) {
+                        manager.left.lock().unwrap().push(Running { input: None, ..ended });
+                    }
+                    break stopped;
+                }
+                drop(procs);
                 thread::sleep(Duration::from_millis(50));
-            }
-            let manager = app.state::<Arc<Manager<R>>>();
-            manager.procs.lock().unwrap().remove(&id);
+            };
             let code = status.as_ref().ok().and_then(|s| s.code());
-            let state = if stop_requested.load(Ordering::SeqCst) {
+            let state = if stopped {
                 "stopped"
             } else if code == Some(0) {
                 "exited"
@@ -236,6 +247,14 @@ impl<R: Runtime> Manager<R> {
             };
             manager.note(&id, note);
             manager.emit_status(&id, state, None, code);
+
+            // Once all of it has ended, the system can give its id to another program, which isn't Auxin's to end.
+            while is_left(pid) {
+                thread::sleep(Duration::from_secs(1));
+            }
+            manager.left.lock().unwrap().retain(|r| r.pid != pid);
+            // Until here, as Windows keeps the id only for as long as somebody holds on to the process.
+            drop(child);
         });
         Ok(pid)
     }
@@ -283,28 +302,28 @@ impl<R: Runtime> Manager<R> {
         self.procs.lock().unwrap().iter().map(|(k, r)| (k.clone(), r.pid)).collect()
     }
 
+    /// Every process group that Auxin has to end when it quits, and whether it was told to stop.
+    fn groups(&self) -> Vec<(u32, Arc<AtomicBool>)> {
+        let procs = self.procs.lock().unwrap();
+        let left = self.left.lock().unwrap();
+        procs.values().chain(left.iter().filter(|r| is_left(r.pid))).map(|r| (r.pid, r.stop_requested.clone())).collect()
+    }
+
     /// Called on app exit: SIGTERM every group, give them a moment, then SIGKILL.
     pub fn shutdown_all(&self) {
-        let pids: Vec<(u32, bool)> = {
-            let procs = self.procs.lock().unwrap();
-            self.closing.store(true, Ordering::SeqCst);
-            procs.values().map(|r| (r.pid, r.stop_requested.swap(true, Ordering::SeqCst))).collect()
-        };
-        if pids.is_empty() {
-            return;
-        }
-        for &(pid, was_asked) in &pids {
-            if !was_asked {
+        self.closing.store(true, Ordering::SeqCst);
+        for (pid, stop_requested) in self.groups() {
+            if !stop_requested.swap(true, Ordering::SeqCst) {
                 terminate_group(pid);
             }
         }
         #[cfg(windows)]
         self.end_input(|_| true);
         let deadline = Instant::now() + Duration::from_millis(2500);
-        while Instant::now() < deadline && !self.procs.lock().unwrap().is_empty() {
+        while Instant::now() < deadline && !self.groups().is_empty() {
             thread::sleep(Duration::from_millis(100));
         }
-        for (pid, _) in pids {
+        for (pid, _) in self.groups() {
             kill_group(pid);
         }
     }
@@ -421,6 +440,12 @@ fn group_remains(pid: u32) -> bool {
 #[cfg(windows)]
 fn group_remains(pid: u32) -> bool {
     job::remains(pid)
+}
+
+/// Whether anything is left of a service whose first process has ended. A process with the group's id means that the
+/// system has given the id to another program: it doesn't as long as any of the group is there.
+fn is_left(pid: u32) -> bool {
+    group_remains(pid) && !is_running(pid)
 }
 
 #[cfg(windows)]
@@ -1162,6 +1187,65 @@ mod tests {
         assert_eq!(std::fs::read_to_string(on_quit).unwrap(), "ready\ncleaned up\n");
     }
 
+    #[test]
+    fn quitting_ends_what_finished_services_left_running() {
+        let app = tauri::test::mock_app();
+        let manager = Arc::new(Manager::new(app.handle().clone()));
+        app.manage(manager.clone());
+        let folder = tempfile::tempdir().unwrap();
+        let said = |log: &str| std::fs::read_to_string(folder.path().join(log)).unwrap_or_default();
+        // One of two programs fails, and with it the shell. The other goes on.
+        let start = |log: &str, on_stop: &str| {
+            let left = format!(r#"sh -c 'sleep 30 & trap "{on_stop}" TERM; echo ready >> {log}; wait; wait'"#);
+            let command = format!("{left} & until [ -s {log} ]; do sleep 0.05; done; exit 1");
+            let pid = manager.start(StartSpec { id: "s".into(), command, cwd: folder.path().to_string_lossy().into(), ..Default::default() }).unwrap();
+            wait_until("end", || manager.running().is_empty());
+            pid
+        };
+        let tidy = |log: &str| format!("echo told >> {log}; sleep 1; echo cleaned up >> {log}; exit");
+        let left = [start("first", &tidy("first")), start("second", &tidy("second")), start("deaf", "")];
+
+        // They have finished as far as Auxin goes, and it lets them be.
+        assert_eq!(manager.stop("s"), Err("not running".into()));
+        thread::sleep(Duration::from_millis(1500));
+        assert!(left.iter().all(|&pid| group_remains(pid)));
+        assert_eq!([said("first"), said("second")], ["ready\n"; 2]);
+
+        // A signal, and Quit while that goes on.
+        thread::scope(|s| {
+            s.spawn(|| manager.shutdown_all());
+            thread::sleep(Duration::from_millis(200));
+            s.spawn(|| manager.shutdown_all());
+        });
+        assert_eq!([said("first"), said("second")], ["ready\ntold\ncleaned up\n"; 2]);
+        wait_until("end of all", || !left.iter().any(|&pid| group_remains(pid)));
+    }
+
+    #[test]
+    fn quitting_leaves_other_programs_alone() {
+        use std::os::unix::process::CommandExt;
+        let app = tauri::test::mock_app();
+        let manager = Arc::new(Manager::new(app.handle().clone()));
+        app.manage(manager.clone());
+        let pid = manager.start(StartSpec { id: "s".into(), command: "sleep 2 & exit".into(), cwd: "/".into(), ..Default::default() }).unwrap();
+        wait_until("end", || manager.running().is_empty());
+        assert!(group_remains(pid) && manager.left.lock().unwrap().len() == 1);
+        // Once a group has ended, the system can give its id to another.
+        wait_until("end of what was left", || !group_remains(pid));
+        let ended = Instant::now();
+        wait_until("its id to be forgotten", || manager.left.lock().unwrap().is_empty());
+        assert!(ended.elapsed() < Duration::from_secs(3));
+
+        // Even if that comes before Auxin has looked again.
+        let mut other = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        manager.left.lock().unwrap().push(Running { pid: other.id(), input: None, stop_requested: Arc::default() });
+        manager.shutdown_all();
+        thread::sleep(Duration::from_millis(100));
+        assert!(other.try_wait().unwrap().is_none());
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
+
     /// Not a test of its own, but the app that the one below starts in a terminal.
     #[test]
     #[ignore = "the test below starts it"]
@@ -1362,6 +1446,35 @@ mod on_windows {
         let pid = auxin.start_service("deaf");
         auxin.manager.shutdown_all();
         wait_until("end", || !is_running(pid));
+    }
+
+    /// Not a test by itself either, but a service that starts the one above and ends. (What `start /b` starts would do too,
+    /// but it's deaf to a Ctrl-C.)
+    #[test]
+    fn wrapper() {
+        if std::env::var_os("AUXIN_TEST_WRAPPER").is_some() {
+            let mut service = Command::new(std::env::current_exe().unwrap());
+            let _ = service.args(["--exact", "process::on_windows::service", "--nocapture"]).spawn();
+        }
+    }
+
+    #[test]
+    fn quitting_ends_what_finished_services_left_running() {
+        let auxin = Auxin::open();
+        let command = format!("\"{}\" --exact process::on_windows::wrapper", std::env::current_exe().unwrap().display());
+        let left = ["tidy", "deaf"].map(|kind| {
+            let env = [("AUXIN_TEST_WRAPPER", "1"), ("AUXIN_TEST_SERVICE", kind)].map(|(k, v)| (k.to_string(), v.to_string())).to_vec();
+            auxin.start(&command, StartSpec { env, ..Default::default() });
+            let pid: u32 = auxin.line(&format!("{kind} ")).parse().unwrap();
+            wait_until("end", || auxin.manager.running().is_empty());
+            pid
+        });
+        // It has finished as far as Auxin goes, which lets the rest be.
+        assert_eq!(auxin.manager.stop("s"), Err("not running".into()));
+        assert!(left.iter().all(|&pid| is_running(pid)));
+        auxin.manager.shutdown_all();
+        auxin.line("cleaned up");
+        wait_until("end of all", || !left.iter().any(|&pid| is_running(pid)));
     }
 
     #[test]

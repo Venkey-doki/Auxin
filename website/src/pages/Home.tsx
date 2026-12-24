@@ -571,7 +571,7 @@ function Local() {
     ],
     ["Your work is files in your repo.", "Flows, environments and the service map live in .auxin/, ready to commit and share."],
     ["Secrets stay out of git.", "They go to *.secret.json files that Auxin adds to .gitignore."],
-    ["Nothing outlives it.", "Quitting Auxin stops every process it started."],
+    ["No orphans.", "Quitting Auxin stops every service and what it left running. Only daemons and containers that detach go on."],
   ];
   return (
     <section

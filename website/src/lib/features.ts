@@ -81,7 +81,7 @@ export const AREAS: FeatureArea[] = [
           { name: "State on a stamp", body: "Starting, Running, Crashed, Exited or Stopped, shown by shape as well as colour." },
           {
             name: "No orphans",
-            body: "Each service runs in its own process group. Stop ends the whole tree, politely and then by force after five seconds, and quitting Auxin stops everything it started.",
+            body: "Each service runs in its own process group. Stop ends the whole tree, politely and then by force after five seconds, and quitting Auxin stops every service and what it left running. Only daemons and containers that detach go on.",
           },
         ],
       },
