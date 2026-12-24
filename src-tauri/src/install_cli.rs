@@ -31,7 +31,8 @@ pub fn install(own: &Path, data: &Path, home: &Path, path: &OsStr) -> Result<Str
     let fix = if cfg!(windows) {
         "Search for \"Edit environment variables for your account\" in the Start menu, and add the folder to Path there."
     } else {
-        "Add this line at the end of your shell's startup file, for example ~/.zshrc:\n\nexport PATH=\"$HOME/.local/bin:$PATH\""
+        let example = if cfg!(target_os = "macos") { "~/.zshrc" } else { "~/.bashrc" };
+        &format!("Add this line at the end of your shell's startup file, for example {example}:\n\nexport PATH=\"$HOME/.local/bin:$PATH\"")
     };
     Ok(format!("It's installed, but {problem}\n\n{fix}\n\nThen open a new terminal and type auxin."))
 }
@@ -230,6 +231,8 @@ mod tests {
         let said = computer.install(&["usr/bin"]).unwrap();
         assert!(said.starts_with(&format!("It's installed, but your terminal won't find it, because {folder} isn't on your PATH.")), "{said}");
         assert_eq!(said.contains("export PATH=\"$HOME/.local/bin:$PATH\""), !cfg!(windows), "{said}");
+        // The one of the shell that people have there unless they chose another.
+        assert_eq!(said.contains("for example ~/.bashrc:"), cfg!(target_os = "linux"), "{said}");
     }
 
     #[test]
