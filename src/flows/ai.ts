@@ -2,11 +2,11 @@
  * What an AI SDK says about a span: which agent, model or tool it was, how many tokens it
  * took, what went in and what came out.
  *
- * SDKs name these things in three styles: Langfuse's, OpenTelemetry's GenAI names and
- * OpenInference's. A span can carry several, so every lookup lists them in that order of
- * trust. Pydantic AI adds a few of its own to GenAI's. The GenAI names still change between
- * releases; everything Auxin knows about any of them belongs in this file, checked against what
- * real SDKs sent (fixtures/ai).
+ * SDKs name these things in four styles: Langfuse's, OpenTelemetry's GenAI names,
+ * OpenInference's, and those the AI SDK (npm "ai") had before version 7. A span can carry
+ * several, so every lookup lists them in that order of trust. Pydantic AI adds a few of its own
+ * to GenAI's. The GenAI names still change between releases; everything Auxin knows about any of
+ * them belongs in this file, checked against what real SDKs sent (fixtures/ai).
  *
  * `input` and `output` are whole prompts and answers. Keep them on screen only: never in a
  * step's text, which run history saves.
@@ -51,6 +51,16 @@ const ROLES = new Map<string, AiInfo["role"]>([
   ["completion", "model"],
 ]);
 
+/**
+ * ai.operationId, before version 7 of the AI SDK. Its model calls aren't here, because they name their model as GenAI
+ * does. Version 7 calls the first four an agent too, also without tools or a name.
+ */
+const AI_SDK_ROLES: [RegExp, AiInfo["role"]][] = [
+  [/^ai\.(generate|stream)(Text|Object)$/, "agent"],
+  [/^ai\.embed(Many)?(\.doEmbed)?$/, "embedding"],
+  [/^ai\.toolCall$/, "tool"],
+];
+
 /** What the span says about AI, or null for any other span. */
 export function aiInfo(s: Span): AiInfo | null {
   const read = reader(s);
@@ -62,12 +72,15 @@ export function aiInfo(s: Span): AiInfo | null {
   const info: AiInfo = {
     role,
     name: nameOf(s, role, read),
-    model: read("langfuse.observation.model.name", "gen_ai.request.model", "gen_ai.response.model", "llm.model_name", "embedding.model_name"),
-    provider: providerOf(read("gen_ai.provider.name", "gen_ai.system", "llm.provider", "llm.system")),
-    inputTokens: tokens(usage, "input", "prompt_tokens") ?? number(read("gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens", "llm.token_count.prompt")),
+    model: read("langfuse.observation.model.name", "gen_ai.request.model", "gen_ai.response.model", "llm.model_name", "embedding.model_name", "ai.model.id"),
+    provider: providerOf(read("gen_ai.provider.name", "gen_ai.system", "llm.provider", "llm.system", "ai.model.provider")),
+    // Versions 4 and 5 of the AI SDK also have "ai.usage.promptTokens", which for an agent can be its last answer's only.
+    inputTokens:
+      tokens(usage, "input", "prompt_tokens") ??
+      number(read("gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens", "llm.token_count.prompt", "ai.usage.inputTokens", "ai.usage.tokens")),
     outputTokens:
       tokens(usage, "output", "completion_tokens") ??
-      number(read("gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens", "llm.token_count.completion")),
+      number(read("gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens", "llm.token_count.completion", "ai.usage.outputTokens")),
     costUsd: sum(cost.filter(([k]) => k === "total")) ?? sum(cost) ?? number(read("llm.cost.total", "operation.cost")),
     input:
       read(
@@ -78,6 +91,11 @@ export function aiInfo(s: Span): AiInfo | null {
         "pydantic_ai.all_messages",
         "tool_arguments",
         "input.value",
+        "ai.prompt.messages",
+        "ai.prompt",
+        "ai.toolCall.args",
+        "ai.value",
+        "ai.values",
       ) ?? told.input,
     output:
       read(
@@ -88,9 +106,14 @@ export function aiInfo(s: Span): AiInfo | null {
         "final_result",
         "tool_response",
         "output.value",
-      ) ?? told.output,
+        "ai.toolCall.result",
+        "ai.embedding",
+        "ai.embeddings",
+      ) ??
+      // What the model wrote, and which tools it asked for.
+      (["ai.response.text", "ai.response.toolCalls", "ai.response.object"].flatMap((name) => read(name) ?? []).join("\n") || told.output),
     // A list, sent as [stop] or ["stop"].
-    finishReason: read("gen_ai.response.finish_reasons", "llm.finish_reason")?.replace(/[[\]"]/g, "") || undefined,
+    finishReason: read("gen_ai.response.finish_reasons", "llm.finish_reason", "ai.response.finishReason")?.replace(/[[\]"]/g, "") || undefined,
     conversationId: read("gen_ai.conversation.id", "session.id"),
   };
   return Object.fromEntries(Object.entries(info).filter(([, v]) => v !== undefined)) as unknown as AiInfo;
@@ -171,10 +194,17 @@ export function contentOf({ attributes, events = [] }: Span): Set<string> {
 /** The AI SDK's span around each round of an agent ("step 1"). It only groups what's inside. */
 export const isAgentRound = (read: Read) => read("gen_ai.operation.name") === "agent_step";
 
+/**
+ * A tool that the AI SDK ran, before version 7. While an answer streams in, it does so inside the model call
+ * that asked for the tool.
+ */
+export const isAiSdkTool = (read: Read) => !!read("ai.toolCall.name");
+
 function roleOf(read: Read): AiInfo["role"] | undefined {
   const operation = read("gen_ai.operation.name");
   const said = [read("langfuse.observation.type"), operation, read("openinference.span.kind"), read("llm.request.type")];
-  const role = said.map((x) => ROLES.get(x?.toLowerCase() ?? "")).find(Boolean);
+  const role =
+    said.map((x) => ROLES.get(x?.toLowerCase() ?? "")).find(Boolean) ?? AI_SDK_ROLES.find(([names]) => names.test(read("ai.operationId") ?? ""))?.[1];
   // Before there was an operation name, only model calls named a model.
   return role ?? (!operation && read("gen_ai.request.model") ? "model" : undefined);
 }
@@ -183,13 +213,17 @@ function nameOf(s: Span, role: AiInfo["role"], read: Read): string | undefined {
   if (read("langfuse.observation.type")) return s.name;
   // GenAI also puts the agent's name on the model calls it makes.
   if (role === "model" || role === "embedding") return undefined;
-  const given = { agent: ["gen_ai.agent.name", "agent.name"], tool: ["gen_ai.tool.name", "tool.name"], retrieval: ["gen_ai.data_source.id"] }[role];
+  const given = {
+    agent: ["gen_ai.agent.name", "agent.name", "ai.telemetry.functionId"],
+    tool: ["gen_ai.tool.name", "tool.name", "ai.toolCall.name"],
+    retrieval: ["gen_ai.data_source.id"],
+  }[role];
   // OpenInference names the span after the function it wraps.
   return read(...given) ?? (read("openinference.span.kind") ? s.name : undefined);
 }
 
 /** "OpenAI" and the AI SDK's "openai.chat" are the same provider as "openai". */
-const providerOf = (name: string | undefined) => name?.toLowerCase().replace(/\.(chat|completion|responses|messages|embedding)$/, "");
+const providerOf = (name: string | undefined) => name?.toLowerCase().replace(/\.(chat|completion|responses|messages|(text)?embedding)$/, "");
 
 /** The numbers in a JSON object. Anything else in it, or text that isn't JSON, is left out. */
 function numbers(json: string | undefined): [string, number][] {

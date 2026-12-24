@@ -14,7 +14,7 @@
  * paths of outside calls, no command arguments except a cache key, no prompts or answers.
  */
 import type { Span } from "../lib/api";
-import { aiInfo, isAgentRound, tokenCounts, type AiInfo } from "./ai";
+import { aiInfo, isAgentRound, isAiSdkTool, tokenCounts, type AiInfo } from "./ai";
 import { isSocketEvent, isToPhone, reader, skipsQueue, type Read } from "./spans";
 
 export type JourneyKind = "received" | "called" | "database" | "cache" | "sent" | "wait" | "picked-up" | "work" | "agent" | "model" | "tool";
@@ -392,11 +392,12 @@ function owner(n: Node): Node {
  * The step to show `n` under. What the caller did during a call to a service (an attempt that
  * failed, say) stands beside that service's step, and so does a second answer. The service's own
  * work stays under it: a handler that restores the context by hand has the call as its parent too.
+ * A tool that ran while the model still answered is the agent's work, so it stands beside that call.
  */
 function above(n: Node): Node | undefined {
   const step = n.cause && owner(n.cause);
   const isAnswered = n.cause?.kind === "called" && step?.kind === "received";
-  const isBeside = isAnswered && (n.kind === "received" || n.span.service === n.cause?.span.service);
+  const isBeside = (isAnswered && (n.kind === "received" || n.span.service === n.cause?.span.service)) || (step?.kind === "model" && isAiSdkTool(n.read));
   return isBeside ? step.cause && owner(step.cause) : step;
 }
 

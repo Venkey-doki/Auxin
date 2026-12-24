@@ -50,9 +50,11 @@ const CUT: &str = "… (cut at 16 KB)";
 /// Kept before others when a span has more than `MAX_ATTRS`: what the journey reads (src/flows/ai.ts, gaps.ts,
 /// journey.ts and spans.ts), and who asked. OpenInference puts the prompt and the answer in `input.value` and `output.value`.
 #[rustfmt::skip]
-const KEEP_FIRST: [&str; 39] = [
+const KEEP_FIRST: [&str; 48] = [
     "gen_ai.", "llm.", "langfuse.", "openinference.", "input.value", "output.value", "db.", "messaging.", "http.",
     "agent.name", "tool.name", "embedding.model_name", "operation.cost", "pydantic_ai.all_messages", "final_result",
+    "ai.operationId", "ai.telemetry.functionId", "ai.model.", "ai.prompt", "ai.response.", "ai.toolCall.", "ai.usage.",
+    "ai.value", "ai.embedding",
     "tool_arguments", "tool_response", "session.id", "user.id", "url.", "server.", "net.peer.", "rpc.", "error.type", "exception.",
     "aws.queue_url", "aws.dynamodb.table_names", "celery.action", "celery.state", "bullmq.", "express.type", "koa.type",
     "hapi.type", "connect.type", "restify.type", "router.type", "nestjs.type", "fastify.type", "asgi.event.type",
@@ -846,8 +848,28 @@ async fn receive(req: Request<Incoming>) -> Result<(Bytes, bool), StatusCode> {
 /// The spans in the body of an export request.
 pub(crate) fn decode(body: &[u8], json: bool, gzip: bool) -> Result<Vec<Span>, StatusCode> {
     let body = unpack(body, gzip)?;
-    let req = if json { serde_json::from_slice(&body).ok() } else { ExportTraceServiceRequest::decode(&*body).ok() };
+    let req = if json { serde_json::from_slice(&body).ok().or_else(|| with_odd_numbers(&body)) } else { ExportTraceServiceRequest::decode(&*body).ok() };
     req.map(flatten).ok_or(StatusCode::BAD_REQUEST)
+}
+
+/// An export request in JSON whose attributes have a number that JSON has no way to write. OTLP has it as a text
+/// (`{"doubleValue":"NaN"}`), which isn't a number to the parser. Read as a text here, it doesn't cost the whole request.
+fn with_odd_numbers(body: &[u8]) -> Option<ExportTraceServiceRequest> {
+    use serde_json::Value as Json;
+    fn mend(v: &mut Json) {
+        match v {
+            Json::Array(a) => a.iter_mut().for_each(mend),
+            Json::Object(o) => match o.remove("doubleValue") {
+                Some(Json::String(n)) => *v = serde_json::json!({ "stringValue": n }),
+                Some(n) => *v = serde_json::json!({ "doubleValue": n }),
+                None => o.values_mut().for_each(mend),
+            },
+            _ => {}
+        }
+    }
+    let mut request = serde_json::from_slice(body).ok()?;
+    mend(&mut request);
+    serde_json::from_value(request).ok()
 }
 
 /// The spans in what a start helper sends: one start, or a list of them.
@@ -1235,6 +1257,25 @@ pub(crate) mod tests {
         assert_eq!(post(port, "/v1/traces", &headers, gz.finish().unwrap()).0, 200);
         assert_eq!(state.status().spans, 8);
         assert_eq!(post(port, "/v1/traces", &headers, b"not gzip".to_vec()).0, 400);
+    }
+
+    /// AI SDK 3 and 4 count tokens as NaN when the provider doesn't say.
+    #[test]
+    fn a_number_json_cannot_write_does_not_cost_the_request() {
+        let received = |value: &str| {
+            let attributes = serde_json::json!([
+                { "key": "ai.usage.promptTokens", "value": { "doubleValue": value } },
+                { "key": "ratios", "value": { "arrayValue": { "values": [{ "doubleValue": value }, { "doubleValue": 0.5 }] } } },
+                { "key": "ai.model.id", "value": { "stringValue": "gpt-4o" } },
+            ]);
+            let one = serde_json::json!({ "traceId": T1, "spanId": "eee19b7ec3c1b174", "name": "ai.streamText.doStream", "attributes": attributes });
+            let body = serde_json::json!({ "resourceSpans": [{ "scopeSpans": [{ "spans": [one] }] }] }).to_string();
+            decode(body.as_bytes(), true, false).unwrap().remove(0).attributes
+        };
+        for value in ["NaN", "-Infinity"] {
+            let wanted = [("ai.usage.promptTokens", MASK.into()), ("ratios", format!("[{value}, 0.5]")), ("ai.model.id", "gpt-4o".into())];
+            assert_eq!(received(value), wanted.map(|(k, v)| (k.to_string(), v)));
+        }
     }
 
     #[test]
@@ -2414,12 +2455,13 @@ pub(crate) mod tests {
             include_str!("../../src/flows/spans.ts"),
         ];
         // Texts in there that look like names, but are values of attributes or names of spans.
-        const OTHER: [&str; 5] = ["openai.chat", "microsoft.sql_server", "oracle.db", "pg.connect", "socket.io"];
-        let is_name = |s: &&str| s.contains('.') && s.split('.').all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+        const OTHER: [&str; 6] = ["openai.chat", "microsoft.sql_server", "oracle.db", "pg.connect", "socket.io", "ai.settings.maxRetries"];
+        let is_name = |s: &&str| s.contains('.') && s.split('.').all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_'));
         let mut read: HashSet<&str> = sources.iter().flat_map(|s| s.split('"')).filter(is_name).filter(|s| !OTHER.contains(s)).collect();
-        assert!(read.len() > 60 && read.contains("session.id") && read.contains("rpc.method"), "{read:?}");
+        assert!(read.len() > 60 && ["session.id", "rpc.method", "ai.toolCall.name"].iter().all(|k| read.contains(k)), "{read:?}");
         read.extend(["final_result", "tool_arguments", "tool_response", "express.type", "asgi.event.type", "user.id"]);
-        let own = (0..300).map(|i| kv(&format!("app.item{i}"), "x"));
+        // An application can also add its own to those of the AI SDK.
+        let own = (0..300).flat_map(|i| [kv(&format!("app.item{i}"), "x"), kv(&format!("ai.telemetry.metadata.item{i}"), "x")]);
         let s = received(with_attrs(own.chain(read.iter().map(|k| kv(k, "1"))).collect()));
         let lost: Vec<&&str> = read.iter().filter(|k| attr(&s, k).is_none()).collect();
         assert!(lost.is_empty(), "{lost:?}");

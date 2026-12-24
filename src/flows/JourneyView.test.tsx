@@ -11,6 +11,7 @@ import type { Span } from "../lib/api";
 import type { DetectedService } from "../lib/types";
 import { appendLogs, clearLogs } from "../state/logs";
 import { useStore } from "../state/store";
+import aiSdk6 from "./fixtures/ai/ai-sdk-6.json";
 import aiSdk7 from "./fixtures/ai/ai-sdk-7.json";
 import openinference from "./fixtures/ai/openinference-0.1.json";
 import pydanticAi from "./fixtures/ai/pydantic-ai-2.json";
@@ -431,6 +432,7 @@ describe("agents, models and tools", () => {
 
   it.each([
     ["GenAI", aiSdk7],
+    ["AI SDK 6", aiSdk6],
     ["OpenInference", openinference],
     ["Pydantic AI", pydanticAi],
   ])("no prompt or answer is on screen until it's opened (%s)", async (_, fixture) => {
@@ -448,7 +450,7 @@ describe("agents, models and tools", () => {
         buttons.filter((b) => b.textContent?.startsWith(label)).forEach((b) => b.click());
       });
     show(steps[0].spans[0].name);
-    expect(host.textContent).toMatch(/gen_ai|openinference/);
+    expect(host.textContent).toMatch(/gen_ai|openinference|ai\.operationId/);
     expect(host.innerHTML).not.toMatch(secret);
     show("Answer");
     expect(host.textContent).toContain("Order 42 left the warehouse this morning.");
