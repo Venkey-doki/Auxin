@@ -58,13 +58,14 @@ In all these cases, and always if another program runs the command, a `port` rul
 - **Before the start,** a port that is open and that no container has is another program's, and the start fails. This has to be checked first, as Docker Desktop publishes a port even if a local server has it on 127.0.0.1, and that one still gets the requests. If a container has it, the command runs, unless it finished earlier and that container is the one it was ready with. If the container is another project's, Compose fails.
 - **After the start,** the service is ready once the container on that port has been running for 2 s, and so has the command, and it's one that Compose has named. Compose names none while it pulls or builds, so until then a port that someone else's container has isn't ready, however long Compose takes to fail. With `--progress quiet` it never does: then it has to do that the command finished with code 0, or that the port was free when it began and Compose attached to its containers 2 s ago. Outside Auxin its output can't be seen: then it has to do that the command finished with code 0, that the port was free when it began, or that Compose lists the container, if it can be asked.
 - **If Docker can't say** (podman, Windows, a container on this machine's own network, or maybe another Docker after `eval "$(direnv …)"`), an open port has to do, unless it was open before the start.
+- **If the start fails,** the reason only says that someone else has the port when that is known: from before the start, because no container has it, or because Compose has named its own containers and this isn't one of them. Until then a command that failed gives just its exit code. After 60 s, the reason is that the port is open but Auxin couldn't tell whose it is, and that a `delay` can help.
 
 What needs a rule of its own:
 
 - A command that keeps running while a daemon it started has the port: `log` or `delay`.
 - A service that opens its own port more than 10 s after one for metrics: `port`.
 - A compose command that another program, or a terminal outside Auxin, has use another project: `port`. On automatic, each start takes 60 s.
-- A compose command that keeps running with its output in a file (`cd infra && docker compose up > up.log 2>&1`): `delay`.
+- A compose command that keeps running and hides what Compose says: `delay`. Its output may go to a file (`cd infra && docker compose up > up.log 2>&1`) or through a program that holds it back (`cd infra && docker compose up 2>&1 | grep -v noise`), or `--progress quiet` leaves nothing to see (`cd infra && docker compose --progress quiet up -d && docker compose logs -f`).
 - A job whose log says that a port is "in use", or something "already running" there, although that's fine: `exit`.
 
 ## 2. Files and storage

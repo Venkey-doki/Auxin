@@ -1104,7 +1104,9 @@ async function lookAt(svc: Service, rule: ReadyRule, before = false): Promise<Lo
   const likely = [...told, ...(finished ? named.filter(left) : named)].filter((p) => open.includes(p) && !holder(p) && !lost(p));
   const seen = finished ? null : portsOf(svc.id);
   const own = containers ? Object.values(containers).flatMap(({ ports }) => ports?.map(([outside]) => outside) ?? likely) : (seen ?? likely);
-  return { ...expected, ...found, open, own, certain: seen !== null, wanted: composeUp(svc.command)?.services ?? [], inUse };
+  const wanted = composeUp(svc.command)?.services ?? [];
+  const disputed = found.disputed && (before || !holder(told[0]));
+  return { ...expected, containers, disputed, open, own, certain: seen !== null, wanted, inUse };
 }
 
 /** The containers of a service that starts some with compose: see `Look`. */
@@ -1119,7 +1121,7 @@ async function containersFor(svc: Service, { told: [port], outside }: Expected, 
   if (!port || (its && (!outside || Object.values(its).some((container) => hasPort(container, port))))) return { containers: its, disputed: false };
   // Docker still knows which container has that port, but not whose it is.
   const all = await containersOn(port, svc);
-  if (!all) return { containers: null, disputed: false };
+  if (!all) return { containers: null, disputed: !before }; // one that is open before the start isn't its own
   const r = get().runtime[svc.id];
   const isIts = (container: string) => {
     if (before) return !!run?.readyWith?.has(container);
@@ -1132,7 +1134,10 @@ async function containersFor(svc: Service, { told: [port], outside }: Expected, 
   const own = Object.entries(all).filter(([container]) => isIts(container));
   // One that was left running is up at once, while the command may still fail over another, such as a job.
   if (isLive(r) && upFor(r) < ALIVE_MS) own.forEach(([, container]) => (container.state = "down"));
-  return { containers: Object.fromEntries(own), disputed: own.length < Object.keys(all).length };
+  // Someone else's is one that Compose hasn't said a word about, not even that it will replace it, though it has named others.
+  const unclear = (container: string) => before || !run?.containers.size || hasPrinted(svc.id, `Container ${container.split(" ")[0]}`);
+  const disputed = Object.keys(all).some((container) => !isIts(container) && unclear(container));
+  return { containers: Object.fromEntries(own), disputed };
 }
 
 let tick: Promise<unknown> | undefined;

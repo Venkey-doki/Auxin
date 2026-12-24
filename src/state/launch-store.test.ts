@@ -1499,6 +1499,18 @@ describe("ready: containers", () => {
     });
   });
 
+  it("compose: with a port rule, says so when it's the service's own container that never gets up", async () => {
+    await each(UNSURE, async (command) => {
+      const run = start();
+      await pass(100);
+      taken(5433);
+      says("infra-db-1", "Started");
+      rust.docker = [{ name: "infra-db-1", port: 5433, state: "down" }];
+      await pass(60_300);
+      expect(run.result, command).toMatchObject({ why: "db didn't become ready in 60 s. Waiting for its containers." });
+    });
+  });
+
   it("compose: with a port rule, a port that another program has is not ready, whatever the command", async () => {
     // Docker can publish a port that another program has on 127.0.0.1, and that one gets the requests.
     const cases: [string, () => void][] = [
@@ -1545,6 +1557,7 @@ describe("ready: containers", () => {
         act("old-db-1");
         await pass(20_000);
         expect(rust.started, `${command}, ${what}`).toEqual(["db"]);
+        says("infra-db-1", "Created"); // Compose gets this far before it fails over the port
         emit("db", "crashed", 1); // "Bind for 0.0.0.0:5433 failed: port is already allocated"
         await pass(300);
         const why = `db crashed with exit code 1. ${THEIRS}`;
@@ -1614,11 +1627,12 @@ describe("ready: containers", () => {
 
   it("compose: with a port rule, nor is one that took the port after the service's own had gone", async () => {
     const own = "infra-db-1";
-    const others: [string, string][] = [
-      ["old-db-1", "77aa"],
-      [own, "77aa"], // from a folder with the same name in another workspace
+    const failed = "db crashed with exit code 1";
+    const others: [string, string, string][] = [
+      ["old-db-1", "77aa", `${failed}. ${THEIRS}`],
+      [own, "77aa", failed], // from a folder with the same name in another workspace: for Compose that's the same project
     ];
-    for (const [name, id] of others) {
+    for (const [name, id, why] of others) {
       await each(["cd infra && docker compose up -d", "export TAG=dev && docker compose up -d", "dotenv -- docker compose up -d"], async (command) => {
         const first = start();
         await pass(500);
@@ -1633,9 +1647,10 @@ describe("ready: containers", () => {
         const again = start();
         await pass(5_000);
         expect(rust.started, command).toEqual(["db", "api", "db"]);
+        says(own, "Created");
         emit("db", "crashed", 1);
         await pass(300);
-        expect(again.result, command).toMatchObject({ why: `db crashed with exit code 1. ${THEIRS}`, notStarted: ["api"] });
+        expect(again.result, command).toMatchObject({ why, notStarted: ["api"] });
       });
     }
   });
@@ -1662,6 +1677,108 @@ describe("ready: containers", () => {
       rust.containers = { db: [[5433, 5432]] };
       await pass(300);
       expect(rust.started, command).toEqual(command === "docker compose up" ? ["api"] : []);
+    });
+  });
+
+  it("compose: with a port rule, nobody is blamed for having the port when it fails before Compose says whose that is", async () => {
+    const cases: [string, () => void][] = [
+      ["can't pull", () => print("db", "Error response from daemon: failed to resolve reference", Date.now(), "stderr")],
+      // The one that has the port, which is left as it was
+      ["can't replace its container", () => (says("infra-cache-1", "Running"), says("infra-db-1", "Recreate"))],
+    ];
+    for (const [what, act] of cases) {
+      await each([...UNSURE, "dotenv -- docker compose up -d", "cd infra && docker compose up -d"], async (command) => {
+        published("infra-db-1", 5433); // since yesterday
+        const run = start();
+        await pass(1_000);
+        act();
+        emit("db", "crashed", 1);
+        await pass(300);
+        const why = "db crashed with exit code 1";
+        expect(run.result, `${command}, ${what}`).toEqual({ status: "failed", serviceId: "db", why, notStarted: ["api"] });
+        expect(toasts(), `${command}, ${what}`).toContainEqual(["Couldn't start all of Shop", `${why}. Not started: api`]);
+      });
+    }
+  });
+
+  it("compose: with a port rule, nor when it fails after what may be its own container has come up", async () => {
+    const cases: [string[], typeof rust.docker][] = [
+      [["cd infra && docker compose --progress quiet up -d"], [{ name: "infra-db-1", port: 5433 }]],
+      [["podman compose up -d"], []],
+      [UNSURE, null],
+    ];
+    for (const [commands, docker] of cases) {
+      await each(commands, async (command) => {
+        rust.docker = docker && [];
+        const run = start();
+        await pass(3_000);
+        taken(5433);
+        rust.docker = docker;
+        emit("db", "crashed", 1);
+        await pass(300);
+        expect(run.result, command).toMatchObject({ why: "db crashed with exit code 1", notStarted: ["api"] });
+      });
+    }
+  });
+
+  it("compose: with a port rule, another service that is known to have the port is still named", async () => {
+    for (const command of ["podman compose up", "cd infra && docker compose up"]) {
+      await each([command], async () => {
+        const apiHasIt = async () => {
+          await startService("api");
+          opens("api", 5433);
+        };
+        const podman = command.startsWith("podman");
+        if (!podman) {
+          await apiHasIt();
+          rust.docker = [{ name: "infra-db-1", port: 5433 }]; // Docker Desktop publishes it all the same
+        }
+        const run = start();
+        await pass(1_000);
+        if (podman) await apiHasIt();
+        expect(rust.started, command).toContain("db");
+        emit("db", "crashed", 1);
+        await pass(300);
+        expect(run.result, command).toMatchObject({ why: "db crashed with exit code 1. Port 5433 is already in use by api" });
+      });
+    }
+  });
+
+  it("compose: with a port rule, says what helps when a command hides whose container has the port", async () => {
+    const hidden = [
+      "cd infra && docker compose --progress quiet up -d && docker compose logs -f",
+      "cd infra && docker compose up 2>&1 | grep -v noise",
+      "cd infra && docker compose up > up.log 2>&1",
+    ];
+    const why =
+      "db didn't become ready in 60 s. Port 5433 is open, but Auxin couldn't tell whether this service has it. " +
+      'If its command hides Compose\'s output, use a delay: Ready when "time is up".';
+    await each(hidden, async (command) => {
+      const run = start();
+      await pass(1_000);
+      published("infra-db-1", 5433);
+      await pass(58_000);
+      expect(run.result, command).toBeUndefined();
+      await pass(1_300);
+      expect(run.result, command).toEqual({ status: "failed", serviceId: "db", why, notStarted: ["api"] });
+
+      emit("db", "stopped");
+      setOverride("db", { ready: { kind: "delay", ms: 5_000 } });
+      start();
+      await pass(5_300);
+      expect(rust.started, command).toEqual(["db", "db", "api"]);
+    });
+    await each(["cd infra && docker compose up"], async (command) => {
+      published("infra-db-1", 5433);
+      startedOutside("db", (rust.pids.db = ++lastPid), command);
+      const run = start();
+      await pass(60_300);
+      expect(run.result).toMatchObject({ why });
+    });
+    await each([...hidden, "podman compose up"], async (command) => {
+      const run = start();
+      await pass(60_300);
+      expect(run.result, command).toMatchObject({ why: "db didn't become ready in 60 s. Waiting for port 5433." });
     });
   });
 

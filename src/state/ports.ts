@@ -199,7 +199,7 @@ export interface Look extends Expected {
   certain: boolean;
   /** For one that starts a compose file: its containers, or with a port rule maybe just those that have the port, if Docker can say. */
   containers: Containers | null | undefined;
-  /** Whether a container has the port of its port rule that isn't known to be its own. */
+  /** Whether it can't be told yet if its own container or someone else has the port of its port rule. */
   disputed: boolean;
   /** The services of that file that its command names. */
   wanted: string[];
@@ -242,8 +242,9 @@ export function movedPort(look: Look): number | undefined {
   return serving.length === 1 && (look.outside || !onItsWay(look)) ? serving[0] : undefined;
 }
 
-/** The port that keeps a service from being up, because someone else has it. 0 if it's not known which. */
-export function lackedPort({ told, named, last, refused, taken, open, own }: Look): number | undefined {
+/** The port that keeps a service from being up, because someone else is known to have it. 0 if it's not known which. */
+export function lackedPort({ told, named, last, refused, taken, open, own, disputed }: Look): number | undefined {
+  if (disputed) return undefined;
   if (refused.size) return told.find((p) => refused.has(p)) ?? [...refused.keys()].find(Boolean) ?? told[0] ?? 0;
   // Once it has named another port, it no longer wants the one it had last time.
   const expected = [told, taken].find((ports) => ports.length) ?? (named.length ? [] : last);
@@ -262,8 +263,12 @@ export function mayBeUp(look: Look, finished: boolean): boolean {
   return !certain || own.length > 0 || lackedPort(look) === undefined;
 }
 
-/** Why a service isn't up yet, if it isn't for a port that someone else has. */
-export function whyNotUp({ told, named, last, own, containers }: Look): string {
+/** Why a service isn't up yet, if it isn't for a port that someone else is known to have. */
+export function whyNotUp({ told, named, last, open, own, containers, disputed }: Look): string {
+  if (disputed && open.includes(told[0])) {
+    const unclear = `Port ${told[0]} is open, but Auxin couldn't tell whether this service has it.`;
+    return `${unclear} If its command hides Compose's output, use a delay: Ready when "time is up".`;
+  }
   if (containers && told.every((p) => own.includes(p))) return "Waiting for its containers.";
   const port = [...told, ...named, ...last][0];
   return `Waiting for ${port ? `port ${port}` : "it to settle on a port"}.${own.length ? ` It listens on port ${own.join(", ")}.` : ""}`;
