@@ -1,8 +1,8 @@
 import { create } from "zustand";
 import { confirm } from "@tauri-apps/plugin-dialog";
-import { api, type Container, type OtelStatus } from "../lib/api";
+import { api, type Container, type ContainerFacts, type OtelStatus } from "../lib/api";
 import type { Config, DetectedService, Group, GroupLayout, ProcStatus, ReadyRule, Runtime, Service, ServiceOverride, View, Workspace } from "../lib/types";
-import { basename, composedContainer, detectPorts, hashColor, refusedPort, takenPorts, uid, unfinishedContainer } from "../lib/util";
+import { basename, composedContainer, deniedContainer, detectPorts, hashColor, refusedPort, takenPorts, uid, unfinishedContainer } from "../lib/util";
 import { launchStages, normalizeStages, type LaunchResult } from "./launch";
 import { appendLogs, getLogs, systemLog, type LogEntry } from "./logs";
 import {
@@ -302,10 +302,12 @@ export async function boot() {
       const ready = overrides?.[e.id]?.ready;
       if (ready?.kind === "log" && run && printedIn(run, e, ready.text)) run.said = ready.text;
       takenPorts(e.plain).forEach((port) => run?.taken.add(port));
-      const container = composedContainer(e.plain);
+      const denied = deniedContainer(e.plain);
+      if (denied) run?.denied.set(...denied);
+      const container = composedContainer(e.plain) ?? denied?.[0];
       if (container && run) {
         run.containers.add(container);
-        run.unfinished.delete(container);
+        if (run.unfinished.delete(container)) run.facts.delete(container); // it's a new one
         run.saidAt = e.ts;
       }
       const unfinished = unfinishedContainer(e.plain);
@@ -533,6 +535,10 @@ interface Run {
   containers: Set<string>;
   /** Those it has begun to create or replace. */
   unfinished: Set<string>;
+  /** Those that Docker couldn't give this port. */
+  denied: Map<string, number>;
+  /** What Docker said about some when it was asked, which can take it 3 s. */
+  facts: Map<string, Promise<ContainerFacts | null>>;
   /** When it last named one. */
   saidAt?: number;
   /** Since when it's attached to some, and which. If its output can't be seen, since it began. */
@@ -555,14 +561,17 @@ interface Run {
 /** A service says less than this about its own ports. */
 const NAMED_MAX = 10;
 const latestRun = new Map<string, Run>();
+/** The containers that ran before a service was started, or before the first of several tries. */
+const ranBefore = new Map<string, Set<string>>();
 
 /** What was logged up to now belongs to an earlier run. */
 function beginRun(id: string): Run {
   const lines = getLogs(id);
   const seq = lines[lines.length - 1]?.seq ?? 0;
   const command = serviceById(id)?.command;
-  const none = { named: new Set<number>(), refused: new Map(), taken: new Set<number>(), containers: new Set<string>(), unfinished: new Set<string>() };
-  const run: Run = { command, seq, ts: Date.now(), ...none };
+  const ports = { named: new Set<number>(), refused: new Map(), taken: new Set<number>() };
+  const containers = { containers: new Set<string>(), unfinished: new Set<string>(), denied: new Map(), facts: new Map() };
+  const run: Run = { command, seq, ts: Date.now(), ...ports, ...containers };
   latestRun.set(id, run);
   return run;
 }
@@ -1146,56 +1155,79 @@ async function containersFor(svc: Service, { told: [port], outside }: Expected, 
   if (!found) return { containers: outside ? null : its, disputed: !before };
   const all = Object.entries(found.on);
   if (before) {
+    const triedAgain = get().runtime[svc.id] && run?.command === svc.command && !run?.readyWith;
+    if (!triedAgain || !ranBefore.has(svc.id)) ranBefore.set(svc.id, new Set(Object.keys(found.running)));
     const own = all.filter(([container]) => run?.readyWith?.has(container));
     // Compose has named none yet, but it may know that the one on that port is of another project.
     return { containers: Object.fromEntries(own), disputed: own.length < all.length && !(await isNoneOfIts(port, svc)) };
   }
-  const isIts = run ? await ownership(svc, port, found, run) : () => true;
-  const own = all.filter(([container]) => isIts(nameOf(container)));
+  const isOwn = await Promise.all(all.map(([container]) => !run || isIts(container, svc, port, found, run)));
+  const own = all.filter((_, i) => isOwn[i]);
   // One that was left running is up at once, while the command may still fail over another, such as a job.
   const r = get().runtime[svc.id];
   if (isLive(r) && upFor(r) < ALIVE_MS) own.forEach(([, container]) => (container.state = "down"));
-  return { containers: Object.fromEntries(own), disputed: all.some(([container]) => isIts(nameOf(container)) === undefined) };
+  return { containers: Object.fromEntries(own), disputed: isOwn.includes(undefined) };
 }
 
 /**
- * Tells of each container that has the port of a compose command's port rule whether it's the service's own.
- * Undefined while that isn't known: nobody is blamed without proof. The command's output names its containers, though
- * maybe not all. Of the others, Docker knows the project, and whether another one was meant to have the port.
+ * Whether a container that has the port of a compose command's port rule is the service's own. Undefined while that isn't
+ * known: nobody is blamed without proof. The command's output names its containers, though maybe not all. Of the others,
+ * Docker knows the project, and whether it's one of these that should have the port.
  */
-async function ownership(svc: Service, port: number, { on, running }: OnPort, run: Run): Promise<(name: string) => boolean | undefined> {
-  const holders = Object.keys(on).map(nameOf);
+async function isIts(container: string, svc: Service, port: number, { on, running }: OnPort, run: Run): Promise<boolean | undefined> {
+  const name = nameOf(container);
+  if (run.containers.has(name)) return true;
   const named = [...run.containers];
+  const { others, reached, passed, attaches } = lineOf(svc.command);
+  // A program that runs the "up" may start some too, but most only set variables.
+  const alone = !others.length && !composeUp(svc.command)?.wrapped;
   const finished = get().runtime[svc.id]?.status === "exited";
-  const { attached } = run;
   const settled = (since = Infinity) => Date.now() - since >= ALIVE_MS;
+
+  const facts = (of: string) => {
+    if (!run.facts.has(of)) run.facts.set(of, factsOf(of, svc));
+    return run.facts.get(of)!;
+  };
+  // If its port is taken, Docker fails to start a container at first, and later starts it without.
+  const lacksPort = async (of: string) =>
+    !Object.keys(on).some((holder) => nameOf(holder) === of) && (run.denied.get(of) === port || !!(await facts(of))?.wants.includes(port));
+  const thatLackPort = async (names: string[]) => {
+    const lacks = await Promise.all(names.map(lacksPort));
+    return names.filter((_, i) => lacks[i]);
+  };
+  // If the command has started one that Compose doesn't name, and that lacks the port, this one may be someone else's.
+  const unlessOneLacksIt = async () => {
+    const before = ranBefore.get(svc.id);
+    const started = Object.keys(running).filter((other) => before && !before.has(other));
+    return !(await thatLackPort(started.map(nameOf))).length || undefined;
+  };
+
   // It names none while it pulls, builds or runs a job, and may still fail after that. If it never does, it has to do that
   // the command finished without an error, or that the port was free before.
-  const upUnnamed = finished || (!run.before?.has(port) && settled(attached?.ts));
-  if (holders.every((name) => run.containers.has(name)) || !(named.length || upUnnamed)) return (name) => run.containers.has(name) || undefined;
+  if (!named.length) return finished || (!run.before?.has(port) && settled(run.attached?.ts)) ? unlessOneLacksIt() : undefined;
 
-  const facts = await factsOf([...new Set([...named, ...running])], svc);
-  // If a container's port is taken, Docker fails to start it at first, and later starts it without.
-  const lacksPort = (name: string) => !holders.includes(name) && !!facts[name]?.wants.includes(port);
-  const projects = named.flatMap((name) => facts[name]?.project ?? []);
-  const { others, chained, attaches } = lineOf(svc.command);
-  // It may have been a script that attached to some, such as a job that's done by now. "web-1" is short for "shop-web-1".
-  const isAttached = () => attached?.to.some((to) => running.includes(to) || projects.some((project) => running.includes(`${project}-${to}`)));
-  // Whether Compose is done with all of its containers. If nothing else can start any, it is once it says no more.
-  const through = finished || (others.length ? attaches && settled(attached?.ts) && isAttached() : !run.unfinished.size && settled(run.saidAt));
+  const listed = new Map(Object.entries(running).map(([other, { project }]) => [nameOf(other), project]));
+  const project = listed.get(name);
+  const projects = named.flatMap((other) => listed.get(other) ?? []);
+  // An "up" only starts those of one project.
+  if (alone && projects.length && !projects.includes(project!)) return false;
+  projects.push(...(await Promise.all(named.map(facts))).flatMap((known) => known?.project ?? []));
+  const isOfProject = !!project && projects.includes(project);
 
-  return (name) => {
-    if (run.containers.has(name)) return true;
-    if (!named.length) return !running.some(lacksPort) || undefined;
-    const project = facts[name]?.project;
-    if (project && projects.includes(project)) return through || undefined;
-    if (named.some(lacksPort)) return false;
-    // Docker doesn't say.
-    if (!facts[name] || !projects.length) return undefined;
-    if (!others.length) return false;
-    // Something else in the line may have started it.
-    return (through && chained && !running.some(lacksPort)) || undefined;
-  };
+  // Unless it's of the same service, as with "--scale db=2".
+  const service = (of: string) => of.replace(/[-_]\d+$/, "");
+  const lacking = await thatLackPort(named);
+  if (lacking.length && !(isOfProject && lacking.some((other) => service(other) === service(name)))) return false;
+  // Compose may yet replace it, until it says no more.
+  if (isOfProject) return finished || (!run.unfinished.size && settled(run.saidAt)) || undefined;
+  if (!projects.length) return undefined; // Docker doesn't say
+  if (!others.length) return alone ? false : undefined;
+
+  // Something else in the line may have started it, if all went well. Before the last "up" attaches, a script may have done
+  // so, to a job that's done by now. "web-1" is short for "shop-web-1".
+  const { ts, to = [] } = run.attached ?? {};
+  const isAttached = () => to.some((it) => listed.has(it) || projects.some((of) => listed.has(`${of}-${it}`)));
+  return (finished ? passed : attaches && reached && settled(ts) && isAttached()) ? unlessOneLacksIt() : undefined;
 }
 
 let tick: Promise<unknown> | undefined;

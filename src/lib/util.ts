@@ -55,10 +55,13 @@ export function takenPorts(plain: string): number[] {
 /** The container of its project that a line of Compose's output says is there: " Container shop-db-1  Running". */
 export function composedContainer(plain: string): string | undefined {
   // "Creating" may still fail, and "Recreate" is about the one before. One that was only stopped begins with "Starting".
-  // Docker names the one it can't give its port, which may be all that's left of the output: "| tail -n 1".
-  const says = /\bContainer ([\w.-]+)\s+(?:Created|Recreated|Starting|Started|Running|Healthy)\b|\bon endpoint ([\w.-]+) \(\w+\): Bind for /;
-  const [, composed, refused] = says.exec(plain) ?? [];
-  return composed ?? refused;
+  return /\bContainer ([\w.-]+)\s+(Created|Recreated|Starting|Started|Running|Healthy)\b/.exec(plain)?.[1];
+}
+
+/** The container that Docker can't give its port, as another one has that, and the port. */
+export function deniedContainer(plain: string): [name: string, port: number] | undefined {
+  const m = /\bon endpoint ([\w.-]+) \(\w+\): Bind for \S+:(\d+) failed\b/.exec(plain);
+  return m ? [m[1], Number(m[2])] : undefined;
 }
 
 /** The container that Compose begins to create or replace. It names those that depend on this one only once that's done. */

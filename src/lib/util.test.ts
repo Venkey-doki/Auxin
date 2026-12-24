@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { composedContainer, detectPorts, refusedPort, takenPorts, unfinishedContainer } from "./util";
+import { composedContainer, deniedContainer, detectPorts, refusedPort, takenPorts, unfinishedContainer } from "./util";
 
 describe("detectPorts", () => {
   it("finds the port a server announces", () => {
@@ -57,6 +57,20 @@ describe("refusedPort", () => {
   });
 });
 
+describe("deniedContainer", () => {
+  it("finds the container that Docker can't give its port, and which port that is", () => {
+    const failed = "Error response from daemon: failed to set up container networking: driver failed programming external connectivity on endpoint";
+    const lines: [string, [string, number] | undefined][] = [
+      // Docker 29.7. After "tail -n 1" that's all there is to see.
+      [`${failed} infra-db-1 (f7a66f4ec855): Bind for 0.0.0.0:5433 failed: port is already allocated`, ["infra-db-1", 5433]],
+      [`${failed} pg (f7a66f4ec855): Bind for [::1]:5433 failed: port is already allocated`, ["pg", 5433]],
+      [`${failed} pg (f7a66f4ec855): failed to bind host port for 0.0.0.0:80: permission denied`, undefined],
+      ["Port 5433 is already allocated", undefined],
+    ];
+    for (const [line, denied] of lines) expect(deniedContainer(line), line).toEqual(denied);
+  });
+});
+
 describe("composedContainer", () => {
   it("finds the containers that Compose says are there", () => {
     const lines: [string, string | undefined][] = [
@@ -67,11 +81,6 @@ describe("composedContainer", () => {
       [" Container infra-db-1 Recreated ", "infra-db-1"],
       [" Container infra-db-1 Starting ", "infra-db-1"], // all there is to see of one that was stopped, if it fails
       ["[0]  Container infra-db-1  Healthy", "infra-db-1"],
-      // Docker can't give it its port. After "tail -n 1" that's all there is to see.
-      [
-        "Error response from daemon: … external connectivity on endpoint infra-db-1 (faae41): Bind for 0.0.0.0:5433 failed: port is already allocated",
-        "infra-db-1",
-      ],
       // Another project's may have this name, or it's the one that has to go.
       [" Container infra-db-1 Creating ", undefined],
       [" Container infra-db-1 Recreate ", undefined],

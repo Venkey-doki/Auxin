@@ -23,9 +23,17 @@ export function toldPort(cmd: string, env: [string, string][] = [], found: numbe
   return portFromCommand(cmd) ?? (Number(env.find(([k]) => k === "PORT")?.[1]) || found);
 }
 
+/** A line in which "&", "|" and ";" only stand between commands: not in "2>&1", nor in quotes, unless a command is in them: sh -c "…". */
+function plainLine(cmd: string): string {
+  const quotes = cmd.replace(/"[^"]*"|'[^']*'/g, (quoted) => (/\b(docker|podman)\b/.test(quoted) ? quoted : quoted.replace(/[&|;]/g, " ")));
+  return quotes.replace(/([<>|])&|&(?=>)/g, "$1");
+}
+
 /** Whether a command comes down to containers. "docker compose up -d && npm run dev" comes down to what follows them. */
 function runsContainers(cmd: string): boolean {
-  const parts = cmd.split(/&&|\|\||;/).filter((part) => /\w/.test(part)); // "{ docker compose up; }"
+  const parts = plainLine(cmd)
+    .split(/&&|\|\||;/)
+    .filter((part) => /\w/.test(part)); // "{ docker compose up; }"
   return /\b(docker|podman)(-compose)?\s/.test(parts.pop() ?? "");
 }
 
@@ -82,24 +90,32 @@ export function composeUps(cmd: string): ComposeUp[] {
 export interface Line {
   /** What else than its last "up" can start containers: another one, a script, "docker start". */
   others: string[];
-  /** Whether all of that has to go well for the line to get to its end. */
-  chained: boolean;
+  /** Whether all of those had to go well for the last "up" to begin. */
+  reached: boolean;
+  /** Whether they and that "up" had to go well for the line to end with code 0. */
+  passed: boolean;
   /** Whether the last "up" stays attached to its containers, and no other does. */
   attaches: boolean;
 }
 
 export function lineOf(cmd: string): Line {
   const isUp = (part: string) => composeUps(part).length > 0;
-  const attaches = (part: string) => isUp(part) && /\sup\b(?!.*\s(-\w*d|--detach|--wait)\b)/.test(part);
-  const parts = cmd.split(/(&&|\|\|?|;)/); // what's between the commands is part of it
-  const first = parts.findIndex((part) => !startsNothing(part));
-  const last = parts.map(isUp).lastIndexOf(true);
-  const others = parts.filter((part, i) => i !== last && !startsNothing(part));
-  return {
-    others,
-    chained: !parts.slice(first).some((part) => part === ";" || part === "||"),
-    attaches: attaches(parts[last] ?? "") && !others.some(attaches),
-  };
+  const attaches = (part: string) => isUp(part) && !/\s(start|up\s(.*\s)?(-\w*d|--detach|--wait))\b/.test(part);
+  // Not the one that ends a line, as in "{ cd infra; docker compose up; }".
+  const parts = plainLine(cmd)
+    .replace(/[\s;})"']+$/, "")
+    .split(/(&&|\|\|?|;|&)/);
+  const [commands, between] = [0, 1].map((odd) => parts.filter((_, i) => i % 2 === odd));
+  const last = commands.map(isUp).lastIndexOf(true);
+  // What its output is piped through only filters that.
+  let filters = last;
+  while (between[filters] === "|") filters++;
+  const isOther = (command: string, i: number) => (i < last || i > filters) && !startsNothing(command);
+  const others = commands.filter(isOther);
+  const first = commands.findIndex((command, i) => i === last || isOther(command, i));
+  // A pipe hides a failure just as ";" does.
+  const chained = (to?: number) => between.slice(first, to).every((by) => by === "&&");
+  return { others, reached: chained(last), passed: chained(), attaches: attaches(commands[last] ?? "") && !others.some(attaches) };
 }
 
 /** Whether a command in a line can't start containers: "cd infra", "docker compose pull", "grep -v Running". */
@@ -199,22 +215,22 @@ function dockerOf({ command, env }: Service): [string[], [string, string][]] | n
   return [docker, [...env, ...chosen.map(([, name, value]): [string, string] => [name, value.replace(/["']/g, "")])]];
 }
 
-/** The containers of any project that have a port, and the names of all that run. */
+/** The containers of any project that have a port, and all that run. */
 export interface OnPort {
   on: Containers;
-  running: string[];
+  running: Containers;
 }
 
 /** Which containers have a port, for a compose command whose own can't be told. Null if Docker can't say. */
 export async function containersOn(port: number, svc: Service): Promise<OnPort | null> {
   const docker = dockerOf(svc);
-  const all = docker && (await api.runningContainers(...docker).catch(() => null));
-  if (!all) return null;
-  const on = Object.entries(all).filter(([, container]) => hasPort(container, port));
+  const running = docker && (await api.runningContainers(...docker).catch(() => null));
+  if (!running) return null;
+  const on = Object.entries(running).filter(([, container]) => hasPort(container, port));
   // One on this machine's own network can have any port, and Docker doesn't know which. And after an "eval", as for
   // direnv, the command may go by another Docker.
-  const certain = Object.values(all).every(({ ports }) => ports) && !/\b(eval|unset)\s/.test(svc.command);
-  return on.length || certain ? { on: Object.fromEntries(on), running: Object.keys(all).map(nameOf) } : null;
+  const certain = Object.values(running).every(({ ports }) => ports) && !/\b(eval|unset)\s/.test(svc.command);
+  return on.length || certain ? { on: Object.fromEntries(on), running } : null;
 }
 
 /** Docker lists containers by name and id. */
@@ -222,10 +238,10 @@ export function nameOf(container: string): string {
   return container.split(" ")[0];
 }
 
-/** What Docker knows of these containers, by name. Of those it can't say anything about, there is nothing. */
-export async function factsOf(names: string[], svc: Service): Promise<Partial<Record<string, ContainerFacts>>> {
+/** What Docker knows of a container that its list leaves out. Null if it isn't there, or Docker can't say. */
+export async function factsOf(name: string, svc: Service): Promise<ContainerFacts | null> {
   const docker = dockerOf(svc);
-  return (docker && (await api.inspectContainers(docker[0], names, docker[1]).catch(() => null))) ?? {};
+  return docker && api.inspectContainer(docker[0], name, docker[1]).catch(() => null);
 }
 
 /** Whether a service's own containers publish a port. Undefined if it has none, or that can't be told. */

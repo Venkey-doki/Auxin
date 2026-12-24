@@ -89,6 +89,8 @@ pub struct Container {
     /// What it publishes: (on this machine, inside the container). None for one that runs on this machine's own
     /// network, as Docker doesn't know its ports.
     ports: Option<Vec<(u16, u16)>>,
+    /// The Compose project it's of, if any.
+    project: Option<String>,
 }
 
 pub type Containers = HashMap<String, Container>;
@@ -114,7 +116,7 @@ pub fn running_containers(docker: &[String], env: &[(String, String)]) -> Option
     list(&mut ask)
 }
 
-/// What Docker knows of a container that its list leaves out.
+/// What Docker knows of a container, whether it runs or not.
 #[derive(Debug, PartialEq, serde::Serialize)]
 pub struct Facts {
     /// The Compose project it's of, if any.
@@ -123,28 +125,22 @@ pub struct Facts {
     wants: Vec<u16>,
 }
 
-/// The facts about the containers with these names; one that isn't there is left out. `docker` is as for
-/// `running_containers`. None when Docker can't say.
-pub fn inspect_containers(docker: &[String], names: &[String], env: &[(String, String)]) -> Option<HashMap<String, Facts>> {
+/// The facts about the container with this name. `docker` is as for `running_containers`. None when it isn't there, or
+/// Docker can't say. One at a time, as Docker Desktop takes 3 s for each that runs without a port it's meant to have.
+pub fn inspect_container(docker: &[String], name: &str, env: &[(String, String)]) -> Option<Facts> {
     let (program, options) = docker.split_first()?;
     let mut ask = Command::new(program);
-    ask.args(options).args(["container", "inspect", "--"]).args(names).envs(env.iter().cloned());
-    let (ok, out) = ask_docker(&mut ask)?;
-    let all: Vec<serde_json::Value> = serde_json::from_str(&out).ok()?;
-    let found: HashMap<_, _> = all.iter().filter_map(facts).collect();
-    // It also fails if just one of them isn't there.
-    (ok || !found.is_empty()).then_some(found)
-}
-
-/// From what `docker inspect` says of a container. What's missing there reads as null.
-fn facts(container: &serde_json::Value) -> Option<(String, Facts)> {
-    let name = container["Name"].as_str()?.trim_start_matches('/');
+    ask.args(options).args(["container", "inspect", "--", name]).envs(env.iter().cloned());
+    let (_, out) = ask_docker(&mut ask)?;
+    let found: serde_json::Value = serde_json::from_str(&out).ok()?;
+    // What's missing in there reads as null.
+    let container = found.get(0)?;
     let project = container["Config"]["Labels"]["com.docker.compose.project"].as_str();
     let ports = container["HostConfig"]["PortBindings"].as_object().into_iter().flatten();
     let tcp = ports.filter(|(inside, _)| inside.ends_with("/tcp")).filter_map(|(_, outside)| outside.as_array()).flatten();
     // Empty for any free port, and "8080-8090" for any of a range: it doesn't miss a certain one then.
     let wants = tcp.filter_map(|port| port["HostPort"].as_str()?.parse().ok()).collect();
-    Some((name.to_string(), Facts { project: project.map(Into::into), wants }))
+    Some(Facts { project: project.map(Into::into), wants })
 }
 
 /// Whether Docker could answer, and what it said. None if it didn't in time.
@@ -163,10 +159,14 @@ fn list(ask: &mut Command) -> Option<Containers> {
     let mut found = Containers::new();
     for row in out.lines() {
         // Not those of "compose run".
-        let [name, "False", status, network, ports] = row.split('\t').collect::<Vec<_>>()[..] else { continue };
+        let [name, "False", status, network, ports, project] = row.split('\t').collect::<Vec<_>>()[..] else { continue };
         let state = state_from(status);
         let ports = (network != "host" || !status.starts_with("Up")).then(|| parse_published(ports));
-        let all = found.entry(name.to_string()).or_insert(Container { state, ports: Some(vec![]) });
+        let all = found.entry(name.to_string()).or_insert_with(|| Container {
+            state,
+            ports: Some(vec![]),
+            project: (!project.is_empty()).then(|| project.to_string()),
+        });
         all.state = all.state.min(state);
         all.ports = all.ports.take().zip(ports).map(|(all, more)| [all, more].concat());
     }
@@ -184,8 +184,9 @@ fn state_from(status: &str) -> State {
     }
 }
 
-const COMPOSE_ROW: &str = "{{.Service}}\t{{.Label \"com.docker.compose.oneoff\"}}\t{{.Status}}\t{{.Networks}}\t{{.Ports}}";
-const DOCKER_ROW: &str = "{{.Names}} {{.ID}}\tFalse\t{{.Status}}\t{{.Networks}}\t{{.Ports}}";
+const COMPOSE_ROW: &str =
+    "{{.Service}}\t{{.Label \"com.docker.compose.oneoff\"}}\t{{.Status}}\t{{.Networks}}\t{{.Ports}}\t{{.Label \"com.docker.compose.project\"}}";
+const DOCKER_ROW: &str = "{{.Names}} {{.ID}}\tFalse\t{{.Status}}\t{{.Networks}}\t{{.Ports}}\t{{.Label \"com.docker.compose.project\"}}";
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -494,7 +495,10 @@ pub(crate) mod tests {
         for (status, state) in cases {
             assert_eq!(state_from(status), state, "{status}");
         }
-        assert_eq!(serde_json::to_value(Container { state: Up, ports: None }).unwrap(), serde_json::json!({ "state": "up", "ports": null }));
+        assert_eq!(
+            serde_json::to_value(Container { state: Up, ports: None, project: None }).unwrap(),
+            serde_json::json!({ "state": "up", "ports": null, "project": null })
+        );
     }
 
     #[test]
@@ -529,7 +533,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     fn stand_in(root: &Path, script: &str) -> [(String, String); 2] {
         use std::os::unix::fs::PermissionsExt;
-        let row = r#"row() { printf '%s\t%s\t%s\t%s\t%s\n' "$@"; }"#;
+        let row = r#"row() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$@"; }"#;
         std::fs::write(root.join("docker"), format!("#!/bin/sh\n{row}\n{script}\n")).unwrap();
         std::fs::set_permissions(root.join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
         [("PATH".to_string(), format!("{}:/usr/bin:/bin", root.display())), ("TAG".to_string(), "dev".to_string())]
@@ -546,15 +550,15 @@ pub(crate) mod tests {
         docker(
             r#"[ -f docker ] && [ "$TAG" = dev ] || exit 1 # in the folder, with the variables
             case "$*" in "compose -f My Infra/c.yml ps -a --orphans=false --format "*" web db") ;; *) exit 1;; esac
-            row db False 'Up 5 seconds' shop_default '0.0.0.0:5433->5432/tcp'
-            row web False 'Up Less than a second' shop_default '0.0.0.0:8080->80/tcp'
-            row web False 'Up 3 minutes' shop_default '0.0.0.0:8081->80/tcp'
-            row worker False 'Restarting (1) 3 seconds ago' shop_default ''
-            row proxy False 'Up 2 hours' host ''
-            row migrate False 'Exited (0) 2 hours ago' host ''
-            row shell True 'Up 5 seconds' shop_default ''"#,
+            row db False 'Up 5 seconds' shop_default '0.0.0.0:5433->5432/tcp' shop
+            row web False 'Up Less than a second' shop_default '0.0.0.0:8080->80/tcp' shop
+            row web False 'Up 3 minutes' shop_default '0.0.0.0:8081->80/tcp' shop
+            row worker False 'Restarting (1) 3 seconds ago' shop_default '' shop
+            row proxy False 'Up 2 hours' host '' shop
+            row migrate False 'Exited (0) 2 hours ago' host '' shop
+            row shell True 'Up 5 seconds' shop_default '' shop"#,
         );
-        let service = |name: &str, state, ports| (name.to_string(), Container { state, ports });
+        let service = |name: &str, state, ports| (name.to_string(), Container { state, ports, project: Some("shop".into()) });
         let found = HashMap::from([
             service("db", State::Up, Some(vec![(5433, 5432)])),
             service("web", State::Up, Some(vec![(8080, 80), (8081, 80)])), // two of them
@@ -580,14 +584,17 @@ pub(crate) mod tests {
             root.path(),
             r#"[ "$TAG" = dev ] || exit 1
             case "$*" in "--context dev ps --format {{.Names}} {{.ID}}"*) ;; *) exit 1;; esac
-            row 'shop-db-1 3f2a91c07b1e' False 'Up 5 seconds' shop_default '0.0.0.0:5433->5432/tcp, [::]:5433->5432/tcp'
-            row 'proxy 77aa91c07b1e' False 'Up 2 hours' host ''
-            row 'pg 1f0c91c07b1e' False 'Up 1 second' bridge '0.0.0.0:5434->5432/tcp'"#,
+            row 'shop-db-1 3f2a91c07b1e' False 'Up 5 seconds' shop_default '0.0.0.0:5433->5432/tcp, [::]:5433->5432/tcp' shop
+            row 'proxy 77aa91c07b1e' False 'Up 2 hours' host '' ''
+            row 'pg 1f0c91c07b1e' False 'Up 1 second' bridge '0.0.0.0:5434->5432/tcp' ''
+            row 'shop-web-1 9b1c91c07b1e' False 'Up 5 seconds' '' '80/tcp' shop # without its port, as someone else has that"#,
         );
+        let container = |name: &str, state, ports, project: Option<&str>| (name.to_string(), Container { state, ports, project: project.map(Into::into) });
         let all = HashMap::from([
-            ("shop-db-1 3f2a91c07b1e".to_string(), Container { state: State::Up, ports: Some(vec![(5433, 5432)]) }),
-            ("proxy 77aa91c07b1e".to_string(), Container { state: State::Up, ports: None }),
-            ("pg 1f0c91c07b1e".to_string(), Container { state: State::Down, ports: Some(vec![(5434, 5432)]) }),
+            container("shop-db-1 3f2a91c07b1e", State::Up, Some(vec![(5433, 5432)]), Some("shop")),
+            container("proxy 77aa91c07b1e", State::Up, None, None),
+            container("pg 1f0c91c07b1e", State::Down, Some(vec![(5434, 5432)]), None),
+            container("shop-web-1 9b1c91c07b1e", State::Up, Some(vec![]), Some("shop")),
         ]);
         assert_eq!(running_containers(&strings(&["docker", "--context", "dev"]), &env), Some(all));
 
@@ -600,38 +607,31 @@ pub(crate) mod tests {
     #[test]
     fn docker_knows_the_project_of_a_container_and_the_ports_it_should_have() {
         let root = tempfile::tempdir().unwrap();
-        let ask = |script: &str, names: &[&str]| {
+        let ask = |script: &str| {
             let env = stand_in(root.path(), script);
-            inspect_containers(&strings(&["docker", "--context", "dev"]), &strings(names), &env)
+            inspect_container(&strings(&["docker", "--context", "dev"]), "shop-db-1", &env)
         };
-        // As Docker 29 has it. "db" runs without its port, as someone else has that; "gone" isn't there, which makes it fail.
-        let all = ask(
-            r#"[ "$TAG" = dev ] || exit 1
-            [ "$*" = "--context dev container inspect -- shop-db-1 web pg gone" ] || exit 1
+        let facts = |project: Option<&str>, wants| Some(Facts { project: project.map(Into::into), wants });
+        // As Docker 29 has it for one that runs without its port, as someone else has that.
+        let db = ask(r#"[ "$TAG" = dev ] || exit 1
+            [ "$*" = "--context dev container inspect -- shop-db-1" ] || exit 1
             cat <<'JSON'
             [{"Id": "0a6f", "Name": "/shop-db-1", "Config": {"Labels": {"com.docker.compose.project": "shop"}},
               "HostConfig": {"PortBindings": {
                 "5432/tcp": [{"HostIp": "", "HostPort": "5433"}, {"HostIp": "::1", "HostPort": "5434"}],
                 "53/udp": [{"HostIp": "", "HostPort": "53"}], "80/tcp": [{"HostIp": "", "HostPort": "8080-8081"}],
                 "81/tcp": [{"HostIp": "", "HostPort": ""}], "82/tcp": null, "83/tcp": [{}]}},
-              "NetworkSettings": {"Ports": {"5432/tcp": []}}},
-             {"Name": "/web", "Config": {"Labels": null}, "HostConfig": {"PortBindings": null}},
-             {"Name": "/pg"},
-             {"Id": "1f0c"}]
-JSON
-            echo 'Error response from daemon: No such container: gone' >&2
-            exit 1"#,
-            &["shop-db-1", "web", "pg", "gone"],
-        );
-        let facts = |name: &str, project: Option<&str>, wants| (name.to_string(), Facts { project: project.map(Into::into), wants });
+              "NetworkSettings": {"Ports": {"5432/tcp": []}}}]
+JSON"#);
         // Any port of a range will do, so none of those is missed.
-        assert_eq!(all, Some(HashMap::from([facts("shop-db-1", Some("shop"), vec![5433, 5434]), facts("web", None, vec![]), facts("pg", None, vec![])])));
+        assert_eq!(db, facts(Some("shop"), vec![5433, 5434]));
 
-        assert_eq!(ask("echo '[]'", &[]), Some(HashMap::new()));
-        assert_eq!(ask("echo '[]'; exit 1", &["pg"]), None, "the daemon isn't running");
-        assert_eq!(ask("echo 'unknown command'", &["pg"]), None);
-        assert_eq!(inspect_containers(&[], &[], &[]), None);
-        assert_eq!(inspect_containers(&strings(&["auxin-no-such-program"]), &[], &[]), None);
+        assert_eq!(ask(r#"echo '[{"Config": {"Labels": null}, "HostConfig": {"PortBindings": null}}]'"#), facts(None, vec![]));
+        assert_eq!(ask("echo '[{}]'"), facts(None, vec![]));
+        assert_eq!(ask("echo '[]'; exit 1"), None, "there is no such container, or the daemon isn't running");
+        assert_eq!(ask("echo 'unknown command'"), None);
+        assert_eq!(inspect_container(&[], "pg", &[]), None);
+        assert_eq!(inspect_container(&strings(&["auxin-no-such-program"]), "pg", &[]), None);
     }
 
     /// Against the real Docker, which has to run and to have the image alpine. By hand:
@@ -690,7 +690,7 @@ JSON
         };
         let ups = ["auxin-lf-first", "auxin-lf-second", "auxin-lf-second"].map(|name| project(name, &["up", "-d"]));
         let docker = strings(&["docker"]);
-        let known = inspect_containers(&docker, &strings(&["auxin-lf-first-db-1", "auxin-lf-none", "auxin-lf-second-db-1"]), &[]).unwrap();
+        let known = ["auxin-lf-first-db-1", "auxin-lf-second-db-1", "auxin-lf-none"].map(|name| inspect_container(&docker, name, &[]));
         let mut has: Vec<_> = running_containers(&docker, &[]).unwrap().into_iter().collect();
         for name in ["auxin-lf-first", "auxin-lf-second"] {
             project(name, &["down", "-t", "1"]);
@@ -699,9 +699,11 @@ JSON
         assert!(words(&ups[1]).contains("on endpoint auxin-lf-second-db-1 ("), "{}", words(&ups[1]));
         has.retain(|(name, _)| name.starts_with("auxin-lf-first-") || name.starts_with("auxin-lf-second-"));
         has.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(has.into_iter().map(|(_, c)| c.ports.unwrap()).collect::<Vec<_>>(), [vec![(port, 5432)], vec![]]);
-        let facts = |project: &str| (format!("{project}-db-1"), Facts { project: Some(project.into()), wants: vec![port] });
-        assert_eq!(known, HashMap::from([facts("auxin-lf-first"), facts("auxin-lf-second")]));
+        let project = |name: &str| Some(name.to_string());
+        let listed: Vec<_> = has.into_iter().map(|(_, c)| (c.project, c.ports.unwrap())).collect();
+        assert_eq!(listed, [(project("auxin-lf-first"), vec![(port, 5432)]), (project("auxin-lf-second"), vec![])]);
+        let facts = |name: &str| Some(Facts { project: project(name), wants: vec![port] });
+        assert_eq!(known, [facts("auxin-lf-first"), facts("auxin-lf-second"), None]);
     }
 
     #[test]

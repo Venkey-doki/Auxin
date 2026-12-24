@@ -119,10 +119,10 @@ async fn running_containers(docker: Vec<String>, env: Vec<(String, String)>) -> 
     tauri::async_runtime::spawn_blocking(look).await.ok().flatten()
 }
 
-/// The project of the containers with these names, and the ports they are meant to have.
+/// The project of a container, and the ports it's meant to have.
 #[tauri::command]
-async fn inspect_containers(docker: Vec<String>, names: Vec<String>, env: Vec<(String, String)>) -> Option<std::collections::HashMap<String, conns::Facts>> {
-    let look = move || conns::inspect_containers(&docker, &names, &[process::shell_env().clone(), env].concat());
+async fn inspect_container(docker: Vec<String>, name: String, env: Vec<(String, String)>) -> Option<conns::Facts> {
+    let look = move || conns::inspect_container(&docker, &name, &[process::shell_env().clone(), env].concat());
     tauri::async_runtime::spawn_blocking(look).await.ok().flatten()
 }
 
@@ -403,7 +403,7 @@ pub fn run() {
             open_ports,
             compose_containers,
             running_containers,
-            inspect_containers,
+            inspect_container,
             load_config,
             save_config,
             open_in_editor,
@@ -507,7 +507,7 @@ mod tests {
         let ask = |cwd: &Path| compose_containers(cwd.to_string_lossy().into_owned(), vec!["docker".into(), "compose".into()], vec![], vec![]);
         assert_eq!(tauri::async_runtime::block_on(ask(folder.path())), None);
         assert_eq!(tauri::async_runtime::block_on(running_containers(vec!["auxin-no-such-program".into()], vec![])), None);
-        assert_eq!(tauri::async_runtime::block_on(inspect_containers(vec!["auxin-no-such-program".into()], vec!["db".into()], vec![])), None);
+        assert_eq!(tauri::async_runtime::block_on(inspect_container(vec!["auxin-no-such-program".into()], "db".into(), vec![])), None);
     }
 
     #[test]
