@@ -370,6 +370,8 @@ fn find_port_kwarg(src: &str) -> Option<u16> {
 }
 
 fn detect_simple(dir: &Path, b: &mut Builder) {
+    // cmd takes what follows a / for options, and runs mvnw.cmd and gradlew.bat for these two.
+    let here = if cfg!(windows) { r".\" } else { "./" };
     if dir.join("go.mod").is_file() {
         b.kind("go");
         b.push("go run", "go run .", "go.mod");
@@ -380,17 +382,18 @@ fn detect_simple(dir: &Path, b: &mut Builder) {
     }
     if dir.join("pom.xml").is_file() {
         b.kind("java");
-        let mvn = if dir.join("mvnw").is_file() { "./mvnw" } else { "mvn" };
+        let mvn = if dir.join("mvnw").is_file() { format!("{here}mvnw") } else { "mvn".into() };
         b.push("Spring Boot (Maven)", format!("{mvn} spring-boot:run"), "pom.xml");
     }
     if dir.join("build.gradle").is_file() || dir.join("build.gradle.kts").is_file() {
         b.kind("java");
-        let gradle = if dir.join("gradlew").is_file() { "./gradlew" } else { "gradle" };
+        let gradle = if dir.join("gradlew").is_file() { format!("{here}gradlew") } else { "gradle".into() };
         b.push("Gradle bootRun", format!("{gradle} bootRun"), "build.gradle");
     }
     if dir.join("Gemfile").is_file() && dir.join("config.ru").is_file() {
         b.kind("ruby");
-        b.push("rails server", "bin/rails server", "Gemfile");
+        // A Ruby script, which Windows doesn't run by itself.
+        b.push("rails server", if cfg!(windows) { "ruby bin/rails server" } else { "bin/rails server" }, "Gemfile");
     }
 }
 
@@ -692,6 +695,25 @@ mod tests {
     }
 
     #[test]
+    fn suggests_commands_that_the_systems_own_shell_runs() {
+        let found = scan_files(&[
+            ("gradle/build.gradle", ""),
+            ("gradle/gradlew", ""),
+            ("maven/pom.xml", ""),
+            ("maven/mvnw", ""),
+            ("rails/Gemfile", ""),
+            ("rails/config.ru", ""),
+        ]);
+        let commands: Vec<_> = found.iter().map(|s| s.default_command.as_deref().unwrap()).collect();
+        let expected = if cfg!(windows) {
+            [r".\gradlew bootRun", r".\mvnw spring-boot:run", "ruby bin/rails server"]
+        } else {
+            ["./gradlew bootRun", "./mvnw spring-boot:run", "bin/rails server"]
+        };
+        assert_eq!(commands, expected);
+    }
+
+    #[test]
     fn finds_the_env_file_that_sets_a_variable() {
         let dir = workspace(&[
             (".env", "PYTHONPATH=libs\nTOP=1\n"),
@@ -708,7 +730,7 @@ mod tests {
         let api = dir.path().join("api");
         let found = |command: &str, key: &str| {
             let file = env_file_with(&api, command, key)?;
-            Some(file.strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned())
+            Some(crate::deps::rel_path(dir.path(), &file))
         };
         assert_eq!(found("python app.py", "PYTHONPATH").as_deref(), Some("api/.env"));
         assert_eq!(found("python app.py", "TOP").as_deref(), Some(".env"));
@@ -769,7 +791,7 @@ mod tests {
         ]);
         let found = |folder: &str, command: &str| {
             let file = env_file_with(&dir.path().join(folder), command, "NODE_OPTIONS")?;
-            Some(file.strip_prefix(dir.path().join(folder)).unwrap().to_string_lossy().into_owned())
+            Some(crate::deps::rel_path(&dir.path().join(folder), &file))
         };
         for (folder, command) in [
             ("npm", "npm run dev"),

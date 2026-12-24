@@ -1109,6 +1109,16 @@ mod on_windows {
         auxin.line("Process exited with code 3");
     }
 
+    #[test]
+    fn a_wrapper_of_the_project_runs() {
+        let auxin = Auxin::open();
+        // For other systems' shells, and for cmd.
+        auxin.write("gradlew", "#!/bin/sh\n");
+        auxin.write("gradlew.bat", "@echo task %1\r\n");
+        auxin.start(r".\gradlew bootRun", StartSpec::default());
+        assert_eq!(auxin.line("task "), "bootRun");
+    }
+
     /// Not a test by itself, but the service of those below, by starting this very program again. It does with a
     /// Ctrl-C what its first word says.
     #[test]
