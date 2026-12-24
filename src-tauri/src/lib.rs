@@ -341,19 +341,13 @@ fn save_config(app: AppHandle, json: String) -> Result<(), String> {
 
 #[tauri::command]
 fn open_in_editor(path: String) -> Result<(), String> {
-    let env = process::shell_env();
-    let spawned = std::process::Command::new("code").arg(&path).env_clear().envs(env.iter().cloned()).spawn();
-    if spawned.is_ok() {
-        return Ok(());
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg(&path).spawn().map(|_| ()).map_err(|e| e.to_string())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        spawned.map(|_| ()).map_err(|e| e.to_string())
-    }
+    open_in_code(&path, process::shell_env(), |folder| tauri_plugin_opener::open_path(folder, None::<&str>).map_err(|e| e.to_string()))
+}
+
+/// Opens a folder in VS Code, or without that in what the system opens folders with, such as Finder.
+fn open_in_code(folder: &str, env: &[(String, String)], open: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
+    let code = std::process::Command::new("code").arg(folder).env_clear().envs(env.iter().cloned()).spawn();
+    if code.is_ok() { Ok(()) } else { open(folder) }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -456,6 +450,30 @@ mod tests {
         std::fs::write(&path, r#"{"version":1,"newer":true}"#).unwrap();
         adopt_old_config(&path);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"version":1,"newer":true}"#);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_opens_in_vs_code_or_else_where_the_system_opens_folders() {
+        let bin = tempfile::tempdir().unwrap();
+        let env = [("PATH".to_string(), format!("{}:/usr/bin:/bin", bin.path().display()))];
+        let mut elsewhere = vec![];
+        let mut open = |folder: &str| {
+            open_in_code(folder, &env, |folder| {
+                elsewhere.push(folder.to_string());
+                Ok(())
+            })
+        };
+        open("/w/before").unwrap();
+
+        let opened = bin.path().join("opened");
+        conns::tests::make_program(&bin.path().join("code"), &format!("printf %s \"$1\" > '{0}.part' && mv '{0}.part' '{0}'", opened.display()));
+        open("/w/my shop").unwrap();
+        let seen = (0..500).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            std::fs::read_to_string(&opened).ok()
+        });
+        assert_eq!((seen.as_deref(), &elsewhere[..]), (Some("/w/my shop"), &["/w/before".to_string()][..]));
     }
 
     #[test]

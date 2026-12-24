@@ -487,13 +487,19 @@ pub(crate) mod tests {
         words.iter().map(|w| w.to_string()).collect()
     }
 
+    /// Makes a script that can be run at once. Another program writes it: Linux runs no file that is open for writing, and
+    /// what another test is just starting has a copy of all that is open here.
+    #[cfg(unix)]
+    pub(crate) fn make_program(file: &Path, script: &str) {
+        let write = r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod +x "$1""#;
+        assert!(Command::new("sh").args(["-c", write, "sh"]).arg(file).arg(script).status().unwrap().success());
+    }
+
     /// Puts a stand-in for Docker in a folder, and gives the variables to find it with.
     #[cfg(unix)]
     fn stand_in(root: &Path, script: &str) -> [(String, String); 2] {
-        use std::os::unix::fs::PermissionsExt;
         let row = r#"row() { printf '%s\t%s\t%s\t%s\t%s\n' "$@"; }"#;
-        std::fs::write(root.join("docker"), format!("#!/bin/sh\n{row}\n{script}\n")).unwrap();
-        std::fs::set_permissions(root.join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        make_program(&root.join("docker"), &format!("{row}\n{script}"));
         [("PATH".to_string(), format!("{}:/usr/bin:/bin", root.display())), ("TAG".to_string(), "dev".to_string())]
     }
 

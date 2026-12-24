@@ -10,7 +10,7 @@ import { StatusMark } from "../components/status";
 import { Button, cx, IconButton, inputClass, Seg, SegButton } from "../components/ui";
 import { api } from "../lib/api";
 import { toCurl } from "../lib/curl";
-import { formatClock, SERVICE_COLORS } from "../lib/util";
+import { FILE_MANAGER, formatClock, SERVICE_COLORS } from "../lib/util";
 import { selectServices, startService, toast, useStore } from "../state/store";
 import { JourneyView, type JourneyViewProps } from "./JourneyView";
 import { allSteps, CHECK_OPS, outsideWorkspace, type BodyKind, type Check, type CheckOp, type FlowDoc, type FlowStep } from "./model";
@@ -929,7 +929,7 @@ function ResponseBody({ out }: { out: StepOutcome }) {
           Showing the first 10 MB of {formatBytes(r.size)}.
           {r.fullBodyPath && (
             <button className="underline underline-offset-2 hover:text-fg" onClick={() => void revealItemInDir(r.fullBodyPath!)}>
-              Show full response in Finder
+              Show full response in {FILE_MANAGER}
             </button>
           )}
         </div>

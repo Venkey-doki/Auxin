@@ -40,13 +40,13 @@ auxin flow run checkout    # run a flow, and show each request and what it led t
 
 ## Develop
 
-Requirements: Rust (stable), Node 20+, Xcode Command Line Tools.
+Requirements: Rust (stable), Node 20+, and on macOS the Xcode Command Line Tools. On Linux, a C compiler, `lsof` and the libraries Tauri builds against, on Debian and Ubuntu: `sudo apt install build-essential lsof libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`.
 
 ```bash
 npm install
 npm run tauri dev     # desktop app with hot reload
 npm run dev           # UI only, in a browser, with a fake backend (src/dev/mockBackend.ts)
-npm run build:app     # .app / .dmg in src-tauri/target/release/bundle, with the command line tool in it
+npm run build:app     # .app / .dmg, or .deb / .rpm, in src-tauri/target/release/bundle, with the command line tool in it
 ```
 
 Checks, git hooks and the commit message format: see [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -119,7 +119,7 @@ packaging uses, because Tauri refuses to compile while a bundled program is miss
 - **macOS and Linux, from a terminal:** `curl -fsSL https://<name>.vercel.app/install.sh | sh`. The script is a static file on the site; it detects the OS and CPU, downloads the right file from GitHub Releases and installs it. Files fetched by `curl` aren't quarantined, so the app opens without the prompt. Its source is in the repo so people can read it first.
 - **Homebrew:** a tap of our own (`brew install <user>/tap/auxin`), updated by the release workflow. The main Homebrew cask repo is not an option for an unsigned app.
 - **Windows:** run the installer; on SmartScreen, More info → Run anyway, until signing is in place.
-- **Linux:** AppImage (make executable, run), or `.deb` / `.rpm` with the system package tool.
+- **Linux:** AppImage (make executable, run), or `.deb` / `.rpm` with the system package tool, which also installs `lsof`: Auxin asks it which ports a service listens on. With an AppImage, install that yourself.
 
 ## Updates
 

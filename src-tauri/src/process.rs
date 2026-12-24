@@ -57,6 +57,9 @@ pub struct StatusEvent {
     pub ts: u64,
 }
 
+/// How long a service that was told to stop may take.
+const KILL_AFTER: Duration = Duration::from_secs(5);
+
 struct Running {
     pid: u32,
     stdin: Option<ChildStdin>,
@@ -197,6 +200,13 @@ impl<R: Runtime> Manager<R> {
         let id = spec.id.clone();
         thread::spawn(move || {
             let status = child.wait();
+            // A shell ends as soon as it's told to, while what it started may still be cleaning up. Until that is over,
+            // it's stopping, so that it gets the time for it and is killed if it doesn't end. One that can't even be
+            // killed doesn't keep it so for ever.
+            let limit = Instant::now() + KILL_AFTER + Duration::from_secs(1);
+            while stop_requested.load(Ordering::SeqCst) && group_remains(pid) && Instant::now() < limit {
+                thread::sleep(Duration::from_millis(50));
+            }
             let manager = app.state::<Arc<Manager<R>>>();
             manager.procs.lock().unwrap().remove(&id);
             let code = status.as_ref().ok().and_then(|s| s.code());
@@ -231,7 +241,7 @@ impl<R: Runtime> Manager<R> {
         let app = self.app.clone();
         let id = id.to_string();
         thread::spawn(move || {
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(KILL_AFTER);
             let manager = app.state::<Arc<Manager<R>>>();
             let still = manager.procs.lock().unwrap().get(&id).map(|r| r.pid) == Some(pid);
             if still {
@@ -353,6 +363,17 @@ fn kill_group(pid: u32) {
     }
 }
 
+/// Whether any of the processes a service started is left.
+#[cfg(unix)]
+fn group_remains(pid: u32) -> bool {
+    unsafe { libc::kill(-(pid as i32), 0) == 0 }
+}
+
+#[cfg(windows)]
+fn group_remains(_pid: u32) -> bool {
+    false
+}
+
 #[cfg(windows)]
 fn terminate_group(pid: u32) {
     let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T"]).status();
@@ -460,11 +481,18 @@ pub fn read_shell_env() -> Vec<(String, String)> {
     let base: Vec<(String, String)> = std::env::vars().collect();
     #[cfg(unix)]
     {
+        use std::os::unix::process::CommandExt;
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
         const MARK: &str = "__AUXIN_ENV__";
-        let child =
-            Command::new(&shell).args(["-ilc", &format!("printf '{MARK}'; env -0")]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
-        if let Ok(mut child) = child {
+        let mut ask = Command::new(&shell);
+        ask.args(["-ilc", &format!("printf '{MARK}'; env -0")]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        // An interactive shell takes the terminal the app was started from and keeps it, so Ctrl-C would no longer end the
+        // app. Behind `auxin &` it even stops the app, to wait for the terminal. In a session of its own it has none.
+        // SAFETY: only a system call, as is needed between fork and exec.
+        unsafe {
+            ask.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
+        if let Ok(mut child) = ask.spawn() {
             let (tx, rx) = mpsc::channel();
             let mut out = child.stdout.take().unwrap();
             thread::spawn(move || {
@@ -503,10 +531,6 @@ mod tests {
     use tauri::Listener;
     use tauri::test::MockRuntime;
 
-    fn group_alive(pid: u32) -> bool {
-        unsafe { libc::kill(-(pid as i32), 0) == 0 }
-    }
-
     #[test]
     fn start_streams_output_and_stop_kills_whole_tree() {
         let (_dir, manager, _otel, _port, lines) = with_receiver();
@@ -528,15 +552,15 @@ mod tests {
         for line in ["hello-from-auxin", "custom-env-ok"] {
             wait_until(line, || lines.lock().unwrap().contains(&(line.to_string(), "stdout".to_string())));
         }
-        assert!(group_alive(pid));
+        assert!(group_remains(pid));
 
         manager.stop("svc").unwrap();
         let deadline = Instant::now() + Duration::from_secs(4);
-        while Instant::now() < deadline && (!manager.running().is_empty() || group_alive(pid)) {
+        while Instant::now() < deadline && (!manager.running().is_empty() || group_remains(pid)) {
             thread::sleep(Duration::from_millis(50));
         }
         assert!(manager.running().is_empty(), "manager forgot the process");
-        assert!(!group_alive(pid), "background child survived stop");
+        assert!(!group_remains(pid), "background child survived stop");
     }
 
     /// The text and stream of each line that services print.
@@ -683,7 +707,7 @@ mod tests {
             manager
                 .start(StartSpec {
                     id: id.into(),
-                    command: format!("echo \"{id}: ${{NODE_OPTIONS-the file's}}|${{PYTHONPATH-the file's}}\""),
+                    command: format!("echo \"{id}: ${{NODE_OPTIONS-from the file}}|${{PYTHONPATH-from the file}}\""),
                     cwd: dir.path().to_string_lossy().into(),
                     env: own.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
                     live_helper: true,
@@ -968,7 +992,7 @@ mod tests {
         manager.shutdown_all();
         thread::sleep(Duration::from_millis(300));
         for pid in pids {
-            assert!(!group_alive(pid), "group {pid} still alive after shutdown");
+            assert!(!group_remains(pid), "group {pid} still alive after shutdown");
         }
     }
 
@@ -990,6 +1014,71 @@ mod tests {
             s.spawn(|| manager.shutdown_all());
         });
         assert_eq!(said(), "ready\ntold\ncleaned up\n");
+    }
+
+    /// A shell that starts more than one program stays there, and so does /bin/sh on Debian and Ubuntu for just one.
+    /// It ends as soon as it is told to, before what it started has.
+    #[test]
+    fn a_service_has_stopped_once_all_it_started_has() {
+        let app = tauri::test::mock_app();
+        let manager = Arc::new(Manager::new(app.handle().clone()));
+        app.manage(manager.clone());
+        let folder = tempfile::tempdir().unwrap();
+        let start = |id: &str, on_stop: &str| {
+            let log = folder.path().join(id);
+            let command = format!(r#"sh -c 'sleep 30 & trap "{on_stop}" TERM; echo ready >> {id}; wait; wait'; true"#);
+            let pid = manager.start(StartSpec { id: id.into(), command, cwd: folder.path().to_string_lossy().into(), ..Default::default() }).unwrap();
+            wait_until("start", || std::fs::read_to_string(&log).is_ok_and(|said| said == "ready\n"));
+            (pid, log)
+        };
+
+        let (_, tidy) = start("tidy", "sleep 1; echo cleaned up >> tidy; exit");
+        let (stuck, _) = start("stuck", "sleep 30");
+        manager.stop("tidy").unwrap();
+        manager.stop("stuck").unwrap();
+        wait_until("stop", || manager.running().iter().all(|(id, _)| id != "tidy"));
+        assert_eq!(std::fs::read_to_string(tidy).unwrap(), "ready\ncleaned up\n");
+        assert!(manager.running().iter().any(|(id, _)| id == "stuck"));
+        wait_until("being killed", || manager.running().is_empty());
+        assert!(!group_remains(stuck));
+
+        let (_, on_quit) = start("quit", "sleep 1; echo cleaned up >> quit; exit");
+        manager.shutdown_all();
+        assert_eq!(std::fs::read_to_string(on_quit).unwrap(), "ready\ncleaned up\n");
+    }
+
+    /// Not a test of its own, but the app that the one below starts in a terminal.
+    #[test]
+    #[ignore = "the test below starts it"]
+    fn app_in_a_terminal() {
+        if std::env::var_os("AUXIN_TEST_TERMINAL").is_some() {
+            read_shell_env();
+            // SAFETY: system calls without pointers.
+            let still_ours = unsafe { libc::tcgetpgrp(0) == libc::getpgrp() };
+            std::process::exit(if still_ours { 7 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn asking_the_shell_leaves_the_terminal_to_the_app() {
+        use std::fs::File;
+        use std::os::fd::FromRawFd;
+        use std::os::unix::process::CommandExt;
+        use std::ptr::null_mut;
+        let (mut screen, mut terminal) = (-1, -1);
+        // SAFETY: it fills in the two descriptors, which the files then own.
+        let (_screen, terminal) = unsafe {
+            assert_eq!(libc::openpty(&mut screen, &mut terminal, null_mut(), null_mut(), null_mut()), 0);
+            (File::from_raw_fd(screen), File::from_raw_fd(terminal))
+        };
+        let mut app = Command::new(std::env::current_exe().unwrap());
+        app.args(["--exact", "process::tests::app_in_a_terminal", "--ignored"]).env("AUXIN_TEST_TERMINAL", "1").env("SHELL", "/bin/bash");
+        // SAFETY: only system calls, as is needed between fork and exec.
+        unsafe {
+            app.pre_exec(|| if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
+        // Ctrl-C has to reach it there.
+        assert_eq!(app.stdin(terminal).stdout(Stdio::null()).status().unwrap().code(), Some(7));
     }
 
     #[test]

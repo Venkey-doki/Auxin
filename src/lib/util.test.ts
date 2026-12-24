@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { composedContainer, detectPorts, refusedPort, takenPorts, unfinishedContainer } from "./util";
+import { composedContainer, detectPorts, refusedPort, shortPath, takenPorts, unfinishedContainer } from "./util";
 
 describe("detectPorts", () => {
   it("finds the port a server announces", () => {
@@ -137,4 +137,14 @@ describe("isWindows", () => {
     vi.resetModules();
     expect((await import("./util")).isWindows).toBe(expected);
   });
+});
+
+describe("shortPath", () => {
+  it.each([
+    ["/Users/ann/shop/api", "~/shop/api"],
+    ["/home/ann/shop/api", "~/shop/api"],
+    ["/home/ann", "~"],
+    ["/srv/shop", "/srv/shop"],
+    ["/srv/home/ann/shop", "/srv/home/ann/shop"],
+  ])("writes %s as %s", (path, short) => expect(shortPath(path)).toBe(short));
 });
