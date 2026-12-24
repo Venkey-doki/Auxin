@@ -90,6 +90,8 @@ pub struct Container {
     /// What it publishes: (on this machine, inside the container). None for one that runs on this machine's own
     /// network, as Docker doesn't know its ports.
     ports: Option<Vec<(u16, u16)>>,
+    /// The Compose project it's of, if any.
+    project: Option<String>,
 }
 
 pub type Containers = HashMap<String, Container>;
@@ -115,17 +117,53 @@ pub fn running_containers(docker: &[String], env: &[(String, String)]) -> Option
     list(&mut ask)
 }
 
+/// What Docker knows of a container, whether it runs or not.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct Facts {
+    /// The Compose project it's of, if any.
+    project: Option<String>,
+    /// The ports on this machine it's meant to publish. When one is taken, Docker may start it without.
+    wants: Vec<u16>,
+}
+
+/// The facts about the container with this name. `docker` is as for `running_containers`. None when it isn't there, or
+/// Docker can't say. One at a time, as Docker Desktop takes 3 s for each that runs without a port it's meant to have.
+pub fn inspect_container(docker: &[String], name: &str, env: &[(String, String)]) -> Option<Facts> {
+    let (program, options) = docker.split_first()?;
+    let mut ask = Command::new(program);
+    ask.args(options).args(["container", "inspect", "--", name]).envs(env.iter().cloned());
+    let (_, out) = ask_docker(&mut ask)?;
+    let found: serde_json::Value = serde_json::from_str(&out).ok()?;
+    // What's missing in there reads as null.
+    let container = found.get(0)?;
+    let project = container["Config"]["Labels"]["com.docker.compose.project"].as_str();
+    let ports = container["HostConfig"]["PortBindings"].as_object().into_iter().flatten();
+    let tcp = ports.filter(|(inside, _)| inside.ends_with("/tcp")).filter_map(|(_, outside)| outside.as_array()).flatten();
+    // Empty for any free port, and "8080-8090" for any of a range: it doesn't miss a certain one then.
+    let wants = tcp.filter_map(|port| port["HostPort"].as_str()?.parse().ok()).collect();
+    Some(Facts { project: project.map(Into::into), wants })
+}
+
+/// Whether Docker could answer, and what it said. None if it didn't in time.
+fn ask_docker(ask: &mut Command) -> Option<(bool, String)> {
+    // The first call after Docker has been idle can take seconds.
+    output(ask, Duration::from_secs(5))
+}
+
 /// Runs `ps`, whose rows are those of `COMPOSE_ROW` or `DOCKER_ROW`.
 fn list(ask: &mut Command) -> Option<Containers> {
-    // The first call after Docker has been idle can take seconds.
-    let (ok, out) = output(ask, Duration::from_secs(5))?;
+    let (ok, out) = ask_docker(ask)?;
     let mut found = Containers::new();
     for row in out.lines() {
         // Not those of "compose run".
-        let [name, "False", status, network, ports] = row.split('\t').collect::<Vec<_>>()[..] else { continue };
+        let [name, "False", status, network, ports, project] = row.split('\t').collect::<Vec<_>>()[..] else { continue };
         let state = state_from(status);
         let ports = (network != "host" || !status.starts_with("Up")).then(|| parse_published(ports));
-        let all = found.entry(name.to_string()).or_insert(Container { state, ports: Some(vec![]) });
+        let all = found.entry(name.to_string()).or_insert_with(|| Container {
+            state,
+            ports: Some(vec![]),
+            project: (!project.is_empty()).then(|| project.to_string()),
+        });
         all.state = all.state.min(state);
         all.ports = all.ports.take().zip(ports).map(|(all, more)| [all, more].concat());
     }
@@ -143,8 +181,9 @@ fn state_from(status: &str) -> State {
     }
 }
 
-const COMPOSE_ROW: &str = "{{.Service}}\t{{.Label \"com.docker.compose.oneoff\"}}\t{{.Status}}\t{{.Networks}}\t{{.Ports}}";
-const DOCKER_ROW: &str = "{{.Names}} {{.ID}}\tFalse\t{{.Status}}\t{{.Networks}}\t{{.Ports}}";
+const COMPOSE_ROW: &str =
+    "{{.Service}}\t{{.Label \"com.docker.compose.oneoff\"}}\t{{.Status}}\t{{.Networks}}\t{{.Ports}}\t{{.Label \"com.docker.compose.project\"}}";
+const DOCKER_ROW: &str = "{{.Names}} {{.ID}}\tFalse\t{{.Status}}\t{{.Networks}}\t{{.Ports}}\t{{.Label \"com.docker.compose.project\"}}";
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -453,7 +492,10 @@ pub(crate) mod tests {
         for (status, state) in cases {
             assert_eq!(state_from(status), state, "{status}");
         }
-        assert_eq!(serde_json::to_value(Container { state: Up, ports: None }).unwrap(), serde_json::json!({ "state": "up", "ports": null }));
+        assert_eq!(
+            serde_json::to_value(Container { state: Up, ports: None, project: None }).unwrap(),
+            serde_json::json!({ "state": "up", "ports": null, "project": null })
+        );
     }
 
     #[test]
@@ -496,7 +538,7 @@ pub(crate) mod tests {
     /// Puts a stand-in for Docker in a folder, and gives the variables to find it with.
     #[cfg(unix)]
     fn stand_in(root: &Path, script: &str) -> [(String, String); 2] {
-        let row = r#"row() { printf '%s\t%s\t%s\t%s\t%s\n' "$@"; }"#;
+        let row = r#"row() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$@"; }"#;
         make_program(&root.join("docker"), &format!("{row}\n{script}"));
         [("PATH".to_string(), format!("{}:/usr/bin:/bin", root.display())), ("TAG".to_string(), "dev".to_string())]
     }
@@ -512,15 +554,15 @@ pub(crate) mod tests {
         docker(
             r#"[ -f docker ] && [ "$TAG" = dev ] || exit 1 # in the folder, with the variables
             case "$*" in "compose -f My Infra/c.yml ps -a --orphans=false --format "*" web db") ;; *) exit 1;; esac
-            row db False 'Up 5 seconds' shop_default '0.0.0.0:5433->5432/tcp'
-            row web False 'Up Less than a second' shop_default '0.0.0.0:8080->80/tcp'
-            row web False 'Up 3 minutes' shop_default '0.0.0.0:8081->80/tcp'
-            row worker False 'Restarting (1) 3 seconds ago' shop_default ''
-            row proxy False 'Up 2 hours' host ''
-            row migrate False 'Exited (0) 2 hours ago' host ''
-            row shell True 'Up 5 seconds' shop_default ''"#,
+            row db False 'Up 5 seconds' shop_default '0.0.0.0:5433->5432/tcp' shop
+            row web False 'Up Less than a second' shop_default '0.0.0.0:8080->80/tcp' shop
+            row web False 'Up 3 minutes' shop_default '0.0.0.0:8081->80/tcp' shop
+            row worker False 'Restarting (1) 3 seconds ago' shop_default '' shop
+            row proxy False 'Up 2 hours' host '' shop
+            row migrate False 'Exited (0) 2 hours ago' host '' shop
+            row shell True 'Up 5 seconds' shop_default '' shop"#,
         );
-        let service = |name: &str, state, ports| (name.to_string(), Container { state, ports });
+        let service = |name: &str, state, ports| (name.to_string(), Container { state, ports, project: Some("shop".into()) });
         let found = HashMap::from([
             service("db", State::Up, Some(vec![(5433, 5432)])),
             service("web", State::Up, Some(vec![(8080, 80), (8081, 80)])), // two of them
@@ -542,11 +584,11 @@ pub(crate) mod tests {
     #[test]
     fn docker_on_windows_is_understood_as_well() {
         const COMPOSE: &str = "\
-            db\tFalse\tUp 3 minutes (healthy)\tshop_default\t0.0.0.0:5433->5432/tcp, [::]:5433->5432/tcp\n\
-            db\tTrue\tUp 1 minute\tshop_default\t\n\
-            metrics\tFalse\tUp 2 minutes\thost\t\n\
-            migrate\tFalse\tExited (0) 2 minutes ago\tshop_default\t\n\
-            web\tFalse\tUp 2 minutes\tshop_default\t0.0.0.0:8080-8081->8080-8081/tcp, [::]:8080-8081->8080-8081/tcp, 9000/tcp\n";
+            db\tFalse\tUp 3 minutes (healthy)\tshop_default\t0.0.0.0:5433->5432/tcp, [::]:5433->5432/tcp\tshop\n\
+            db\tTrue\tUp 1 minute\tshop_default\t\tshop\n\
+            metrics\tFalse\tUp 2 minutes\thost\t\tshop\n\
+            migrate\tFalse\tExited (0) 2 minutes ago\tshop_default\t\tshop\n\
+            web\tFalse\tUp 2 minutes\tshop_default\t0.0.0.0:8080-8081->8080-8081/tcp, [::]:8080-8081->8080-8081/tcp, 9000/tcp\tshop\n";
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("rows"), COMPOSE).unwrap();
         #[cfg(unix)]
@@ -556,7 +598,7 @@ pub(crate) mod tests {
         #[cfg(windows)]
         std::fs::write(root.path().join(docker), "@type rows\r\n").unwrap();
         let found = compose_containers(root.path(), &[docker.into(), "compose".into()], &[], &env);
-        let service = |name: &str, state, ports| (name.to_string(), Container { state, ports });
+        let service = |name: &str, state, ports| (name.to_string(), Container { state, ports, project: Some("shop".into()) });
         let all = [
             service("db", State::Up, Some(vec![(5433, 5432)])),
             service("metrics", State::Up, None),
@@ -574,20 +616,54 @@ pub(crate) mod tests {
             root.path(),
             r#"[ "$TAG" = dev ] || exit 1
             case "$*" in "--context dev ps --format {{.Names}} {{.ID}}"*) ;; *) exit 1;; esac
-            row 'shop-db-1 3f2a91c07b1e' False 'Up 5 seconds' shop_default '0.0.0.0:5433->5432/tcp, [::]:5433->5432/tcp'
-            row 'proxy 77aa91c07b1e' False 'Up 2 hours' host ''
-            row 'pg 1f0c91c07b1e' False 'Up 1 second' bridge '0.0.0.0:5434->5432/tcp'"#,
+            row 'shop-db-1 3f2a91c07b1e' False 'Up 5 seconds' shop_default '0.0.0.0:5433->5432/tcp, [::]:5433->5432/tcp' shop
+            row 'proxy 77aa91c07b1e' False 'Up 2 hours' host '' ''
+            row 'pg 1f0c91c07b1e' False 'Up 1 second' bridge '0.0.0.0:5434->5432/tcp' ''
+            row 'shop-web-1 9b1c91c07b1e' False 'Up 5 seconds' '' '80/tcp' shop # without its port, as someone else has that"#,
         );
+        let container = |name: &str, state, ports, project: Option<&str>| (name.to_string(), Container { state, ports, project: project.map(Into::into) });
         let all = HashMap::from([
-            ("shop-db-1 3f2a91c07b1e".to_string(), Container { state: State::Up, ports: Some(vec![(5433, 5432)]) }),
-            ("proxy 77aa91c07b1e".to_string(), Container { state: State::Up, ports: None }),
-            ("pg 1f0c91c07b1e".to_string(), Container { state: State::Down, ports: Some(vec![(5434, 5432)]) }),
+            container("shop-db-1 3f2a91c07b1e", State::Up, Some(vec![(5433, 5432)]), Some("shop")),
+            container("proxy 77aa91c07b1e", State::Up, None, None),
+            container("pg 1f0c91c07b1e", State::Down, Some(vec![(5434, 5432)]), None),
+            container("shop-web-1 9b1c91c07b1e", State::Up, Some(vec![]), Some("shop")),
         ]);
         assert_eq!(running_containers(&strings(&["docker", "--context", "dev"]), &env), Some(all));
 
         let env = stand_in(root.path(), "exit 1"); // the daemon isn't running
         assert_eq!(running_containers(&strings(&["docker"]), &env), None);
         assert_eq!(running_containers(&[], &env), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_knows_the_project_of_a_container_and_the_ports_it_should_have() {
+        let root = tempfile::tempdir().unwrap();
+        let ask = |script: &str| {
+            let env = stand_in(root.path(), script);
+            inspect_container(&strings(&["docker", "--context", "dev"]), "shop-db-1", &env)
+        };
+        let facts = |project: Option<&str>, wants| Some(Facts { project: project.map(Into::into), wants });
+        // As Docker 29 has it for one that runs without its port, as someone else has that.
+        let db = ask(r#"[ "$TAG" = dev ] || exit 1
+            [ "$*" = "--context dev container inspect -- shop-db-1" ] || exit 1
+            cat <<'JSON'
+            [{"Id": "0a6f", "Name": "/shop-db-1", "Config": {"Labels": {"com.docker.compose.project": "shop"}},
+              "HostConfig": {"PortBindings": {
+                "5432/tcp": [{"HostIp": "", "HostPort": "5433"}, {"HostIp": "::1", "HostPort": "5434"}],
+                "53/udp": [{"HostIp": "", "HostPort": "53"}], "80/tcp": [{"HostIp": "", "HostPort": "8080-8081"}],
+                "81/tcp": [{"HostIp": "", "HostPort": ""}], "82/tcp": null, "83/tcp": [{}]}},
+              "NetworkSettings": {"Ports": {"5432/tcp": []}}}]
+JSON"#);
+        // Any port of a range will do, so none of those is missed.
+        assert_eq!(db, facts(Some("shop"), vec![5433, 5434]));
+
+        assert_eq!(ask(r#"echo '[{"Config": {"Labels": null}, "HostConfig": {"PortBindings": null}}]'"#), facts(None, vec![]));
+        assert_eq!(ask("echo '[{}]'"), facts(None, vec![]));
+        assert_eq!(ask("echo '[]'; exit 1"), None, "there is no such container, or the daemon isn't running");
+        assert_eq!(ask("echo 'unknown command'"), None);
+        assert_eq!(inspect_container(&[], "pg", &[]), None);
+        assert_eq!(inspect_container(&strings(&["auxin-no-such-program"]), "pg", &[]), None);
     }
 
     /// Against the real Docker, which has to run and to have the image alpine. By hand:
@@ -631,10 +707,35 @@ pub(crate) mod tests {
         compose(app, &["--profile", "dev", "down", "--remove-orphans", "-t", "1"]);
         let (_, db_container) = running.iter().find(|(name, _)| name.starts_with("auxin-lf-real-db-1 ")).unwrap();
         assert!(db_container.state == State::Up && db_container.ports.as_ref().is_some_and(|p| p[0].1 == 5432));
-        let said = String::from_utf8_lossy(&again.stderr).split_whitespace().collect::<Vec<_>>().join(" ");
+        let words = |out: &std::process::Output| String::from_utf8_lossy(&out.stderr).split_whitespace().collect::<Vec<_>>().join(" ");
+        let said = words(&again);
         assert!(said.contains("Container auxin-lf-real-db-1 Running"), "{said}");
         let (none, both) = (Some(vec![]), Some(vec![("job".to_string(), State::Done), up("web")]));
         assert_eq!(seen, [none.clone(), none, both.clone(), both, Some(vec![up("tool")]), Some(vec![up("db")]), Some(vec![up("db")]), None]);
+
+        // Two projects want the same port. Docker refuses it to the second once, and then starts its container without.
+        let port = real::free_port();
+        std::fs::write(root.path().join("one.yml"), format!("services:\n{}", service("db", &format!("command: sleep 60\n    ports: ['{port}:5432']"))))
+            .unwrap();
+        let project = |name: &str, args: &[&str]| {
+            Command::new("docker").args(["compose", "-p", name, "-f", "one.yml"]).args(args).current_dir(root.path()).output().unwrap()
+        };
+        let ups = ["auxin-lf-first", "auxin-lf-second", "auxin-lf-second"].map(|name| project(name, &["up", "-d"]));
+        let docker = strings(&["docker"]);
+        let known = ["auxin-lf-first-db-1", "auxin-lf-second-db-1", "auxin-lf-none"].map(|name| inspect_container(&docker, name, &[]));
+        let mut has: Vec<_> = running_containers(&docker, &[]).unwrap().into_iter().collect();
+        for name in ["auxin-lf-first", "auxin-lf-second"] {
+            project(name, &["down", "-t", "1"]);
+        }
+        assert_eq!(ups.each_ref().map(|up| up.status.success()), [true, false, true]);
+        assert!(words(&ups[1]).contains("on endpoint auxin-lf-second-db-1 ("), "{}", words(&ups[1]));
+        has.retain(|(name, _)| name.starts_with("auxin-lf-first-") || name.starts_with("auxin-lf-second-"));
+        has.sort_by(|a, b| a.0.cmp(&b.0));
+        let project = |name: &str| Some(name.to_string());
+        let listed: Vec<_> = has.into_iter().map(|(_, c)| (c.project, c.ports.unwrap())).collect();
+        assert_eq!(listed, [(project("auxin-lf-first"), vec![(port, 5432)]), (project("auxin-lf-second"), vec![])]);
+        let facts = |name: &str| Some(Facts { project: project(name), wants: vec![port] });
+        assert_eq!(known, [facts("auxin-lf-first"), facts("auxin-lf-second"), None]);
     }
 
     #[test]

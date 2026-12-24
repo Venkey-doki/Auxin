@@ -58,6 +58,12 @@ export function composedContainer(plain: string): string | undefined {
   return /\bContainer ([\w.-]+)\s+(Created|Recreated|Starting|Started|Running|Healthy)\b/.exec(plain)?.[1];
 }
 
+/** The container that Docker can't give its port, as another one has that, and the port. */
+export function deniedContainer(plain: string): [name: string, port: number] | undefined {
+  const m = /\bon endpoint ([\w.-]+) \(\w+\): Bind for \S+:(\d+) failed\b/.exec(plain);
+  return m ? [m[1], Number(m[2])] : undefined;
+}
+
 /** The container that Compose begins to create or replace. It names those that depend on this one only once that's done. */
 export function unfinishedContainer(plain: string): string | undefined {
   return /\bContainer ([\w.-]+)\s+(Creating|Recreate)\b/.exec(plain)?.[1];

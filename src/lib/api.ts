@@ -151,8 +151,17 @@ export interface Container {
   state: "up" | "done" | "down";
   /** Null for one on this machine's own network. */
   ports: Published[] | null;
+  /** The Compose project it's of, if any. */
+  project?: string | null;
 }
 export type Containers = Record<string, Container>;
+
+export interface ContainerFacts {
+  /** The Compose project it's of, if any. */
+  project: string | null;
+  /** The ports on this machine it's meant to publish. When one is taken, Docker may start it without. */
+  wants: number[];
+}
 
 export const api = {
   scanWorkspace: (root: string) => invoke<DetectedService[]>("scan_workspace", { root }),
@@ -177,6 +186,11 @@ export const api = {
    * before "compose". Null if Docker can't say.
    */
   runningContainers: (docker: string[], env: [string, string][]) => invoke<Containers | null>("running_containers", { docker, env }),
+  /**
+   * What Docker knows of the container with this name. Null if it isn't there, or Docker can't say. Docker Desktop takes
+   * 3 s for one that runs without a port it's meant to have.
+   */
+  inspectContainer: (docker: string[], name: string, env: [string, string][]) => invoke<ContainerFacts | null>("inspect_container", { docker, name, env }),
   loadConfig: () => invoke<string | null>("load_config"),
   saveConfig: (json: string) => invoke<void>("save_config", { json }),
   openInEditor: (path: string) => invoke<void>("open_in_editor", { path }),

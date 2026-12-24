@@ -1,5 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { basename, composedContainer, detectPorts, isAbsolute, joinPath, pathInside, refusedPort, shortPath, takenPorts, unfinishedContainer } from "./util";
+import {
+  basename,
+  composedContainer,
+  deniedContainer,
+  detectPorts,
+  isAbsolute,
+  joinPath,
+  pathInside,
+  refusedPort,
+  shortPath,
+  takenPorts,
+  unfinishedContainer,
+} from "./util";
 
 describe("detectPorts", () => {
   it("finds the port a server announces", () => {
@@ -54,6 +66,20 @@ describe("refusedPort", () => {
       ["Seeding users: that email address is already in use, skipping", undefined],
     ];
     for (const [line, port] of lines) expect(refusedPort(line), line).toBe(port);
+  });
+});
+
+describe("deniedContainer", () => {
+  it("finds the container that Docker can't give its port, and which port that is", () => {
+    const failed = "Error response from daemon: failed to set up container networking: driver failed programming external connectivity on endpoint";
+    const lines: [string, [string, number] | undefined][] = [
+      // Docker 29.7. After "tail -n 1" that's all there is to see.
+      [`${failed} infra-db-1 (f7a66f4ec855): Bind for 0.0.0.0:5433 failed: port is already allocated`, ["infra-db-1", 5433]],
+      [`${failed} pg (f7a66f4ec855): Bind for [::1]:5433 failed: port is already allocated`, ["pg", 5433]],
+      [`${failed} pg (f7a66f4ec855): failed to bind host port for 0.0.0.0:80: permission denied`, undefined],
+      ["Port 5433 is already allocated", undefined],
+    ];
+    for (const [line, denied] of lines) expect(deniedContainer(line), line).toEqual(denied);
   });
 });
 
