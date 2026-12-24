@@ -80,6 +80,11 @@ describe("curl export", () => {
     expect(toCurl({ ...request, method: "HEAD", body: "x" })).toContain("curl -X HEAD 'http://a/b'");
   });
 
+  it("quotes a method that isn't a plain word, as a flow file from elsewhere can have anything there", () => {
+    expect(toCurl({ ...request, method: "GET; ID #" })).toBe("curl -X 'GET; ID #' 'http://a/b'");
+    expect(toCurl({ ...request, method: "M-SEARCH" })).toBe("curl -X M-SEARCH 'http://a/b'");
+  });
+
   it("sends a header without a value too", () => {
     const headers: [string, string][] = [
       ["X-Empty", ""],

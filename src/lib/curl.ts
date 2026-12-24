@@ -119,7 +119,7 @@ export function toCurl(r: ParsedRequest & { file?: string }): string {
     .replace(/[^\x21-\x7e]|["<>]/gu, encodeURIComponent);
   const body = r.file ? `--data-binary ${q(`@${r.file}`)}` : r.body && `--data-raw ${q(r.body)}`;
   // With -X HEAD, curl waits for a body that never comes, but it refuses -I for a request that has a body itself.
-  const method = r.method === "HEAD" && !body ? "-I" : `-X ${r.method}`;
+  const method = r.method === "HEAD" && !body ? "-I" : `-X ${/^[A-Z-]+$/.test(r.method) ? r.method : q(r.method)}`;
   // Without -g, brackets and braces are patterns to curl.
   const parts = [`curl ${method} ${/[[\]{}]/.test(url) ? "-g " : ""}${q(url)}`];
   r.headers.forEach(([k, v]) => parts.push(`-H ${q(v.trim() ? `${k}: ${v}` : `${k};`)}`));
