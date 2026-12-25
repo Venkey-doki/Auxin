@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "name": "Order without an address",
+  "services": [
+    { "ref": "api", "alias": "api" },
+    { "ref": "worker", "alias": "worker" }
+  ],
+  "steps": [
+    {
+      "id": "order",
+      "type": "http",
+      "name": "Order without an address",
+      "http": {
+        "method": "POST",
+        "url": "{{api}}/orders",
+        "headers": { "Content-Type": "application/json" },
+        "body": { "json": {} }
+      },
+      "checks": [{ "left": "status", "op": "==", "right": 202 }]
+    }
+  ]
+}

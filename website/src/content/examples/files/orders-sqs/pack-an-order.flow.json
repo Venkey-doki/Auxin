@@ -1,0 +1,34 @@
+{
+  "version": 2,
+  "name": "Pack an order",
+  "services": [
+    { "ref": "api", "alias": "api" },
+    { "ref": "worker", "alias": "worker" }
+  ],
+  "steps": [
+    {
+      "id": "order",
+      "type": "http",
+      "name": "Place an order",
+      "http": {
+        "method": "POST",
+        "url": "{{api}}/orders",
+        "headers": { "Content-Type": "application/json" },
+        "body": { "json": { "item": "tea" } }
+      },
+      "extract": { "orderId": "body.id" },
+      "checks": [{ "left": "status", "op": "==", "right": 202 }]
+    },
+    {
+      "id": "packed",
+      "type": "http",
+      "name": "Wait until it is packed",
+      "http": { "method": "GET", "url": "{{api}}/orders/{{orderId}}" },
+      "wait": {
+        "until": [{ "left": "body.status", "op": "==", "right": "packed" }],
+        "everyMs": 500,
+        "maxTries": 20
+      }
+    }
+  ]
+}

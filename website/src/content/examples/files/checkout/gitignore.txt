@@ -1,0 +1,2 @@
+.auxin/env/*.secret.json
+.auxin/runs/
