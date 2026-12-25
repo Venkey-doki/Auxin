@@ -26,32 +26,36 @@ async function main() {
   await producer.connect();
   const sqs = new SQSClient({});
 
-  const send = {
-    "redis-list": () => redis.lpush("jobs", JSON.stringify(job)),
-    "redis-list-continued": async () => {
-      const trace = {};
-      propagation.inject(context.active(), trace);
-      await redis.lpush("jobs", JSON.stringify({ ...job, trace }));
-    },
-    "redis-list-chain": () => addWithTrace(redis, "resize-jobs", job),
-    "redis-list-node-redis": () => nodeRedis.lPush("node-redis-jobs", JSON.stringify(job)),
-    bullmq: () => emails.add("welcome", job),
-    "bullmq-otel": () => traced.add("welcome", job),
-    "bullmq-otel-retried": () => traced.add("flaky", job, { attempts: 2, backoff: 300 }),
-    "bullmq-otel-failed": () => traced.add("broken", job, { attempts: 2 }),
-    "bullmq-otel-queue-only": () => halfTraced.add("welcome", job),
-    rabbitmq: () => channel.sendToQueue("emails", Buffer.from(JSON.stringify(job))),
-    "rabbitmq-retried": () => channel.publish("shop", "order.placed", Buffer.from(JSON.stringify(job))),
-    "rabbitmq-dead-letter": () => channel.sendToQueue("invoices", Buffer.from(JSON.stringify(job))),
-    kafka: () => producer.send({ topic: "emails", messages: [{ value: JSON.stringify(job) }] }),
-    "kafka-batch": () => producer.send({ topic: "emails-batch", messages: [{ value: JSON.stringify(job) }] }),
-    sqs: () => sqs.send(new SendMessageCommand({ QueueUrl: `${SQS_URL}/emails`, MessageBody: JSON.stringify(job) })),
-    "sqs-continued": () => sqs.send(new SendMessageCommand({ QueueUrl: `${SQS_URL}/emails-continued`, MessageBody: JSON.stringify(job) })),
-  };
+  const cases = new Map(
+    Object.entries({
+      "redis-list": () => redis.lpush("jobs", JSON.stringify(job)),
+      "redis-list-continued": async () => {
+        const trace = {};
+        propagation.inject(context.active(), trace);
+        await redis.lpush("jobs", JSON.stringify({ ...job, trace }));
+      },
+      "redis-list-chain": () => addWithTrace(redis, "resize-jobs", job),
+      "redis-list-node-redis": () => nodeRedis.lPush("node-redis-jobs", JSON.stringify(job)),
+      bullmq: () => emails.add("welcome", job),
+      "bullmq-otel": () => traced.add("welcome", job),
+      "bullmq-otel-retried": () => traced.add("flaky", job, { attempts: 2, backoff: 300 }),
+      "bullmq-otel-failed": () => traced.add("broken", job, { attempts: 2 }),
+      "bullmq-otel-queue-only": () => halfTraced.add("welcome", job),
+      rabbitmq: () => channel.sendToQueue("emails", Buffer.from(JSON.stringify(job))),
+      "rabbitmq-retried": () => channel.publish("shop", "order.placed", Buffer.from(JSON.stringify(job))),
+      "rabbitmq-dead-letter": () => channel.sendToQueue("invoices", Buffer.from(JSON.stringify(job))),
+      kafka: () => producer.send({ topic: "emails", messages: [{ value: JSON.stringify(job) }] }),
+      "kafka-batch": () => producer.send({ topic: "emails-batch", messages: [{ value: JSON.stringify(job) }] }),
+      sqs: () => sqs.send(new SendMessageCommand({ QueueUrl: `${SQS_URL}/emails`, MessageBody: JSON.stringify(job) })),
+      "sqs-continued": () => sqs.send(new SendMessageCommand({ QueueUrl: `${SQS_URL}/emails-continued`, MessageBody: JSON.stringify(job) })),
+    }),
+  );
 
   http
     .createServer(async (req, res) => {
-      await send[req.url.slice(1)]();
+      const send = cases.get(req.url.slice(1));
+      if (typeof send !== "function") return res.writeHead(404).end("no such case");
+      await send();
       res.end("queued");
     })
     .listen(Number(process.env.PORT), "127.0.0.1", () => console.log("ready"));
