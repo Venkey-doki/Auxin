@@ -2,10 +2,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { Commands } from "@/components/Commands";
 import { Way } from "@/components/Way";
-import { HOPS } from "@/content/request";
 import { cn } from "@/lib/utils";
-
-const color = (id: string) => HOPS.find((h) => h.id === id)!.color;
 
 /** A flow of two requests, moored along the river: what is sent, what is taken from the answer, what is checked. */
 export function FlowRun() {
@@ -24,7 +21,6 @@ export function FlowRun() {
         <Moored
           name="Place the order"
           request="POST {{api-gateway}}/orders"
-          ring={color("gateway")}
           className="max-wide:-ml-4 wide:top-[250px] wide:left-[66%]"
           rows={[
             ["sends", '{ "cart": 42 }'],
@@ -33,7 +29,6 @@ export function FlowRun() {
         />
         <Moored
           name="Keep its number"
-          ring={color("orders")}
           className="max-wide:ml-[4.5rem] sm:max-wide:ml-[15rem] wide:top-[500px] wide:left-[45%]"
           rows={[
             ["takes", "body.orderId"],
@@ -43,7 +38,6 @@ export function FlowRun() {
         <Moored
           name="Ask until it's done"
           request="GET {{api-gateway}}/orders/{{orderId}}"
-          ring={color("worker")}
           className="max-wide:-ml-4 wide:top-[690px] wide:left-[17%]"
           rows={[
             ["until", 'body.state == "done"'],
@@ -76,10 +70,10 @@ export function FlowRun() {
   );
 }
 
-function Moored({ name, request, rows, ring, className }: { name: string; request?: string; rows: [string, string][]; ring: string; className?: string }) {
+function Moored({ name, request, rows, className }: { name: string; request?: string; rows: [string, string][]; className?: string }) {
   return (
     <li className={cn("relative wide:absolute", className)}>
-      <Way color={ring} className="top-[13px] left-0" />
+      <Way className="top-[13px] left-0" />
       <div data-keep="" className="w-fit pl-7">
         <h3 className="stands text-[1.125rem] leading-[1.45]">{name}</h3>
         {request && (

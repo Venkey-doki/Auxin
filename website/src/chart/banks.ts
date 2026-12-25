@@ -9,8 +9,8 @@ export interface LandBox extends Box {
   /** Keep water between this land and the one above it on the same side. */
   apart?: boolean;
 }
-/** A page has room for a river in either margin. Asked of the window, as the style sheet does: the page is narrower by its scrollbar. */
-export const isWide = () => innerWidth >= 1200;
+/** A page has room for a river in either margin. The same question as the style sheet's: it counts the scrollbar and the reader's own text size. */
+export const isWide = () => matchMedia("(width >= 75rem)").matches;
 
 /** How much land there is above or below a text: `pad` px at the river's end, and `slope` px more at the edge of the page. */
 export interface Edge {

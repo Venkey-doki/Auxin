@@ -7,9 +7,6 @@ import { byWater, layLine } from "./way";
 import type { Anchor } from "./progress";
 import { HOPS } from "../content/request";
 
-/** From this width on the first screen's island lies beside the headland, not below it (`beside` in index.css). */
-const BESIDE = 896;
-
 type Place = "right" | "left" | "above" | "aboveLeft" | "below" | "belowRight" | "belowLeft";
 export interface Gauge {
   id: string;
@@ -188,7 +185,8 @@ function wideOpening({ W, fold, hero: h }: LandingBoxes): Opening {
   const v = (f: number) => h.t + f * (h.b - h.t);
   // A lower window draws the same river closer together.
   const q = Math.min(1.1, Math.max(0.77, fold / 900));
-  const k = compact ? 0.7 + (W - BESIDE) / 2400 : (snug ? 0.94 : 1) * Math.min(1, 0.3 + 0.7 * q);
+  // 896 px is where the island first lies beside the headland.
+  const k = compact ? 0.7 + (W - 896) / 2400 : (snug ? 0.94 : 1) * Math.min(1, 0.3 + 0.7 * q);
   // The longest name in the right channel has to fit. With less room the island stands as far right as it lets it.
   const names = W - (compact ? 126 : 141);
   const ix = compact ? names - 124 * k - 0.35 * (names - tip - 16 - 246 * k) : u(snug ? 0.47 : 0.5);
@@ -446,8 +444,7 @@ function mainStops(m: LandingBoxes, shores: (y: number) => [number, number], fie
 export function landingWorld(m: LandingBoxes, coarse = false): World {
   const { W, H, fold, keep, foot } = m;
   const wide = isWide();
-  // Asked of the window, as isWide() is.
-  const beside = innerWidth >= BESIDE;
+  const beside = matchMedia("(width >= 56rem)").matches;
   const o = beside ? wideOpening(m) : tallOpening(m);
   const h = m.hero;
   const banks = buildBanks({ W, H, top: fold, first: o.first, lands: m.lands, straits: m.straits, foot });

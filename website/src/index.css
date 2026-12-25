@@ -13,9 +13,9 @@
 
 /* The River Chart. What stands is upright, what moves is italic. Land is paper, water is steel. */
 @theme {
-  /* From here on a page has room for a river in either margin (isWide in chart/banks.ts). */
+  /* From here on a page has room for a river in either margin (also in isWide, chart/banks.ts). */
   --breakpoint-wide: 75rem;
-  /* From here on the first screen's island lies beside the headland (BESIDE in chart/landing.ts). */
+  /* From here on the first screen's island lies beside the headland (also in landingWorld, chart/landing.ts). */
   --breakpoint-beside: 56rem;
   --font-sans: "Archivo Variable", "Archivo", system-ui, sans-serif;
   --font-heading: var(--font-sans);
