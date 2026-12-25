@@ -12,12 +12,12 @@ import { Ring } from "./Ring";
  * with `group-data-passed/way:...`.
  */
 export function Way({
-  color = "var(--color-ok)",
+  color,
   bend = false,
   className,
   children,
 }: {
-  /** The colour of the ring once the request has passed. */
+  /** As in <Ring>. */
   color?: string;
   /** Only a bend in the line: no ring. */
   bend?: boolean;

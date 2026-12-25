@@ -1,23 +1,13 @@
 'use client';
 
-import React, { isValidElement, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import React, { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react';
-import {
-  ArrowDown01Icon,
-  CursorPointer01Icon,
-  Download04Icon,
-  Layers01Icon,
-  Notification03Icon,
-  PaintBoardIcon,
-  Rocket01Icon,
-  Settings02Icon,
-  TextFontIcon
-} from '@hugeicons/core-free-icons';
+import { ChevronDown } from 'lucide-react';
+
 export interface BranchedMenuChild {
   value: string;
   label: string;
-  icon?: ReactNode | IconSvgElement;
+  icon?: ReactNode;
   /** Auxin: the row is a real link to this route instead of a button. */
   to?: string;
 }
@@ -52,35 +42,13 @@ export interface BranchedMenuProps {
   className?: string;
 }
 
-const DEFAULT_ITEMS: BranchedMenuItem[] = [
-  {
-    label: 'Getting started',
-    children: [
-      { value: 'install', label: 'Installation', icon: Download04Icon },
-      { value: 'quick', label: 'Quick start', icon: Rocket01Icon },
-      { value: 'config', label: 'Configuration', icon: Settings02Icon },
-      { value: 'theming', label: 'Theming', icon: PaintBoardIcon }
-    ]
-  },
-  {
-    label: 'Components',
-    children: [
-      { value: 'buttons', label: 'Buttons', icon: CursorPointer01Icon },
-      { value: 'typography', label: 'Typography', icon: TextFontIcon },
-      { value: 'overlays', label: 'Overlays', icon: Layers01Icon },
-      { value: 'toasts', label: 'Toasts', icon: Notification03Icon }
-    ]
-  }
-];
 const PAD = 6;
 const MARK = 16;
 
-const renderIcon = (icon: ReactNode | IconSvgElement) =>
-  isValidElement(icon) ? icon : <HugeiconsIcon icon={icon as IconSvgElement} size={16} strokeWidth={1.8} />;
 const toSet = (open: number | number[]) => new Set(Array.isArray(open) ? open : open >= 0 ? [open] : []);
 
 const BranchedMenu: React.FC<BranchedMenuProps> = ({
-  items = DEFAULT_ITEMS,
+  items = [],
   defaultOpen = 0,
   defaultActive = '',
   active: activeFromOutside,
@@ -218,7 +186,7 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
                   className="inline-flex opacity-60 motion-safe:transition-transform motion-safe:duration-200 group-data-[open]/section:rotate-180"
                   aria-hidden="true"
                 >
-                  <HugeiconsIcon icon={ArrowDown01Icon} size={16} strokeWidth={2} />
+                  <ChevronDown size={16} />
                 </span>
               ) : null}
             </button>
@@ -267,7 +235,7 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
                         <>
                           {kid.icon ? (
                             <span className="inline-flex flex-none" aria-hidden="true">
-                              {renderIcon(kid.icon)}
+                              {kid.icon}
                             </span>
                           ) : null}
                           <span className="truncate">{kid.label}</span>

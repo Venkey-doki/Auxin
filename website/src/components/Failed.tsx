@@ -17,7 +17,7 @@ export function Failed() {
         </a>
         .
       </p>
-      <Button onClick={() => location.reload()} className="stands mt-7 h-12 rounded-[4px] bg-ink px-5 text-[1rem] text-paper hover:bg-surface-3">
+      <Button onClick={() => location.reload()} variant="ink" size="page" className="mt-7">
         Load it again
       </Button>
     </main>

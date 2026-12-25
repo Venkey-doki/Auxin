@@ -6,15 +6,17 @@
 /* One set of colours for the app and its website. */
 @import "../../src/theme.css";
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
+@import "./shadcn.css";
 @source "./";
 
 @custom-variant dark (&:is(.dark *));
 
 /* The River Chart. What stands is upright, what moves is italic. Land is paper, water is steel. */
 @theme {
-  /* From here on a page has room for a river in either margin (WIDE in chart/banks.ts). */
+  /* From here on a page has room for a river in either margin (isWide in chart/banks.ts). */
   --breakpoint-wide: 75rem;
+  /* From here on the first screen's island lies beside the headland (BESIDE in chart/landing.ts). */
+  --breakpoint-beside: 56rem;
   --font-sans: "Archivo Variable", "Archivo", system-ui, sans-serif;
   --font-heading: var(--font-sans);
 }
@@ -138,10 +140,6 @@
     background: rgb(239 236 228 / 0.28);
     color: inherit;
   }
-  /* The page itself takes the focus after a link, and needs no ring for it. */
-  main:focus {
-    outline: none;
-  }
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -164,8 +162,9 @@
   outline: 2px solid var(--color-ink);
   outline-offset: 3px;
 }
-main:focus-visible {
-  outline: none;
+/* What a link leads to takes the focus (Shell.tsx), and needs no ring for it. */
+:is(main, section, h1, h2, h3):focus {
+  outline: none !important;
 }
 
 @utility display {
@@ -174,6 +173,11 @@ main:focus-visible {
   letter-spacing: -0.035em;
   line-height: 0.97;
   text-wrap: balance;
+}
+/* The heading of a part of a page. */
+@utility section-title {
+  @apply display;
+  font-size: clamp(2rem, 4.1vw, 3.6rem);
 }
 /* What moves: requests, waits, the names of the water. */
 @utility moves {

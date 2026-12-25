@@ -6,7 +6,7 @@ function textOf(node: ReactNode): string {
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (Array.isArray(node)) return node.map(textOf).join(" ");
   if (isValidElement(node)) {
-    const { className: _, to: __, id: ___, ...said } = node.props as Record<string, ReactNode>;
+    const { className: _, to: __, id: ___, first: ____, label: _____, ...said } = node.props as Record<string, ReactNode>;
     return Object.values(said).map(textOf).join(" ");
   }
   // The items of <Steps>.
@@ -21,6 +21,8 @@ export interface Entry {
   /** Empty for the page itself. */
   section: string;
   text: string;
+  /** More words to find it by, which are not on the page. */
+  more: string;
 }
 export interface Hit extends Entry {
   /** The words around what was found, cut at the found word: before, found, after. */
@@ -40,8 +42,8 @@ const read = () =>
           .trim();
       const at = { page: p.name, group: g.name };
       return [
-        { ...at, to: docPath(p), section: "", text: tidy(p.title + ".", p.lede, p.intro) },
-        ...p.sections.map((s) => ({ ...at, to: `${docPath(p)}#${s.id}`, section: s.title, text: tidy(s.body, s.find) })),
+        { ...at, to: docPath(p), section: "", text: tidy(p.title + ".", p.lede, p.intro), more: "" },
+        ...p.sections.map((s) => ({ ...at, to: `${docPath(p)}#${s.id}`, section: s.title, text: tidy(s.body), more: s.find ?? "" })),
       ];
     }),
   ));
@@ -52,7 +54,7 @@ export function search(query: string, most = 24): Hit[] {
   if (!words.length) return read().filter((e) => !e.section);
   const found: { hit: Hit; score: number }[] = [];
   for (const e of read()) {
-    const [page, section, text] = [e.page.toLowerCase(), e.section.toLowerCase(), e.text.toLowerCase()];
+    const [page, section, text] = [e.page, e.section, `${e.text} ${e.more}`].map((s) => s.toLowerCase());
     let score = 0;
     for (const w of words) {
       const start = (s: string) => s.startsWith(w) || s.includes(` ${w}`);
@@ -68,16 +70,16 @@ export function search(query: string, most = 24): Hit[] {
       score += s;
     }
     if (!score) continue;
-    const at = Math.max(0, text.indexOf(words[0]));
+    const at = e.text.toLowerCase().indexOf(words[0]);
     const from = at < 34 ? 0 : e.text.indexOf(" ", at - 34) + 1;
-    const seen = text.includes(words[0]);
     found.push({
       score,
       hit: {
         ...e,
-        around: seen
-          ? [(from ? "… " : "") + e.text.slice(from, at), e.text.slice(at, at + words[0].length), e.text.slice(at + words[0].length, at + 90)]
-          : undefined,
+        around:
+          at >= 0
+            ? [(from ? "… " : "") + e.text.slice(from, at), e.text.slice(at, at + words[0].length), e.text.slice(at + words[0].length, at + 90)]
+            : undefined,
       },
     });
   }

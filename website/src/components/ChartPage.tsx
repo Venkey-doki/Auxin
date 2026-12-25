@@ -4,6 +4,7 @@ import { pageWorld } from "@/chart/page";
 import { makeProgress } from "@/chart/progress";
 import { StillRiver } from "@/chart/StillRiver";
 import { WaterContext } from "@/chart/water";
+import { inTab } from "@/content/heads";
 import { usePage } from "@/lib/usePage";
 import { cn } from "@/lib/utils";
 import { Footer } from "./Footer";
@@ -34,7 +35,7 @@ export function ChartPage({
   className?: string;
   children: ReactNode;
 }) {
-  usePage(`${title} · Auxin`, description);
+  usePage(inTab(title), description);
   const root = useRef<HTMLDivElement>(null);
   const [progress] = useState(makeProgress);
   const drawn = useMeasured(root, ({ page }, _, coarse) => pageWorld(page, coarse));

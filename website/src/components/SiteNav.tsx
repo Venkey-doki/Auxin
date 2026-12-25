@@ -8,11 +8,12 @@ import { NAV } from "@/content/site";
 import { REPO_URL } from "@/lib/release";
 import { cn } from "@/lib/utils";
 import { GithubMark, Logo } from "./Logo";
+import { leaveFocusOnPage } from "./Shell";
 
 const item =
-  "inline-flex h-11 items-center gap-1.5 rounded-[3px] bg-transparent px-2.5 text-[15px] font-[560] [font-stretch:106%] underline-offset-[7px] hover:bg-transparent hover:underline focus:bg-transparent lg:px-3.5";
-const row =
-  "flex h-13 w-full items-center gap-2 text-[1.6rem] font-[620] tracking-[-0.02em] [font-stretch:114%] underline-offset-[7px] hover:underline aria-[current=page]:underline aria-[current=page]:decoration-2";
+  "group inline-flex h-11 items-center gap-1.5 rounded-[3px] bg-transparent px-2.5 text-[15px] font-[560] [font-stretch:106%] hover:bg-transparent focus:bg-transparent lg:px-3.5";
+const row = "group flex h-13 w-full items-center gap-2 text-[1.6rem] font-[620] tracking-[-0.02em] [font-stretch:114%]";
+const name = "underline-offset-[7px] group-hover:underline group-aria-[current=page]:underline group-aria-[current=page]:decoration-2";
 
 /** `ground` says what the links stand on: steel water, or on a wide docs page the paper land beside the river. */
 export function SiteNav({ ground = "water" }: { ground?: "water" | "land" }) {
@@ -38,8 +39,9 @@ export function SiteNav({ ground = "water" }: { ground?: "water" | "land" }) {
           {NAV.map((n) => (
             <NavigationMenuItem key={n.to}>
               <NavigationMenuLink asChild>
-                <Link to={n.to} aria-current={here(n.to)} className={cn(item, here(n.to) && "underline decoration-2")}>
-                  {n.label} {n.soon && <span className={cn("moves text-[13px] text-fg-2", ground === "land" && "wide:text-ink-2")}>soon</span>}
+                <Link to={n.to} aria-current={here(n.to)} className={item}>
+                  <span className={name}>{n.label}</span>{" "}
+                  {n.planned && <span className={cn("moves text-[13px] text-fg-2", ground === "land" && "wide:text-ink-2")}>planned</span>}
                 </Link>
               </NavigationMenuLink>
             </NavigationMenuItem>
@@ -48,7 +50,7 @@ export function SiteNav({ ground = "water" }: { ground?: "water" | "land" }) {
             <NavigationMenuLink asChild>
               <a href={REPO_URL} className={item}>
                 <GithubMark className="size-[17px]" />
-                GitHub
+                <span className={name}>GitHub</span>
               </a>
             </NavigationMenuLink>
           </NavigationMenuItem>
@@ -64,6 +66,7 @@ export function SiteNav({ ground = "water" }: { ground?: "water" | "land" }) {
           side="top"
           showCloseButton={false}
           aria-describedby={undefined}
+          onCloseAutoFocus={leaveFocusOnPage}
           className="land gap-0 border-0 bg-paper px-5 pt-4 pb-8 text-ink shadow-none"
         >
           <div className="flex items-center justify-between">
@@ -78,13 +81,13 @@ export function SiteNav({ ground = "water" }: { ground?: "water" | "land" }) {
             {NAV.map((n) => (
               <li key={n.to}>
                 <Link to={n.to} aria-current={here(n.to)} className={row} onClick={() => setOpen(false)}>
-                  {n.label} {n.soon && <span className="moves text-[15px] tracking-normal text-ink-2">soon</span>}
+                  <span className={name}>{n.label}</span> {n.planned && <span className="moves text-[15px] tracking-normal text-ink-2">planned</span>}
                 </Link>
               </li>
             ))}
             <li>
               <a href={REPO_URL} className={row}>
-                GitHub <GithubMark className="size-5" />
+                <span className={name}>GitHub</span> <GithubMark className="size-5" />
               </a>
             </li>
           </ul>

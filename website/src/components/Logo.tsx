@@ -2,10 +2,10 @@ import { Link } from "react-router";
 import { cn } from "@/lib/utils";
 
 /** Auxin's mark: a paper ticket clipped to the steel rail, the app's signature object. */
-export function Mark({ size = 24, className }: { size?: number; className?: string }) {
+function Mark({ className }: { className?: string }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden className={className}>
-      <rect x="6" y="12" width="52" height="5" rx="1.5" fill="#3a3f44" />
+    <svg viewBox="6 12 52 39" aria-hidden className={className}>
+      <rect x="6" y="12" width="52" height="5" rx="1.5" fill="var(--color-fg-3)" />
       <rect x="15" y="17" width="34" height="34" fill="#efece4" />
       <rect x="21" y="24" width="5" height="20" rx="2.5" fill="#7aa2f7" />
       <rect x="30" y="26" width="13" height="5" rx="1" fill="#1c1d1f" />
@@ -18,7 +18,8 @@ export function Mark({ size = 24, className }: { size?: number; className?: stri
 export function Logo({ large = false }: { large?: boolean }) {
   return (
     <Link to="/" className={cn("flex h-11 w-fit items-center", large ? "gap-3.5" : "gap-2.5")} aria-label="Auxin, start page">
-      <Mark size={large ? 46 : 30} />
+      {/* Raised, so that the ticket and not the rail above it is level with the name. */}
+      <Mark className={cn("-translate-y-[10%]", large ? "h-[42px]" : "h-[27px]")} />
       <span className={cn(large ? "text-[2.5rem]" : "text-[1.35rem]", "leading-none font-[680] tracking-[-0.03em] [font-stretch:120%]")}>Auxin</span>
     </Link>
   );

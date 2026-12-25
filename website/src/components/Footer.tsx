@@ -7,21 +7,22 @@ import { cn } from "@/lib/utils";
 import { Logo } from "./Logo";
 import { Way } from "./Way";
 
-const link = "link inline-flex h-11 items-center gap-1.5 px-3";
+const link = "group inline-flex h-11 items-center gap-1.5 px-3";
+const name = "link group-hover:decoration-current";
 
-function Links({ soon }: { soon: string }) {
+function Links({ quiet }: { quiet: string }) {
   return (
     <>
       {NAV.map((n) => (
         <li key={n.to}>
           <Link to={n.to} className={link}>
-            {n.label} {n.soon && <span className={cn("moves text-[14px]", soon)}>soon</span>}
+            <span className={name}>{n.label}</span> {n.planned && <span className={cn("moves text-[14px]", quiet)}>planned</span>}
           </Link>
         </li>
       ))}
       <li>
         <a href={REPO_URL} className={link}>
-          Source on GitHub <ExternalLink className="size-3.5" aria-hidden />
+          <span className={name}>Source on GitHub</span> <ExternalLink className="size-3.5" aria-hidden />
         </a>
       </li>
     </>
@@ -37,19 +38,19 @@ export function Footer({ end, quiet = false }: { end?: ReactNode; quiet?: boolea
     return (
       <footer className="mt-20 border-t border-paper-line pt-6">
         <ul className="-ml-3 flex flex-wrap text-[15px]">
-          <Links soon="text-ink-2" />
+          <Links quiet="text-ink-2" />
         </ul>
         <p className="mt-2 text-[14px] text-ink-2">{NOTE}</p>
       </footer>
     );
   return (
-    <footer className="water relative z-10 pt-14 pr-5 pb-10 pl-[2.9rem] sm:pl-20 wide:px-[5vw] wide:pb-12">
+    <footer className={cn("water relative z-10 px-5 pt-14 pb-10 md:px-[5vw] wide:pb-12", end && "max-wide:pr-5 max-wide:pl-[2.9rem] sm:max-wide:pl-20")}>
       <div data-foot="" className={cn("relative wide:pt-6", end ? "max-wide:pt-24" : "max-wide:pt-6")}>
-        <div data-keep className="-ml-2.5 w-fit">
+        <div data-keep className="w-fit">
           <Logo large />
         </div>
         <ul data-keep className="mt-7 -ml-3 flex max-w-[44rem] flex-wrap text-[16px]">
-          <Links soon="text-fg-2" />
+          <Links quiet="text-fg-2" />
         </ul>
         <p data-keep className="mt-4 w-fit max-w-[24rem] text-[15px] text-fg-2 sm:max-w-none">
           {NOTE}

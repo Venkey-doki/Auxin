@@ -1,6 +1,5 @@
 import { useEffect, useRef } from "react";
 import { Outlet, ScrollRestoration, useLocation } from "react-router";
-import { TooltipProvider } from "@/components/ui/tooltip";
 
 const KEPT = "auxin.scroll";
 /** A page that was not opened from within the site has no key of its own. */
@@ -16,18 +15,22 @@ if ((performance.getEntriesByType("navigation")[0] as PerformanceNavigationTimin
   }
 }
 
+/** For a sheet with links in it: closing, it gives the focus back to its button, but not if a link has led to a new page. */
+export const leaveFocusOnPage = (e: Event) => document.activeElement?.id === "main" && e.preventDefault();
+
 /** What all pages share. Each page brings its own navigation and footer, because both stand in its water. */
 export function Shell() {
-  const { pathname } = useLocation();
+  const { key, pathname, hash } = useLocation();
   const before = useRef(pathname);
-  // A new page is read from its start, also with the keyboard and a screen reader.
+  // The keyboard and a screen reader go where the link leads: to its #section, or to the start of a new page.
   useEffect(() => {
-    if (before.current === pathname) return;
+    const section = hash ? document.getElementById(hash.slice(1)) : null;
+    if (section && section.tabIndex < 0) section.tabIndex = -1;
+    if (section || before.current !== pathname) (section ?? document.getElementById("main"))?.focus({ preventScroll: true });
     before.current = pathname;
-    document.getElementById("main")?.focus({ preventScroll: true });
-  }, [pathname]);
+  }, [key, pathname, hash]);
   return (
-    <TooltipProvider delayDuration={150}>
+    <>
       <a
         href="#main"
         onClick={(e) => {
@@ -35,12 +38,12 @@ export function Shell() {
           e.preventDefault();
           document.getElementById("main")?.focus();
         }}
-        className="stands sr-only rounded-[3px] bg-paper px-4 py-3 text-ink outline-offset-[-5px]! outline-ink! focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50"
+        className="stands sr-only rounded-[3px] bg-paper text-ink outline-offset-[-5px]! outline-ink! focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-5 focus:py-3"
       >
         Skip to the page
       </a>
       <Outlet />
       <ScrollRestoration storageKey={KEPT} getKey={placeOf} />
-    </TooltipProvider>
+    </>
   );
 }

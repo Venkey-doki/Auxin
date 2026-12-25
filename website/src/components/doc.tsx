@@ -8,7 +8,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { onMac } from "@/lib/platform";
 import { cn } from "@/lib/utils";
-import { CopyButton } from "./Commands";
+import { Frame, Lines } from "./Commands";
 
 export { Commands } from "./Commands";
 
@@ -17,11 +17,11 @@ export function Prose({ className, children }: { className?: string; children: R
   return <div className={cn("prose-flow text-[1.0625rem] leading-[1.65]", className)}>{children}</div>;
 }
 
-/** A part of a page, with a heading that can be linked to. */
+/** A part of a page, with a heading that can be linked to. It hides when what is in it says that there is nothing (`data-nothing`). */
 export function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
-    <section aria-labelledby={id} className="mt-16">
-      <h2 id={id} className="scroll-mt-10 text-[1.75rem] leading-tight font-[640] tracking-[-0.025em] text-balance [font-stretch:116%]">
+    <section aria-labelledby={id} className="mt-16 has-data-nothing:hidden">
+      <h2 id={id} tabIndex={-1} className="scroll-mt-10 text-[1.75rem] leading-tight font-[640] tracking-[-0.025em] text-balance [font-stretch:116%]">
         {title}
       </h2>
       <Prose className="mt-5">{children}</Prose>
@@ -55,9 +55,21 @@ export function A({ to, children }: { to: string; children: ReactNode }) {
 /** Code inside a sentence: a file, a command, a value. */
 export const Code = ({ children }: { children: ReactNode }) => (
   <code className="rounded-[3px] bg-paper-2 box-decoration-clone px-[0.35em] py-[0.12em] text-[0.86em] [overflow-wrap:anywhere] in-[.water]:bg-surface-3">
-    {children}
+    {typeof children === "string" ? whole(children) : children}
   </code>
 );
+
+/** Not cut at a hyphen: "--wait" and "email-worker" stay in one piece. */
+export const whole = (text: string) =>
+  text.split(/(\s+)/).map((word, i) =>
+    word.trim() && word.length < 26 ? (
+      <span key={i} className="whitespace-nowrap">
+        {word}
+      </span>
+    ) : (
+      word
+    ),
+  );
 
 const OTHER: Record<string, string> = { "⌘": "Ctrl", "⇧": "Shift", "⌥": "Alt", "↵": "Enter" };
 /**
@@ -85,24 +97,44 @@ export function List({ items }: { items: ReactNode[] }) {
   );
 }
 
-/** The first column names what the row is about. */
-export function DocTable({ head, rows }: { head: string[]; rows: ReactNode[][] }) {
+const FIRST = { narrow: "w-[7.5rem] sm:w-[9rem]", wide: "w-[9.5rem] sm:w-[14rem]", even: "w-1/2" };
+
+/**
+ * The first column names what the row is about. It is `wide` for longer names, or `even` when it has whole sentences.
+ * On a phone, a row with sentences or a third column is set as a paragraph under its name. The roles keep it a table there.
+ */
+export function DocTable({ head, rows, first = "narrow" }: { head: string[]; rows: ReactNode[][]; first?: keyof typeof FIRST }) {
+  const many = head.length > 2;
+  const stacks = many || first === "even";
   return (
-    <Table className="text-[1rem]">
-      <TableHeader>
-        <TableRow className="border-b-[1.5px] border-ink hover:bg-transparent">
+    <Table role="table" className={cn("text-[1rem]", stacks && "max-sm:block")}>
+      <TableHeader role="rowgroup" className={cn(stacks && "max-sm:sr-only")}>
+        <TableRow role="row" className="border-b-[1.5px] border-ink hover:bg-transparent">
           {head.map((h, i) => (
-            <TableHead key={h} className={cn("stands h-10 text-[14px] whitespace-normal", !i && "w-[7.5rem] pl-0 sm:w-[9rem]")}>
+            <TableHead role="columnheader" key={h} className={cn("stands h-10 text-[14px] whitespace-normal", !i && ["pl-0", FIRST[first]])}>
               {h}
             </TableHead>
           ))}
         </TableRow>
       </TableHeader>
-      <TableBody>
+      <TableBody role="rowgroup" className={cn(stacks && "max-sm:block max-sm:border-t-[1.5px] max-sm:border-ink")}>
         {rows.map((row, r) => (
-          <TableRow key={r} className="border-paper-line hover:bg-paper-2">
+          <TableRow role="row" key={r} className={cn("border-paper-line hover:bg-paper-2", stacks && "max-sm:block max-sm:py-3.5 max-sm:hover:bg-transparent")}>
             {row.map((cell, i) => (
-              <TableCell key={i} className={cn("py-3.5 align-top text-[1rem] whitespace-normal", i ? "min-w-[9rem]" : "stands pl-0")}>
+              <TableCell
+                role="cell"
+                key={i}
+                className={cn(
+                  "py-3.5 align-top text-[1rem] whitespace-normal",
+                  i ? "min-w-[9rem]" : ["pl-0", first === "even" ? "max-sm:stands" : "stands"],
+                  stacks && "max-sm:block max-sm:px-0 max-sm:py-0.5",
+                )}
+              >
+                {many && i > 0 && (
+                  <span className="block pt-1 text-[14px] text-ink-2 sm:hidden" aria-hidden>
+                    {head[i]}
+                  </span>
+                )}
                 {cell}
               </TableCell>
             ))}
@@ -116,7 +148,7 @@ export function DocTable({ head, rows }: { head: string[]; rows: ReactNode[][] }
 /** Something the reader would otherwise trip over. One or two in a page, not more. */
 export function Note({ title = "Note", children }: { title?: string; children: ReactNode }) {
   return (
-    <aside className="rounded-[6px] bg-paper-2 px-5 py-4">
+    <aside className="rounded-[6px] bg-paper-2 px-5 py-4 [&_code]:bg-paper">
       <p className="max-w-[62ch] text-pretty">
         <strong className="stands">{title}. </strong>
         {children}
@@ -125,25 +157,44 @@ export function Note({ title = "Note", children }: { title?: string; children: R
   );
 }
 
-/** A file: its name, its text, a way to copy it. Long files scroll inside. */
-export function CodeFile({ name, code, className }: { name: string; code: string; className?: string }) {
-  const text = code.replace(/^\n|\s+$/g, "");
+const trimmed = (text: string) => text.replace(/^\n|\s+$/g, "");
+
+/** A file: its name, its text, a way to copy it. */
+export function CodeFile({ name, code, copy = true, className }: { name: string; code: string; copy?: boolean; className?: string }) {
+  const text = trimmed(code);
   return (
-    <figure className={cn("water overflow-hidden rounded-[6px] bg-bg", className)}>
-      <figcaption className="flex items-center justify-between gap-3 border-b border-line bg-surface py-1 pr-1.5 pl-5">
-        <span className="truncate font-mono text-[13px] text-fg-2">{name}</span>
-        <CopyButton text={text} label="Copy" className="flex-none" />
-      </figcaption>
-      <pre tabIndex={0} className="max-h-[30rem] overflow-auto px-5 py-4 font-mono text-[13px] leading-[1.75] text-fg">
-        <code className="block w-max pr-5">
-          {text.split("\n").map((l, i) => (
-            <span key={i} className={cn("block min-h-[1.75em]", /^\s*(#|\/\/|\/\*|\*|<!--)/.test(l) && "text-fg-3")}>
-              {l}
-            </span>
-          ))}
-        </code>
+    <Frame title={name} copy={copy ? text : undefined} className={className}>
+      <pre className="px-5 py-4">
+        <Lines lines={text.split("\n")} />
       </pre>
-    </figure>
+    </Frame>
+  );
+}
+
+/** Text that keeps its columns: on a narrow page it scrolls sideways instead of breaking its lines. */
+function Columns({ label, children }: { label: string; children: string }) {
+  return (
+    <pre tabIndex={0} aria-label={label} className="overflow-x-auto px-5 py-4 text-fg-2">
+      <code className="block w-max pr-5">{trimmed(children)}</code>
+    </pre>
+  );
+}
+
+/** Something to look at only, in columns: a journey, a folder. */
+export function Sample({ name, code }: { name: string; code: string }) {
+  return (
+    <Frame title={name}>
+      <Columns label={name}>{code}</Columns>
+    </Frame>
+  );
+}
+
+/** A command and an example of what it prints, which keeps its columns. Only the command is copied. */
+export function Terminal({ command, prints }: { command: string; prints: string }) {
+  return (
+    <Frame title={<code className="text-fg">{command}</code>} copy={command} label="Copy command">
+      <Columns label={`Example of what ${command} prints`}>{prints}</Columns>
+    </Frame>
   );
 }
 

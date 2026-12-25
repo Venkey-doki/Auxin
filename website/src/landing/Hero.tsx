@@ -25,7 +25,7 @@ export function Hero({ onWatch }: { onWatch: () => void }) {
         </p>
         <div className="mt-6 min-h-[7.5rem] wide:mt-[clamp(1.1rem,3svh,1.75rem)] wide:min-h-[5.9rem]">
           {building ? (
-            <BuildCommands low onClose={() => setBuilding(false)} className="reading w-0 min-w-full" />
+            <BuildCommands onClose={() => setBuilding(false)} className="reading w-0 min-w-full" />
           ) : (
             <>
               <div className="flex flex-wrap gap-2">
