@@ -3,11 +3,13 @@ import { Check, Code2, EyeOff, FolderSearch, Plus, RotateCcw, Save, Trash2, X } 
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
 import type { Service } from "../lib/types";
-import { SERVICE_COLORS, shortPath } from "../lib/util";
+import { basename, FILE_MANAGER, SERVICE_COLORS, shortPath } from "../lib/util";
 import {
   activeWorkspace,
+  canShowLive,
+  canStop,
   hideService,
-  isLive,
+  OUTPUT_ELSEWHERE,
   removeManualService,
   resetOverride,
   restartService,
@@ -16,13 +18,16 @@ import {
   toast,
   useStore,
 } from "../state/store";
+import { TraceHealth } from "../traces/health";
 import { LogView } from "./LogView";
+import { ReadyWhen } from "./StartOrder";
 import { Ticket } from "./Ticket";
 import { Button, cx, Field, IconButton, inputClass, Seg, SegButton, Switch, TopBar } from "./ui";
 
 export function ServiceView({ id }: { id: string }) {
   const service = useStore((s) => selectServices(s).find((x) => x.id === id));
   const hasCommand = !!service?.command.trim();
+  const outside = useStore((s) => !!s.runtime[id]?.external);
   // App renders this with key={id}, so each service starts on its own first tab.
   const [tab, setTab] = useState<"logs" | "settings">(hasCommand ? "logs" : "settings");
 
@@ -44,7 +49,7 @@ export function ServiceView({ id }: { id: string }) {
         <IconButton label="Open in VS Code" onClick={() => api.openInEditor(service.path).catch((e) => toast("error", "Couldn't open editor", String(e)))}>
           <Code2 />
         </IconButton>
-        <IconButton label="Reveal in Finder" onClick={() => void revealItemInDir(service.path)}>
+        <IconButton label={`Reveal in ${FILE_MANAGER}`} onClick={() => void revealItemInDir(service.path)}>
           <FolderSearch />
         </IconButton>
       </TopBar>
@@ -60,7 +65,9 @@ export function ServiceView({ id }: { id: string }) {
             ids={[service.id]}
             inputFor={service.id}
             empty={
-              hasCommand ? (
+              outside ? (
+                OUTPUT_ELSEWHERE
+              ) : hasCommand ? (
                 <span>
                   Press <strong className="text-fg-2">Start</strong> to run <code className="font-mono text-fg-2">{service.command}</code>
                 </span>
@@ -143,7 +150,7 @@ function CommandChips({
 }
 
 function ServiceSettings({ service }: { service: Service }) {
-  const live = useStore((s) => isLive(s.runtime[service.id]));
+  const live = useStore((s) => canStop(s.runtime[service.id]));
   const override = useStore((s) => activeWorkspace(s)?.overrides[service.id]);
   const otel = useStore((s) => s.otel);
   const [command, setCommand] = useState(service.command);
@@ -181,7 +188,7 @@ function ServiceSettings({ service }: { service: Service }) {
   };
   const env = service.env;
   // Remembered ports and saved commands aren't customisations to reset.
-  const customized = !!override && Object.keys(override).some((k) => k !== "lastPort" && k !== "savedCommands");
+  const customized = !!override && Object.entries(override).some(([k, v]) => v !== undefined && k !== "lastPort" && k !== "savedCommands");
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
@@ -256,6 +263,17 @@ function ServiceSettings({ service }: { service: Service }) {
           )}
         </Block>
 
+        <Block>
+          <div className="grid gap-1">
+            <span className="text-sm font-semibold text-fg-2">When it's ready</span>
+            <span className="text-sm text-fg-3">
+              A group that starts in order waits for this before it starts the services after this one. Automatic goes by its port, or by staying up for 2 s
+              when the port isn't known.
+            </span>
+          </div>
+          <ReadyWhen service={service} />
+        </Block>
+
         <Block className="sm:grid-cols-2">
           <Field label="Display name" htmlFor="name">
             <input
@@ -263,7 +281,7 @@ function ServiceSettings({ service }: { service: Service }) {
               className={inputClass}
               defaultValue={override?.name ?? ""}
               key={service.id + "name"}
-              placeholder={service.path.split("/").pop()}
+              placeholder={basename(service.path)}
               onBlur={(e) => commit({ name: e.target.value })}
             />
           </Field>
@@ -318,9 +336,60 @@ function ServiceSettings({ service }: { service: Service }) {
                 : (otel?.error ?? "Auxin's trace receiver isn't running.")}
               {otel?.fallback && " Port 4318 is used by another program, so only services Auxin starts reach it."}
             </span>
+            {otel?.port && <TraceHealth service={service} />}
           </div>
           <Switch checked={service.sendTraces} onChange={() => commit({ otel: !service.sendTraces })} label="Send OpenTelemetry traces to Auxin" />
         </Block>
+
+        {(service.langfuse === "off" || service.langfuse === "receive") && (
+          <Block className="grid-cols-[1fr_auto] items-center">
+            <div className="grid gap-1">
+              <span className="text-sm font-semibold text-fg-2">Receive Langfuse traces in Auxin</span>
+              <span className="text-sm text-fg-3">
+                {otel?.port
+                  ? `Uses the Langfuse SDK, and Auxin found no keys for it. When on, Auxin starts it with LANGFUSE_BASE_URL=http://127.0.0.1:${otel.port} and placeholder keys, so flows show its AI calls without a Langfuse server. Needs the Python SDK 3 or later, or @langfuse/otel for JavaScript.`
+                  : (otel?.error ?? "Auxin's trace receiver isn't running.")}
+              </span>
+            </div>
+            <Switch
+              checked={service.langfuse === "receive"}
+              onChange={() => commit({ langfuse: service.langfuse === "receive" ? undefined : "receive" })}
+              label="Receive Langfuse traces in Auxin"
+            />
+          </Block>
+        )}
+
+        {(service.langfuse === "own" || service.langfuse === "proxy") && (
+          <Block className="grid-cols-[1fr_auto] items-center">
+            <div className="grid gap-1">
+              <span className="text-sm font-semibold text-fg-2">Also show this service's Langfuse traces in Auxin</span>
+              <span className="text-sm text-fg-3">
+                {service.langfuseUrl
+                  ? `They still go to ${service.langfuseUrl}. When on, all it sends to Langfuse passes through Auxin on this computer, unchanged. Has no effect if its code sets the address. Needs the Python SDK 3 or later, or @langfuse/otel for JavaScript.`
+                  : "Its Langfuse address doesn't start with http:// or https://, so Auxin leaves it alone."}
+              </span>
+            </div>
+            {service.langfuseUrl && (
+              <Switch
+                checked={service.langfuse === "proxy"}
+                onChange={() => commit({ langfuse: service.langfuse === "proxy" ? undefined : "proxy" })}
+                label="Also show this service's Langfuse traces in Auxin"
+              />
+            )}
+          </Block>
+        )}
+
+        {canShowLive(service) && (
+          <Block className="grid-cols-[1fr_auto] items-center">
+            <div className="grid gap-1">
+              <span className="text-sm font-semibold text-fg-2">Show steps while they run</span>
+              <span className="text-sm text-fg-3">
+                Adds a small Auxin file to this service when it starts. Your code isn't changed. Works for Node and Python services.
+              </span>
+            </div>
+            <Switch checked={service.live === true} onChange={() => commit({ live: service.live ? undefined : true })} label="Show steps while they run" />
+          </Block>
+        )}
 
         <Block>
           <div className="grid gap-1">

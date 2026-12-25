@@ -69,6 +69,17 @@ export function getMerged(ids: string[]): LogEntry[] {
   return out;
 }
 
+/** Lines from several services that arrived after line `seq`, in arrival order. */
+export function getLogsSince(ids: string[], seq: number): LogEntry[] {
+  const fresh = ids.flatMap((id) => {
+    const lines = getLogs(id);
+    let from = lines.length;
+    while (from > 0 && lines[from - 1].seq > seq) from--;
+    return lines.slice(from);
+  });
+  return fresh.sort((a, b) => a.seq - b.seq);
+}
+
 export function clearLogs(ids: string[]) {
   ids.forEach((id) => buffers.delete(id));
   useLogTick.setState((s) => {

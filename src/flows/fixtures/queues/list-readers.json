@@ -1,0 +1,72 @@
+[
+  {
+    "traceId": "e39dc9866265be51da9cc712bdf0d017",
+    "spanId": "21cef87295fe2b9b",
+    "parentSpanId": null,
+    "name": "BRPOP",
+    "kind": "client",
+    "service": "worker",
+    "scope": "opentelemetry.instrumentation.redis",
+    "startMs": 1798047846351.587,
+    "durationMs": 7.207,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.statement", "BRPOP ? ?"],
+      ["db.redis.args_length", "3"],
+      ["db.system", "redis"],
+      ["db.redis.database_index", "0"],
+      ["net.peer.name", "127.0.0.1"],
+      ["net.peer.port", "49874"],
+      ["net.transport", "ip_tcp"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "34fc769894ab3ff92ddcb942972d43da",
+    "spanId": "96e8697cabe05c32",
+    "parentSpanId": null,
+    "name": "BRPOP",
+    "kind": "client",
+    "service": "worker",
+    "scope": "opentelemetry.instrumentation.redis",
+    "startMs": 1798047844449.848,
+    "durationMs": 1897.982,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.statement", "BRPOP ? ?"],
+      ["db.redis.args_length", "3"],
+      ["db.system", "redis"],
+      ["db.redis.database_index", "0"],
+      ["net.peer.name", "127.0.0.1"],
+      ["net.peer.port", "49874"],
+      ["net.transport", "ip_tcp"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "e660a92c6bac46af58f3ea2f959b024a",
+    "spanId": "3bb1e0e9c33e00b6",
+    "parentSpanId": null,
+    "name": "redis-BRPOP",
+    "kind": "client",
+    "service": "worker",
+    "scope": "@opentelemetry/instrumentation-redis",
+    "startMs": 1798047841533,
+    "durationMs": 4798.527416,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "49874"],
+      ["db.operation.name", "BRPOP"],
+      ["db.query.text", "BRPOP node-redis-jobs 0"]
+    ],
+    "links": [],
+    "events": []
+  }
+]

@@ -294,13 +294,16 @@ function highlight(text: string, q: string): ReactNode[] {
 }
 
 function StdinBar({ id }: { id: string }) {
-  const live = useStore((s) => s.runtime[id]?.status === "running");
+  const outside = useStore((s) => !!s.runtime[id]?.external);
+  const live = useStore((s) => s.runtime[id]?.status === "running") && !outside;
   const [text, setText] = useState("");
   const send = async () => {
+    // At once, because a service that isn't reading can hold the line up for any time.
+    setText("");
     try {
       await api.sendInput(id, text);
-      setText("");
     } catch (e) {
+      setText((typedSince) => typedSince || text);
       toast("error", "Couldn't send input", String(e));
     }
   };
@@ -317,7 +320,7 @@ function StdinBar({ id }: { id: string }) {
       </span>
       <input
         className="h-full min-w-0 flex-1 bg-transparent font-mono text-sm outline-none placeholder:text-fg-3 disabled:opacity-60"
-        placeholder={live ? "Send input to the process (stdin)" : "Start the service to send input"}
+        placeholder={outside ? "Type in the terminal it runs in" : live ? "Send input to the process (stdin)" : "Start the service to send input"}
         value={text}
         disabled={!live}
         onChange={(e) => setText(e.target.value)}

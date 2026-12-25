@@ -1,0 +1,254 @@
+[
+  {
+    "traceId": "6948a092dad4d3ae74273b911a608452",
+    "spanId": "99ae54bb352b203a",
+    "parentSpanId": "54d370eadf834241",
+    "name": "POST",
+    "kind": "server",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-http",
+    "startMs": 1798047846375.0,
+    "durationMs": 3.975042,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["http.request.method", "POST"],
+      ["url.scheme", "http"],
+      ["server.address", "127.0.0.1"],
+      ["network.peer.address", "127.0.0.1"],
+      ["network.peer.port", "49948"],
+      ["network.protocol.version", "1.1"],
+      ["user_agent.original", "node"],
+      ["url.path", "/bullmq-otel-retried"],
+      ["client.address", "127.0.0.1"],
+      ["server.port", "49880"],
+      ["http.response.status_code", "200"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "6948a092dad4d3ae74273b911a608452",
+    "spanId": "4db563b50a7a8037",
+    "parentSpanId": "2a6e4094537ad687",
+    "name": "evalsha",
+    "kind": "client",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798047846376.0,
+    "durationMs": 3.275875,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "evalsha"],
+      [
+        "db.query.text",
+        "evalsha 5ab432e88830d573e2fa33392ffbd4ad25a9b100 9 bull:emails-traced:wait bull:emails-traced:paused bull:emails-traced:meta bull:emails-traced:id bull:emails-traced:completed bull:emails-traced:delayed bull:emails-traced:active bull:emails-traced:events bull:emails-traced:marker ��bull:emails-traced:��flaky�Bz*@\f��\u0000������ {\"id\":42,\"to\":\"ann@example.com\"} �\u0000\u0003�attempts\u0002�backoff�\u0000\u0002�type�fixed�delay�\u0001,�tm�I{\"traceparent\":\"00-6948a092dad4d3ae74273b911a608452-2a6e4094537ad687-01\"}"
+      ],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "49874"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "6948a092dad4d3ae74273b911a608452",
+    "spanId": "2a6e4094537ad687",
+    "parentSpanId": "99ae54bb352b203a",
+    "name": "add emails-traced.flaky",
+    "kind": "producer",
+    "service": "api",
+    "scope": "bullmq",
+    "startMs": 1798047846376.0,
+    "durationMs": 3.587917,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["bullmq.queue.name", "emails-traced"],
+      ["bullmq.queue.operation", "add"],
+      ["bullmq.job.name", "flaky"],
+      ["bullmq.job.id", "2"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "6948a092dad4d3ae74273b911a608452",
+    "spanId": "3c40f4850eaae670",
+    "parentSpanId": "4b717dd38690bc48",
+    "name": "delay emails-traced",
+    "kind": "internal",
+    "service": "worker",
+    "scope": "bullmq",
+    "startMs": 1798047846398.0,
+    "durationMs": 3.891625,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["bullmq.queue.name", "emails-traced"],
+      ["bullmq.queue.operation", "delay"],
+      ["bullmq.job.name", "flaky"],
+      ["bullmq.job.id", "2"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "6948a092dad4d3ae74273b911a608452",
+    "spanId": "4b717dd38690bc48",
+    "parentSpanId": "2a6e4094537ad687",
+    "name": "process emails-traced",
+    "kind": "consumer",
+    "service": "worker",
+    "scope": "bullmq",
+    "startMs": 1798047846398.0,
+    "durationMs": 4.721708,
+    "status": "error",
+    "statusMessage": "The mail server is away",
+    "attributes": [
+      ["bullmq.queue.name", "emails-traced"],
+      ["bullmq.queue.operation", "process"],
+      ["bullmq.worker.id", "463525bb-5247-4aa5-b7b4-e510c2757617"],
+      ["bullmq.job.id", "2"],
+      ["bullmq.job.name", "flaky"],
+      ["bullmq.job.attempts.made", "1"],
+      ["bullmq.job.attempt_finished_timestamp", "1798047846403"],
+      ["bullmq.job.processed.timestamp", "1798047846391"]
+    ],
+    "links": [],
+    "events": [
+      {
+        "name": "exception",
+        "timeMs": 1798047846402.6013,
+        "attributes": [
+          ["exception.type", "Error"],
+          ["exception.message", "The mail server is away"],
+          [
+            "exception.stacktrace",
+            "Error: The mail server is away\n    at Worker.handleJob [as processFn] (/app/worker.js:49:58)\n    at Worker.callProcessJob (/app/node_modules/bullmq/dist/cjs/classes/worker.js:199:21)\n    at /app/node_modules/bullmq/dist/cjs/classes/worker.js:595:43\n    at /app/node_modules/bullmq/dist/cjs/utils/index.js:326:68\n    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:63:14)\n    at AsyncLocalStorageContextManager.with (/app/node_modules/@opentelemetry/context-async-hooks/dist/AsyncLocalStorageContextManager.cjs:45:34)\n    at ContextAPI.with (/app/node_modules/@opentelemetry/api/dist/api/context.cjs:46:40)\n    at BullMQOTelContextManager.with (/app/node_modules/bullmq-otel/dist/cjs/bullMQOtel.js:20:36)\n    at trace (/app/node_modules/bullmq/dist/cjs/utils/index.js:326:45)\n    at Worker.trace (/app/node_modules/bullmq/dist/cjs/classes/queue-base.js:145:34)"
+          ]
+        ]
+      },
+      { "name": "job failed", "timeMs": 1798047846402.6667, "attributes": [["bullmq.job.failed.reason", "The mail server is away"]] }
+    ]
+  },
+  {
+    "traceId": "6948a092dad4d3ae74273b911a608452",
+    "spanId": "512225a8a1630808",
+    "parentSpanId": "3c40f4850eaae670",
+    "name": "evalsha",
+    "kind": "client",
+    "service": "worker",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798047846399.0,
+    "durationMs": 3.371875,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "evalsha"],
+      [
+        "db.query.text",
+        "evalsha 45d196ba6a910e3b8c8d6e0a110fc31705fd5ca8 11 bull:emails-traced:marker bull:emails-traced:active bull:emails-traced:prioritized bull:emails-traced:delayed bull:emails-traced:2 bull:emails-traced:events bull:emails-traced:meta bull:emails-traced:stalled bull:emails-traced:wait bull:emails-traced:limiter bull:emails-traced:pc bull:emails-traced: 1798047846399 2 463525bb-5247-4aa5-b7b4-e510c2757617:2 300 0 ��failedReason�The mail server is away�stacktrace�\u0006\u001a[\"Error: The mail server is away\\n    at Worker.handleJob [as processFn] (/app/worker.js:49:58)\\n    at Worker.callProcessJob (/app/node_modules/bullmq/dist/cjs/classes/worker.js:199:21)\\n    at /app/node_modules/bullmq/dist/cjs/classes/worker.js:595:43\\n    at /app/node_modules/bullmq/dist/cjs/utils/index.js:326:68\\n    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:63:14)\\n    at AsyncLocalStorageContextManager.with (/app/node_modules/@opentelemetry/context-async-hooks/dist/AsyncLocalStorageContextManager.cjs:45:34)\\n    at ContextAPI.with (/app/node_modules/@opentelemetry/api/dist/api/context.cjs:46:40)\\n    at BullMQOTelContextManager.with (/app/node_modules/bullmq-otel/dist/cjs/bullMQOtel.js:20:36)\\n    at trace (/app/node_modules/bullmq/dist/cjs/utils/index.js:326:45)\\n    at Worker.trace (/app/node_modules/bullmq/dist/cjs/classes/queue-base.js:145:34)\"]�tm�I{\"traceparent\":\"00-6948a092dad4d3ae74273b911a608452-3c40f4850eaae670-01\"} 1 �\u0000\u0004�token�&463525bb-5247-4aa5-b7b4-e510c2757617:2�lockDuration�u0�limiter��name�"
+      ],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "49874"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "6948a092dad4d3ae74273b911a608452",
+    "spanId": "ffe17edcbb433165",
+    "parentSpanId": "75371f47d7e79664",
+    "name": "set",
+    "kind": "client",
+    "service": "worker",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798047846712.0,
+    "durationMs": 0.75475,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "set"],
+      ["db.query.text", "set done:42 [1 other arguments]"],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "49874"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "6948a092dad4d3ae74273b911a608452",
+    "spanId": "75371f47d7e79664",
+    "parentSpanId": "2a6e4094537ad687",
+    "name": "process emails-traced",
+    "kind": "consumer",
+    "service": "worker",
+    "scope": "bullmq",
+    "startMs": 1798047846712.0,
+    "durationMs": 2.0185,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["bullmq.queue.name", "emails-traced"],
+      ["bullmq.queue.operation", "process"],
+      ["bullmq.worker.id", "463525bb-5247-4aa5-b7b4-e510c2757617"],
+      ["bullmq.job.id", "2"],
+      ["bullmq.job.name", "flaky"],
+      ["bullmq.job.attempts.made", "2"],
+      ["bullmq.job.attempt_finished_timestamp", "1798047846713"],
+      ["bullmq.job.processed.timestamp", "1798047846708"]
+    ],
+    "links": [],
+    "events": [{ "name": "job completed", "timeMs": 1798047846713.9983, "attributes": [] }]
+  },
+  {
+    "traceId": "6948a092dad4d3ae74273b911a608452",
+    "spanId": "7fbd0d51173468be",
+    "parentSpanId": "66917f0a17bfdce4",
+    "name": "evalsha",
+    "kind": "client",
+    "service": "worker",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798047846713.0,
+    "durationMs": 0.945792,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "evalsha"],
+      [
+        "db.query.text",
+        "evalsha 97d8c4d5e46cffb450970c4a6eceb8a4c74d4cfb 14 bull:emails-traced:wait bull:emails-traced:active bull:emails-traced:prioritized bull:emails-traced:events bull:emails-traced:stalled bull:emails-traced:limiter bull:emails-traced:delayed bull:emails-traced:paused bull:emails-traced:meta bull:emails-traced:pc bull:emails-traced:completed bull:emails-traced:2 bull:emails-traced:metrics:completed bull:emails-traced:marker 2 1798047846713 returnvalue null completed 1 bull:emails-traced: �\u0000\u000b�token�&463525bb-5247-4aa5-b7b4-e510c2757617:5�name��keepJobs�\u0000\u0001�count��limiter��lockDuration�u0�attempts\u0002�maxMetricsSize��fpof¤cpof¤idof¤rdof� "
+      ],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "49874"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "6948a092dad4d3ae74273b911a608452",
+    "spanId": "66917f0a17bfdce4",
+    "parentSpanId": "75371f47d7e79664",
+    "name": "complete emails-traced",
+    "kind": "internal",
+    "service": "worker",
+    "scope": "bullmq",
+    "startMs": 1798047846713.0,
+    "durationMs": 1.0985,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["bullmq.queue.name", "emails-traced"],
+      ["bullmq.queue.operation", "complete"],
+      ["bullmq.job.name", "flaky"],
+      ["bullmq.job.id", "2"]
+    ],
+    "links": [],
+    "events": []
+  }
+]

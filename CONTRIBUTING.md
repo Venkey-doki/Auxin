@@ -2,7 +2,7 @@
 
 ## Set up
 
-Requirements: Rust (stable), Node 20+, and on macOS the Xcode Command Line Tools.
+Requirements: Rust (stable), Node 22.12 or newer, and on macOS the Xcode Command Line Tools. `npm test` also needs `python3`, which those tools include.
 
 ```bash
 npm install          # also installs the git hooks (lefthook)
@@ -21,13 +21,16 @@ npm run dev          # the UI only, in a browser, with a fake backend (src/dev/m
 | `npm run typecheck` | TypeScript |
 | `npm test` | Frontend tests (Vitest) |
 | `cargo test --manifest-path src-tauri/Cargo.toml` | Rust tests |
-| `npm run test:coverage` / `npm run coverage:rust` | Tests with coverage (see below) |
+| `cargo test --manifest-path cli/Cargo.toml` | Command line tool tests |
+| `npm run test:coverage` / `npm run coverage:rust` / `npm run coverage:cli` | Tests with coverage (see below) |
+
+`src/flows/fixtures/queues` holds what real queue libraries send. `node fixtures/journey/capture.mjs` records it again, for example to try newer versions; it needs Docker and `uv`.
 
 The git hooks run these for you:
 
 - **pre-commit:** formats the files you're committing and re-stages them.
 - **commit-msg:** checks the message format (below).
-- **pre-push:** format check, ESLint, Clippy, typecheck and both test suites, in parallel. It runs when there are commits to push.
+- **pre-push:** format check, ESLint, Clippy, typecheck and all test suites, in parallel. It runs when there are commits to push.
 
 CI runs the same checks on every pull request, so skipping a hook (`--no-verify`) only moves the failure there. CI builds the Rust side on macOS; to also build and test on Linux and Windows (slower), open **Actions → CI → Run workflow** and pick the branch.
 
@@ -36,14 +39,15 @@ CI runs the same checks on every pull request, so skipping a hook (`--no-verify`
 ```bash
 npm run test:coverage   # frontend: coverage/frontend (open lcov-report/index.html)
 npm run coverage:rust   # Rust: coverage/rust/lcov.info
+npm run coverage:cli    # command line tool: coverage/rust/cli.info
 ```
 
-The Rust command needs `cargo-llvm-cov` once: `rustup component add llvm-tools-preview && cargo install cargo-llvm-cov --locked`.
+The Rust commands need `cargo-llvm-cov` once: `rustup component add llvm-tools-preview && cargo install cargo-llvm-cov --locked`.
 
 The rules:
 
 - **New and changed code in a pull request must be 90% covered**, branches included: a branch that's only half taken counts against it. Codecov checks this on every pull request (`codecov.yml`).
-- **Overall coverage may not drop.** Codecov compares with `main`, and both commands above fail below a floor at today's level (`vite.config.ts`, and `--fail-under-lines` in `package.json`). Raise the floors when coverage goes up.
+- **Overall coverage may not drop.** Codecov compares with `main`, and the commands above fail below a floor at today's level (`vite.config.ts`, and `--fail-under-lines` in `package.json`). Raise the floors when coverage goes up.
 
 Rust branch coverage needs a nightly compiler, so for Rust the 90% applies to lines.
 

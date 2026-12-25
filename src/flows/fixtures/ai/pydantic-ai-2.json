@@ -1,0 +1,170 @@
+[
+  {
+    "traceId": "5697f1660d8738d66b2ac58113bf14e0",
+    "spanId": "09fecc461fb5d390",
+    "parentSpanId": "475865321517b656",
+    "name": "chat gpt-4o",
+    "kind": "client",
+    "service": "assistant",
+    "scope": "pydantic-ai",
+    "startMs": 1798046625746.246,
+    "durationMs": 13.105,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.operation.name", "chat"],
+      ["gen_ai.agent.name", "planner"],
+      ["gen_ai.agent.call.id", "01a2a3ee-2fb7-7775-b178-fb2089b6c21c"],
+      ["gen_ai.conversation.id", "01a2a3ee-2fb7-7775-b178-fb212dfad722"],
+      ["pydantic_ai.active_capabilities", "[instrumentation, tool_search]"],
+      ["gen_ai.provider.name", "function"],
+      ["gen_ai.system", "function"],
+      ["gen_ai.request.model", "gpt-4o"],
+      [
+        "model_request_parameters",
+        "{\"function_tools\":[{\"name\":\"search_orders\",\"parameters_json_schema\":{\"additionalProperties\":false,\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"],\"type\":\"object\"},\"description\":\"Finds orders.\",\"outer_typed_dict_key\":null,\"strict\":null,\"sequential\":false,\"kind\":\"function\",\"metadata\":null,\"annotations\":null,\"timeout\":null,\"durable\":null,\"ui_visibility\":null,\"defer_loading\":false,\"unless_native\":null,\"with_native\":null,\"tool_kind\":null,\"unless_tool_kind\":null,\"return_schema\":null,\"include_return_schema\":null,\"toolset_id\":\"<agent>\",\"capability_id\":null}],\"native_tools\":[],\"tool_visibility\":{\"search_orders\":\"visible\"},\"revealed_tool_names\":[],\"introduced_tool_names\":[],\"deferred_capability_ids\":[],\"deferred_capabilities\":[],\"output_mode\":\"text\",\"output_object\":null,\"output_tools\":[],\"prompted_output_template\":null,\"allow_text_output\":true,\"allow_image_output\":false,\"instruction_parts\":[{\"content\":\"You help customers with their orders.\",\"dynamic\":false,\"on_change\":\"rewrite\",\"name\":null,\"id\":\"agent\",\"part_kind\":\"instruction\"}],\"instruction_visibility\":null,\"thinking\":null,\"cache\":null}"
+      ],
+      [
+        "gen_ai.tool.definitions",
+        "[{\"type\":\"function\",\"name\":\"search_orders\",\"description\":\"Finds orders.\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"],\"type\":\"object\"}}]"
+      ],
+      ["gen_ai.input.messages", "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Where is order 42?\"}]}]"],
+      [
+        "gen_ai.output.messages",
+        "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"search_orders\",\"arguments\":{\"query\":\"order 42\"}}]}]"
+      ],
+      ["gen_ai.system_instructions", "[{\"type\":\"text\",\"content\":\"You help customers with their orders.\"}]"],
+      ["pydantic_ai.instructions", "[{\"source\":{\"kind\":\"agent\"},\"name\":null,\"dynamic\":false}]"],
+      [
+        "logfire.json_schema",
+        "{\"type\":\"object\",\"properties\":{\"gen_ai.input.messages\":{\"type\":\"array\"},\"gen_ai.output.messages\":{\"type\":\"array\"},\"gen_ai.system_instructions\":{\"type\":\"array\"},\"pydantic_ai.instructions\":{\"type\":\"array\"},\"model_request_parameters\":{\"type\":\"object\"}}}"
+      ],
+      ["gen_ai.usage.input_tokens", "1240"],
+      ["gen_ai.usage.output_tokens", "310"],
+      ["gen_ai.response.model", "gpt-4o"],
+      ["operation.cost", "0.0062"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "5697f1660d8738d66b2ac58113bf14e0",
+    "spanId": "90306d33aa217557",
+    "parentSpanId": "475865321517b656",
+    "name": "execute_tool search_orders",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "pydantic-ai",
+    "startMs": 1798046625760.287,
+    "durationMs": 0.307,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.operation.name", "execute_tool"],
+      ["gen_ai.tool.name", "search_orders"],
+      ["gen_ai.tool.call.id", "call_1"],
+      ["gen_ai.tool.call.arguments", "{\"query\":\"order 42\"}"],
+      ["gen_ai.agent.name", "planner"],
+      ["gen_ai.agent.call.id", "01a2a3ee-2fb7-7775-b178-fb2089b6c21c"],
+      ["gen_ai.conversation.id", "01a2a3ee-2fb7-7775-b178-fb212dfad722"],
+      ["logfire.msg", "running tool: search_orders"],
+      [
+        "logfire.json_schema",
+        "{\"type\":\"object\",\"properties\":{\"gen_ai.tool.call.arguments\":{\"type\":\"object\"},\"gen_ai.tool.call.result\":{\"type\":\"object\"},\"gen_ai.tool.name\":{},\"gen_ai.tool.call.id\":{}}}"
+      ],
+      ["gen_ai.tool.call.result", "{\"id\":42,\"state\":\"shipped\"}"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "5697f1660d8738d66b2ac58113bf14e0",
+    "spanId": "9d8645f12c3100b4",
+    "parentSpanId": "475865321517b656",
+    "name": "chat gpt-4o",
+    "kind": "client",
+    "service": "assistant",
+    "scope": "pydantic-ai",
+    "startMs": 1798046625761.422,
+    "durationMs": 1.064,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.operation.name", "chat"],
+      ["gen_ai.agent.name", "planner"],
+      ["gen_ai.agent.call.id", "01a2a3ee-2fb7-7775-b178-fb2089b6c21c"],
+      ["gen_ai.conversation.id", "01a2a3ee-2fb7-7775-b178-fb212dfad722"],
+      ["pydantic_ai.active_capabilities", "[instrumentation, tool_search]"],
+      ["gen_ai.provider.name", "function"],
+      ["gen_ai.system", "function"],
+      ["gen_ai.request.model", "gpt-4o"],
+      [
+        "model_request_parameters",
+        "{\"function_tools\":[{\"name\":\"search_orders\",\"parameters_json_schema\":{\"additionalProperties\":false,\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"],\"type\":\"object\"},\"description\":\"Finds orders.\",\"outer_typed_dict_key\":null,\"strict\":null,\"sequential\":false,\"kind\":\"function\",\"metadata\":null,\"annotations\":null,\"timeout\":null,\"durable\":null,\"ui_visibility\":null,\"defer_loading\":false,\"unless_native\":null,\"with_native\":null,\"tool_kind\":null,\"unless_tool_kind\":null,\"return_schema\":null,\"include_return_schema\":null,\"toolset_id\":\"<agent>\",\"capability_id\":null}],\"native_tools\":[],\"tool_visibility\":{\"search_orders\":\"visible\"},\"revealed_tool_names\":[],\"introduced_tool_names\":[],\"deferred_capability_ids\":[],\"deferred_capabilities\":[],\"output_mode\":\"text\",\"output_object\":null,\"output_tools\":[],\"prompted_output_template\":null,\"allow_text_output\":true,\"allow_image_output\":false,\"instruction_parts\":[{\"content\":\"You help customers with their orders.\",\"dynamic\":false,\"on_change\":\"rewrite\",\"name\":null,\"id\":\"agent\",\"part_kind\":\"instruction\"}],\"instruction_visibility\":null,\"thinking\":null,\"cache\":null}"
+      ],
+      [
+        "gen_ai.tool.definitions",
+        "[{\"type\":\"function\",\"name\":\"search_orders\",\"description\":\"Finds orders.\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"],\"type\":\"object\"}}]"
+      ],
+      [
+        "gen_ai.input.messages",
+        "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Where is order 42?\"}]},{\"role\":\"assistant\",\"parts\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"search_orders\",\"arguments\":{\"query\":\"order 42\"}}]},{\"role\":\"user\",\"parts\":[{\"type\":\"tool_call_response\",\"id\":\"call_1\",\"name\":\"search_orders\",\"result\":{\"id\":42,\"state\":\"shipped\"}}]}]"
+      ],
+      ["gen_ai.output.messages", "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"text\",\"content\":\"Order 42 left the warehouse this morning.\"}]}]"],
+      ["gen_ai.system_instructions", "[{\"type\":\"text\",\"content\":\"You help customers with their orders.\"}]"],
+      ["pydantic_ai.instructions", "[{\"source\":{\"kind\":\"agent\"},\"name\":null,\"dynamic\":false}]"],
+      [
+        "logfire.json_schema",
+        "{\"type\":\"object\",\"properties\":{\"gen_ai.input.messages\":{\"type\":\"array\"},\"gen_ai.output.messages\":{\"type\":\"array\"},\"gen_ai.system_instructions\":{\"type\":\"array\"},\"pydantic_ai.instructions\":{\"type\":\"array\"},\"model_request_parameters\":{\"type\":\"object\"}}}"
+      ],
+      ["gen_ai.usage.input_tokens", "1580"],
+      ["gen_ai.usage.output_tokens", "24"],
+      ["gen_ai.response.model", "gpt-4o"],
+      ["operation.cost", "0.00419"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "5697f1660d8738d66b2ac58113bf14e0",
+    "spanId": "475865321517b656",
+    "parentSpanId": null,
+    "name": "invoke_agent planner",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "pydantic-ai",
+    "startMs": 1798046625744.807,
+    "durationMs": 18.612,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["model_name", "gpt-4o"],
+      ["agent_name", "planner"],
+      ["gen_ai.agent.name", "planner"],
+      ["gen_ai.agent.call.id", "01a2a3ee-2fb7-7775-b178-fb2089b6c21c"],
+      ["gen_ai.conversation.id", "01a2a3ee-2fb7-7775-b178-fb212dfad722"],
+      ["gen_ai.operation.name", "invoke_agent"],
+      ["logfire.msg", "planner run"],
+      ["final_result", "Order 42 left the warehouse this morning."],
+      ["gen_ai.aggregated_usage.input_tokens", "2820"],
+      ["gen_ai.aggregated_usage.output_tokens", "334"],
+      [
+        "pydantic_ai.all_messages",
+        "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Where is order 42?\"}]},{\"role\":\"assistant\",\"parts\":[{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"search_orders\",\"arguments\":{\"query\":\"order 42\"}}]},{\"role\":\"user\",\"parts\":[{\"type\":\"tool_call_response\",\"id\":\"call_1\",\"name\":\"search_orders\",\"result\":{\"id\":42,\"state\":\"shipped\"}}]},{\"role\":\"assistant\",\"parts\":[{\"type\":\"text\",\"content\":\"Order 42 left the warehouse this morning.\"}]}]"
+      ],
+      ["gen_ai.system_instructions", "[{\"type\":\"text\",\"content\":\"You help customers with their orders.\"}]"],
+      ["pydantic_ai.instructions", "[{\"source\":{\"kind\":\"agent\"},\"name\":null,\"dynamic\":false}]"],
+      [
+        "pydantic_ai.capabilities",
+        "{\"pydantic_ai.capabilities.Instrumentation\":[{\"id\":\"instrumentation\",\"defer_loading\":false,\"active\":true}],\"pydantic_ai.capabilities.ToolSearch\":[{\"id\":\"tool_search\",\"defer_loading\":false,\"active\":true}]}"
+      ],
+      ["pydantic_ai.toolsets", "{}"],
+      [
+        "logfire.json_schema",
+        "{\"type\":\"object\",\"properties\":{\"pydantic_ai.all_messages\":{\"type\":\"array\"},\"gen_ai.system_instructions\":{\"type\":\"array\"},\"pydantic_ai.instructions\":{\"type\":\"array\"},\"pydantic_ai.capabilities\":{\"type\":\"object\"},\"pydantic_ai.toolsets\":{\"type\":\"object\"},\"final_result\":{\"type\":\"object\"}}}"
+      ]
+    ],
+    "links": [],
+    "events": []
+  }
+]

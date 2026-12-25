@@ -1,23 +1,25 @@
 /**
  * The flow's own map above the requests: the services this flow touches, the
- * links between them from the project map, and the hops of the selected
- * request lit in order. Links are edited here or on the Map screen; both
- * change the same `.auxin/topology.json`.
+ * links between them from the project map, and the path of the selected request
+ * lit in order, with the databases, caches and queues it used. Links are edited
+ * here or on the Map screen; both change the same `.auxin/topology.json`.
  */
 import { ArrowRight, ChevronDown, ChevronRight, LayoutGrid, Plus, Radar } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Popover } from "../components/Popover";
 import { Button, CheckBox, cx, IconButton, inputClass, MenuItem, MenuLabel } from "../components/ui";
 import type { Service } from "../lib/types";
-import { SERVICE_COLORS } from "../lib/util";
+import { folderName, SERVICE_COLORS } from "../lib/util";
 import { EdgePanel, toGraphEdge } from "../map/EdgePanel";
 import { autoLayout, GraphCanvas, graphEdgeId, type EdgeRun, type GraphNode, type NodeRun } from "../map/GraphCanvas";
-import { edgeKey, keepEdge, kindTo, removeEdge } from "../map/model";
-import { discover, editTopology, useMap, useTopology } from "../map/store";
-import { selectServices, useStore } from "../state/store";
-import { allSteps, type FlowDoc } from "./model";
+import { edgeKey, keepEdge, kindTo, removeEdge, serviceKey } from "../map/model";
+import { discover, editTopology, knownNodes, useMap, useTopology } from "../map/store";
+import { selectServices, serviceForSpan, useStore } from "../state/store";
+import { allSteps, type FlowDoc, type FlowService } from "./model";
+import { hopPath, spanPath, type Path } from "./path";
+import { journeyOf } from "./runner";
 import { rk, serviceIdFor, updateFlow, useFlows } from "./store";
-import type { TraceResult } from "./trace";
+import { resolveTarget } from "./targets";
 
 /* ---------------- service map ---------------- */
 
@@ -34,12 +36,13 @@ export function ServiceMap({ doc, openId, height, setHeight }: { doc: FlowDoc; o
   // The flow's nodes are named by alias (that's what {{variables}} and traces use); the map by folder.
   const aliasOf = useMemo(() => new Map(doc.services.map((f) => [f.ref, f.alias])), [doc.services]);
   const refOf = useMemo(() => new Map(doc.services.map((f) => [f.alias, f.ref])), [doc.services]);
-  const nodes: GraphNode[] = useMemo(
+  const ownNodes: GraphNode[] = useMemo(
     () =>
       doc.services.map((f) => {
         const service = services.find((s) => s.id === serviceIdFor(f.ref));
         const port = service ? (runtime[service.id]?.port ?? service.portHint ?? undefined) : undefined;
         const running = !!service && runtime[service.id]?.status === "running";
+        const folder = folderName(f.ref);
         return {
           id: f.alias,
           label: f.alias,
@@ -48,31 +51,65 @@ export function ServiceMap({ doc, openId, height, setHeight }: { doc: FlowDoc; o
           lang: service?.kind,
           color: service?.color,
           tag: !service ? { text: "missing", bad: true } : running ? undefined : { text: "stopped" },
-          title: service ? `${f.ref} · ${running ? "running" : "stopped"}` : `${f.ref} isn't in this workspace`,
+          title: service ? `${folder} · ${running ? "running" : "stopped"}` : `${folder} isn't a service in this workspace`,
           x: f.x,
           y: f.y,
         };
       }),
     [doc.services, services, runtime],
   );
-  const links = topology.edges.filter((e) => aliasOf.has(e.from) && aliasOf.has(e.to));
-  const edges = links.map((e) => toGraphEdge(e, (k) => aliasOf.get(k)!));
 
   // Which trace to show: the request being sent during a run, else the open one.
   const focusStep =
     (run?.status === "running" ? allSteps(doc.steps).find((s) => ["sending", "polling"].includes(responses[rk(doc.path, s.id)]?.state ?? "")) : undefined) ??
     allSteps(doc.steps).find((s) => s.id === openId);
   const out = focusStep ? responses[rk(doc.path, focusStep.id)] : undefined;
-  const trace = out?.trace;
-  const replay = useHopReplay(trace);
-  const focus = trace?.hops.length ? trace.hops.map((h) => h.alias) : null;
+  const infra = useMemo(
+    () => new Map(topology.nodes.filter((n) => !n.service).map((n) => [refOf.has(n.key) ? `${n.key} (${n.kind})` : n.key, n])),
+    [topology.nodes, refOf],
+  );
+  const path = useMemo(() => {
+    // Matched to removed nodes too, so what you removed isn't taken for another server of its kind.
+    const known = knownNodes();
+    const idOf = new Map([...infra].map(([id, n]) => [n.key, id]));
+    const service = (name: string) => {
+      const id = serviceForSpan(services, name)?.id;
+      return doc.services.find((f) => serviceIdFor(f.ref) === id)?.alias;
+    };
+    const spans = spanPath(out ? journeyOf(out) : [], { service, target: (t) => idOf.get(resolveTarget(t, known)) }, out?.journeyState === "live");
+    return spans.stops.length ? spans : hopPath(out?.trace?.hops ?? []);
+  }, [out, infra, services, doc.services]);
+  const replay = useReplay(path, out?.reqId);
+  const focus = path.stops.length ? path.stops.map((s) => s.id) : null;
+
+  // What the request used is on this map only while that request is shown, so it's never saved with the flow.
+  const [moved, setMoved] = useState<Record<string, { x: number; y: number }>>({});
+  const usedNodes: GraphNode[] = path.stops.flatMap(({ id }) => {
+    const n = infra.get(id);
+    if (!n) return [];
+    return {
+      id,
+      label: n.label,
+      sub: [n.tech, n.endpoint].filter(Boolean).join(" · ") || n.kind,
+      kind: n.kind,
+      title: `${n.label} · used by this request`,
+      beside: path.links.find((l) => l.to === id)?.from,
+      ...moved[id],
+    };
+  });
+  const nodes = [...ownNodes, ...usedNodes];
+  const idOf = new Map([...aliasOf, ...usedNodes.map((n): [string, string] => [infra.get(n.id)!.key, n.id])]);
+  const links = topology.edges.filter((e) => idOf.has(e.from) && idOf.has(e.to));
+  const edges = links.map((e) => toGraphEdge(e, (k) => idOf.get(k)!));
+  const labelOf = (id: string) => infra.get(id)?.label ?? id;
 
   const toggleService = (svc: Service) => {
-    const ref = root && svc.path.startsWith(root + "/") ? svc.path.slice(root.length + 1) : svc.path;
-    if (doc.services.some((x) => x.ref === ref)) {
-      updateFlow(doc.path, (f) => ({ ...f, services: f.services.filter((x) => x.ref !== ref) }));
+    const isIt = (x: FlowService) => serviceIdFor(x.ref) === svc.id;
+    if (doc.services.some(isIt)) {
+      updateFlow(doc.path, (f) => ({ ...f, services: f.services.filter((x) => !isIt(x)) }));
       return;
     }
+    const ref = root ? serviceKey(svc, root) : svc.path;
     const taken = new Set(doc.services.map((x) => x.alias));
     let alias = svc.name;
     for (let i = 2; taken.has(alias); i++) alias = `${svc.name}-${i}`;
@@ -87,7 +124,7 @@ export function ServiceMap({ doc, openId, height, setHeight }: { doc: FlowDoc; o
       >
         <ChevronRight className="size-3.5" /> Service map
         <span className="font-mono">
-          {doc.services.length} services · {links.length} links
+          {doc.services.length} services · {links.filter((l) => aliasOf.has(l.from) && aliasOf.has(l.to)).length} links
         </span>
       </button>
     );
@@ -103,19 +140,30 @@ export function ServiceMap({ doc, openId, height, setHeight }: { doc: FlowDoc; o
         focus={focus}
         focusLabel={
           focusStep && focus
-            ? `Path of request ${allSteps(doc.steps).indexOf(focusStep) + 1}${trace?.hops.some((h) => h.approx) ? " · ≈ times from logs" : ""}`
+            ? [
+                `Path of request ${allSteps(doc.steps).indexOf(focusStep) + 1}`,
+                path.at?.running && `now at ${labelOf(path.at.id)}`,
+                // Still going, or not followed to its end.
+                path.at && !path.at.running && out?.journeyState !== "done" && `last seen at ${labelOf(path.at.id)}`,
+                path.stops.some((s) => s.approx) && "≈ times from logs",
+              ]
+                .filter(Boolean)
+                .join(" · ")
             : undefined
         }
-        onMove={(alias, x, y) => updateFlow(doc.path, (f) => ({ ...f, services: f.services.map((s) => (s.alias === alias ? { ...s, x, y } : s)) }))}
+        onMove={(id, x, y) => {
+          if (infra.has(id)) setMoved((m) => ({ ...m, [id]: { x, y } }));
+          else updateFlow(doc.path, (f) => ({ ...f, services: f.services.map((s) => (s.alias === id ? { ...s, x, y } : s)) }));
+        }}
         edgePanel={(g, close) => {
-          const e = links.find((l) => graphEdgeId({ from: aliasOf.get(l.from)!, to: aliasOf.get(l.to)! }) === graphEdgeId(g))!;
+          const e = links.find((l) => graphEdgeId({ from: idOf.get(l.from)!, to: idOf.get(l.to)! }) === graphEdgeId(g))!;
           return (
             <EdgePanel
               edge={e}
-              fromLabel={g.from}
-              toLabel={g.to}
-              onKeep={() => editTopology((t) => keepEdge(t, e.from, e.to, e.kind))}
-              onRemove={() => editTopology((t) => removeEdge(t, e.from, e.to))}
+              fromLabel={labelOf(g.from)}
+              toLabel={labelOf(g.to)}
+              onKeep={() => editTopology((t) => keepEdge(t, e.from, e.to, e.kind, topology.nodes))}
+              onRemove={() => editTopology((t) => removeEdge(t, e.from, e.to, topology.nodes))}
               onClose={close}
             />
           );
@@ -132,7 +180,8 @@ export function ServiceMap({ doc, openId, height, setHeight }: { doc: FlowDoc; o
             }}
             hasLink={(from, to) => links.some((l) => edgeKey(l) === edgeKey({ from: refOf.get(from)!, to: refOf.get(to)! }))}
             onArrange={() => {
-              const p = autoLayout(nodes, edges);
+              const p = autoLayout(ownNodes, edges);
+              setMoved({});
               updateFlow(doc.path, (f) => ({ ...f, services: f.services.map((s) => ({ ...s, ...p[s.alias] })) }));
             }}
             onDetect={() => void discover()}
@@ -202,7 +251,7 @@ function FlowMapToolbar({
   const [to, setTo] = useState("");
   const f = from || aliases[0] || "";
   const t = to || aliases.find((a) => a !== f) || "";
-  const inFlow = (svc: Service) => doc.services.some((x) => svc.path.endsWith(`/${x.ref}`) || svc.path === x.ref);
+  const inFlow = (svc: Service) => doc.services.some((x) => serviceIdFor(x.ref) === svc.id);
 
   return (
     <>
@@ -264,35 +313,26 @@ function FlowMapToolbar({
   );
 }
 
-/** Replays a trace's hops one by one (amber, then green or red) whenever a new trace lands. */
-function useHopReplay(trace: TraceResult | undefined) {
-  const [shown, setShown] = useState(0);
-  const [replaying, setReplaying] = useState(trace);
-  if (replaying !== trace) {
-    setReplaying(trace);
-    setShown(0);
-  }
+/**
+ * Plays a request's path stop by stop (amber, then green or red), once per send. Spans that come
+ * later change a stop in place, or add one to play; stops that have played stay lit.
+ */
+function useReplay(path: Path, send: string | undefined) {
+  const [play, setPlay] = useState({ send, done: [] as string[], live: true });
+  if (play.send !== send) setPlay({ send, done: [], live: true });
+  const next = path.stops.find((s) => !play.done.includes(s.id))?.id;
   useEffect(() => {
-    if (!trace) return;
-    let i = 0;
-    const t = window.setInterval(() => {
-      i++;
-      setShown(i);
-      if (i >= trace.hops.length * 2) window.clearInterval(t);
-    }, 160);
-    return () => window.clearInterval(t);
-  }, [trace]);
+    if (next === undefined) return;
+    const t = window.setTimeout(() => setPlay((p) => (p.live ? { ...p, done: [...p.done, next], live: false } : { ...p, live: true })), 160);
+    return () => window.clearTimeout(t);
+  }, [next, play.live, send]);
   return useMemo(() => {
     const nodes: Record<string, NodeRun> = {};
     const edges: Record<string, EdgeRun> = {};
-    if (!trace) return { nodes, edges };
-    trace.hops.forEach((h, i) => {
-      const step = shown - i * 2;
-      if (step < 0) return;
-      const done = step >= 1;
-      nodes[h.alias] = done ? { state: h.ok ? "ok" : "bad", ms: h.ms, approx: h.approx } : { state: "live" };
-      if (i > 0) edges[`${trace.hops[i - 1].alias}→${h.alias}`] = done ? (h.ok ? "ok" : "bad") : "live";
-    });
+    const done = (id: string) => play.done.includes(id);
+    for (const { id, ...run } of path.stops) if (done(id) || (play.live && id === next)) nodes[id] = done(id) ? run : { state: "live" };
+    // A link lights up with the later of its two ends.
+    for (const l of path.links) if (nodes[l.from] && nodes[l.to]) edges[graphEdgeId(l)] = done(l.from) && done(l.to) ? l.state : "live";
     return { nodes, edges };
-  }, [trace, shown]);
+  }, [path, play, next]);
 }

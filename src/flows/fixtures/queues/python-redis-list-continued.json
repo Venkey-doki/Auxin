@@ -1,0 +1,80 @@
+[
+  {
+    "traceId": "11286fe331d97913aad358c5c69babde",
+    "spanId": "d4b4c8df737c3b27",
+    "parentSpanId": "09acb2b0ca3daf0c",
+    "name": "POST /redis-list-continued",
+    "kind": "server",
+    "service": "api",
+    "scope": "opentelemetry.instrumentation.flask",
+    "startMs": 1798047846332.503,
+    "durationMs": 33.724,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["http.method", "POST"],
+      ["http.server_name", "127.0.0.1"],
+      ["http.scheme", "http"],
+      ["net.host.name", "127.0.0.1:49881"],
+      ["http.host", "127.0.0.1:49881"],
+      ["net.host.port", "49881"],
+      ["http.target", "/redis-list-continued"],
+      ["net.peer.ip", "127.0.0.1"],
+      ["net.peer.port", "49950"],
+      ["http.user_agent", "node"],
+      ["http.flavor", "1.1"],
+      ["http.route", "/redis-list-continued"],
+      ["http.status_code", "200"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "11286fe331d97913aad358c5c69babde",
+    "spanId": "b759d5f814a791d1",
+    "parentSpanId": "d4b4c8df737c3b27",
+    "name": "LPUSH",
+    "kind": "client",
+    "service": "api",
+    "scope": "opentelemetry.instrumentation.redis",
+    "startMs": 1798047846332.777,
+    "durationMs": 33.318,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.statement", "LPUSH ? ?"],
+      ["db.redis.args_length", "3"],
+      ["db.system", "redis"],
+      ["db.redis.database_index", "0"],
+      ["net.peer.name", "127.0.0.1"],
+      ["net.peer.port", "49874"],
+      ["net.transport", "ip_tcp"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "11286fe331d97913aad358c5c69babde",
+    "spanId": "32623f2a9450d15a",
+    "parentSpanId": "d4b4c8df737c3b27",
+    "name": "SET",
+    "kind": "client",
+    "service": "worker",
+    "scope": "opentelemetry.instrumentation.redis",
+    "startMs": 1798047846358.928,
+    "durationMs": 9.512,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.statement", "SET ? ?"],
+      ["db.redis.args_length", "3"],
+      ["db.system", "redis"],
+      ["db.redis.database_index", "0"],
+      ["net.peer.name", "127.0.0.1"],
+      ["net.peer.port", "49874"],
+      ["net.transport", "ip_tcp"]
+    ],
+    "links": [],
+    "events": []
+  }
+]

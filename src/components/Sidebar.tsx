@@ -1,5 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  ChartGantt,
   Check,
   ChevronsUpDown,
   Eye,
@@ -18,11 +19,12 @@ import {
   Workflow,
 } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import type { Service } from "../lib/types";
-import { MOD, SERVICE_COLORS, shortPath } from "../lib/util";
+import type { Service, View } from "../lib/types";
+import { isMac, MOD, SERVICE_COLORS, shortPath } from "../lib/util";
 import {
   activeWorkspace,
   addManualService,
+  canStop,
   confirmDeleteGroup,
   createGroup,
   forgetWorkspace,
@@ -54,6 +56,8 @@ export async function pickFolder(title: string): Promise<string | null> {
 const rowBase = "group relative flex min-h-[30px] items-center rounded-md text-fg-2 transition-colors hover:bg-surface-2 hover:text-fg";
 const rowActive = "bg-surface-3 text-fg hover:bg-surface-3";
 const mainBtn = "flex min-w-0 flex-1 items-center gap-2.5 py-1 pr-1 pl-2 text-left";
+/** For the button of an entry: a screen reader doesn't see which row is lit. */
+const current = (active: boolean) => (active ? ("page" as const) : undefined);
 
 export function Sidebar() {
   const ws = useStore((s) => activeWorkspace(s));
@@ -66,11 +70,13 @@ export function Sidebar() {
   const flows = useMemo(() => Object.values(flowMap).sort((a, b) => a.name.localeCompare(b.name)), [flowMap]);
   const now = useNow(1000);
   const liveCount = useMemo(() => Object.values(runtime).filter(isLive).length, [runtime]);
+  const anyToStop = useMemo(() => Object.values(runtime).some(canStop), [runtime]);
+  const isAt = (type: View["type"], id?: string) => view.type === type && (!("id" in view) || view.id === id);
 
   return (
     <aside className="flex min-h-0 flex-col border-r border-line bg-rail">
-      {/* Left padding clears the window's traffic lights. */}
-      <div data-tauri-drag-region className="flex h-[52px] flex-none items-center gap-2 pr-1.5 pl-[84px]">
+      {/* On a Mac, left padding clears the window's traffic lights. */}
+      <div data-tauri-drag-region className={cx("flex h-[52px] flex-none items-center gap-2 pr-1.5", isMac ? "pl-[84px]" : "pl-4")}>
         <span data-tauri-drag-region className="flex-1 font-mono text-sm font-semibold tracking-[0.2em] text-fg-3 uppercase">
           auxin
         </span>
@@ -92,18 +98,26 @@ export function Sidebar() {
       </div>
 
       <nav aria-label="Workspace" className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
-        <div className={cx(rowBase, view.type === "overview" && rowActive)}>
-          <button className={mainBtn} onClick={() => navigate({ type: "overview" })}>
+        <div className={cx(rowBase, isAt("overview") && rowActive)}>
+          <button className={mainBtn} aria-current={current(isAt("overview"))} onClick={() => navigate({ type: "overview" })}>
             <LayoutPanelLeft className="size-4 flex-none text-fg-3" aria-hidden />
             <span className="flex-1 truncate font-medium">Running now</span>
             {liveCount > 0 && <span className="pr-1.5 font-mono text-sm text-ok tabular-nums">{liveCount}</span>}
           </button>
         </div>
         {ws && (
-          <div className={cx(rowBase, view.type === "map" && rowActive)}>
-            <button className={mainBtn} onClick={() => navigate({ type: "map" })}>
+          <div className={cx(rowBase, isAt("map") && rowActive)}>
+            <button className={mainBtn} aria-current={current(isAt("map"))} onClick={() => navigate({ type: "map" })}>
               <Network className="size-4 flex-none text-fg-3" aria-hidden />
               <span className="flex-1 truncate font-medium">Map</span>
+            </button>
+          </div>
+        )}
+        {ws && (
+          <div className={cx(rowBase, isAt("traces") && rowActive)}>
+            <button className={mainBtn} aria-current={current(isAt("traces"))} onClick={() => navigate({ type: "traces" })}>
+              <ChartGantt className="size-4 flex-none text-fg-3" aria-hidden />
+              <span className="flex-1 truncate font-medium">Traces</span>
             </button>
           </div>
         )}
@@ -113,8 +127,13 @@ export function Sidebar() {
             <SectionHead title="Flows" onAdd={() => void createFlow()} addLabel="New flow" />
             {flows.length === 0 && <Hint onClick={() => void createFlow()}>Chain HTTP requests across your services and see how each one went.</Hint>}
             {flows.map((f) => (
-              <div key={f.path} className={cx(rowBase, view.type === "flow" && view.id === f.path && rowActive)}>
-                <button className={mainBtn} onClick={() => navigate({ type: "flow", id: f.path })} title={`.auxin/${f.path}`}>
+              <div key={f.path} className={cx(rowBase, isAt("flow", f.path) && rowActive)}>
+                <button
+                  className={mainBtn}
+                  aria-current={current(isAt("flow", f.path))}
+                  onClick={() => navigate({ type: "flow", id: f.path })}
+                  title={`.auxin/${f.path}`}
+                >
                   <Workflow
                     className={cx(
                       "size-4 flex-none",
@@ -149,8 +168,8 @@ export function Sidebar() {
             <SectionHead title="Groups" onAdd={() => createGroup()} addLabel="New group" />
             {ws.groups.length === 0 && <Hint onClick={() => createGroup()}>Watch several services' logs side by side.</Hint>}
             {ws.groups.map((g) => (
-              <div key={g.id} className={cx(rowBase, view.type === "group" && view.id === g.id && rowActive)}>
-                <button className={mainBtn} onClick={() => navigate({ type: "group", id: g.id })}>
+              <div key={g.id} className={cx(rowBase, isAt("group", g.id) && rowActive)}>
+                <button className={mainBtn} aria-current={current(isAt("group", g.id))} onClick={() => navigate({ type: "group", id: g.id })}>
                   <Rows3 className="size-4 flex-none text-fg-3" aria-hidden />
                   <span className="flex-1 truncate font-medium">{g.name}</span>
                   <span className="pr-1.5 font-mono text-sm text-fg-3 tabular-nums group-hover:hidden">{g.serviceIds.length}</span>
@@ -176,7 +195,7 @@ export function Sidebar() {
             />
             {services.length === 0 && !scanning && <p className="px-2 py-1 text-sm text-fg-3">No services found in this folder. Add one with +.</p>}
             {services.map((s) => (
-              <ServiceRow key={s.id} service={s} now={now} active={view.type === "service" && view.id === s.id} />
+              <ServiceRow key={s.id} service={s} now={now} active={isAt("service", s.id)} />
             ))}
             <HiddenServices />
           </>
@@ -189,9 +208,11 @@ export function Sidebar() {
             <span className="size-1.5 rounded-full bg-ok" aria-hidden />
             {liveCount} running
           </span>
-          <Button size="sm" variant="danger" onClick={() => stopAll()}>
-            <Square /> Stop all
-          </Button>
+          {anyToStop && (
+            <Button size="sm" variant="danger" onClick={() => stopAll()}>
+              <Square /> Stop all
+            </Button>
+          )}
         </div>
       )}
     </aside>
@@ -244,6 +265,7 @@ function ServiceRow({ service: s, now, active }: { service: Service; now: number
     <div className={cx(rowBase, active && rowActive)}>
       <button
         className={cx(mainBtn, "items-start py-1.5")}
+        aria-current={current(active)}
         onClick={() => navigate({ type: "service", id: s.id })}
         title={`${s.name} — ${STATUS_LABEL[shown]}`}
       >
@@ -251,15 +273,22 @@ function ServiceRow({ service: s, now, active }: { service: Service; now: number
         <span aria-hidden className="mt-[3px] h-3 w-[3px] flex-none rounded-full" style={{ background: SERVICE_COLORS[s.color] }} />
         <span className="grid min-w-0 flex-1">
           <span className={cx("truncate font-medium", live || active ? "text-fg" : undefined)}>{s.name}</span>
+          {shown === "outside" && <span className="truncate text-xs text-fg-3">{STATUS_LABEL[shown]}</span>}
           {line && <span className={cx("truncate font-mono text-xs", shown === "crashed" ? "text-bad-soft/80" : "text-fg-3")}>{line}</span>}
         </span>
       </button>
-      {live ? (
+      {canStop(rt) ? (
         <RowAct always label={`Stop ${s.name}`} onClick={() => void stopService(s.id)}>
           <Square />
         </RowAct>
       ) : (
-        <RowAct go always label={s.command ? `Start ${s.name}` : "Set a command first"} onClick={() => void startService(s.id)}>
+        <RowAct
+          go
+          always={!live}
+          aria-disabled={live || undefined}
+          label={s.command || live ? `Start ${s.name}` : "Set a command first"}
+          onClick={() => void startService(s.id)}
+        >
           <Play />
         </RowAct>
       )}
@@ -300,6 +329,7 @@ function WorkspaceSwitcher() {
         {workspaces.map((w) => (
           <div key={w.id} className="group flex items-center">
             <MenuItem
+              aria-current={w.id === ws?.id || undefined}
               onClick={() => {
                 setOpen(false);
                 void openWorkspace(w.root);

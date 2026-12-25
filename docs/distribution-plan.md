@@ -14,7 +14,7 @@ built, and what has to happen before the repo is opened. Settled 2026-10-26.
 | Downloads | GitHub Releases, built by CI. Never committed, never hosted on Vercel. |
 | macOS signing | No Apple Developer account. Builds are ad-hoc signed; the site explains the one-time "Open Anyway" step and offers a terminal install that avoids it. |
 | Windows signing | Unsigned at first (SmartScreen shows "Run anyway"). Apply to SignPath Foundation for free open-source signing later. |
-| User data | Stays on the user's machine. Auxin makes no network calls of its own. |
+| User data | Stays on the user's machine. Auxin makes no network calls of its own. One switch per service, off by default, has Auxin pass on what that service already sends to its own Langfuse (below). |
 | Flow schema | Shipped inside each project (`.auxin/schema/`), not hosted anywhere. |
 | Updates | No automatic update checks in the first release. Possibly an opt-in check later. |
 
@@ -23,6 +23,7 @@ built, and what has to happen before the repo is opened. Settled 2026-10-26.
 ```
 auxin/
   src/, src-tauri/      the app
+  cli/                  the auxin command, packaged with the app
   docs/                 engineering specs (flows-spec.md, map.md, this file)
   website/              landing page, download page, user guide, changelog
   .github/workflows/
@@ -42,10 +43,18 @@ need approving by hand; that's Vercel's protection, not a problem.
 Nothing Auxin stores leaves the computer:
 
 - In the project, under `.auxin/`: flows, environments, secrets (`*.secret.json`, gitignored), run history, the map (`topology.json`, `runs/observed.json`), and the flow schema.
-- In the app's own folders: workspace settings (app config folder) and large response bodies (app cache folder).
+- In the app's own folders: workspace settings (app config folder), the start helpers for Node and Python services (app data folder) and large response bodies (app cache folder).
+- In `~/.local/bin`: the `auxin` command, once the user installs it.
 - In memory only: OpenTelemetry spans, cleared when the app quits.
 
 The landing page should say this plainly: Auxin never phones home.
+
+One feature sends data out, and only when switched on for a service: *Also show this
+service's Langfuse traces in Auxin*. The service's requests to its own Langfuse then pass
+through Auxin, which forwards them unchanged to that address and nowhere else, with the
+service's own keys. Auxin adds no requests of its own and stores neither the keys nor the
+traces on disk. The switch names the address. Anything that says "no network calls" has to
+stay true with this in mind: Auxin makes none *of its own*.
 
 ## Flow schema, local
 
@@ -78,8 +87,31 @@ is a manual check. The website links to GitHub's stable
 `releases/latest/download/<file>` URLs, so it doesn't need rebuilding per release.
 File names must therefore not contain the version (set them in the workflow).
 
-The version lives in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and
-`package.json`; bump all three before tagging.
+The version lives in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`,
+`cli/Cargo.toml` and `package.json`; bump all four before tagging. The lock files repeat it,
+and `npm run build:app` stops if `cli/Cargo.lock` has the old one, so update them too:
+
+```bash
+cargo update --workspace --manifest-path src-tauri/Cargo.toml
+cargo update --workspace --manifest-path cli/Cargo.toml
+```
+
+### The command line tool
+
+Every download has the `auxin` command in it, as `auxin-cli` next to the app's own program
+(which is called `auxin` too). It comes from `src-tauri/release.conf.json`, which only
+packaging uses, because Tauri refuses to compile while a bundled program is missing:
+
+- Build with `npm run build:app`, or give `tauri-action` the argument `--config src-tauri/release.conf.json`. A plain `tauri build` makes an app without the command.
+- `scripts/build-cli.mjs` builds it for the same target as the app. It can't make a universal macOS one yet: that needs both CPUs' builds joined with `lipo`.
+- Before publishing, check on each system that the packaged `auxin-cli --version` runs. Checked so far: macOS on Apple Silicon.
+
+**Install command line tool** (the Auxin menu on macOS, the `⌘K` / `Ctrl+K` palette everywhere) puts it on the user's `PATH`:
+
+- macOS and Linux get a link, `~/.local/bin/auxin`, so updating the app updates the command. Windows gets a small script, `auxin.cmd`, because links need special rights there.
+- A file there that isn't Auxin's is never replaced. Auxin says if the folder isn't on the `PATH`, or if another `auxin` comes before it. With the `.deb` and `.rpm`, `/usr/bin/auxin` is the app itself.
+- On macOS the app has to be in Applications first. From the disk image, or straight from Downloads, macOS runs it at a temporary place.
+- From an AppImage, whose files are only there while it runs, the tool is copied to the app's data folder. Install it again after an update.
 
 ## Installing without the warnings
 
@@ -87,7 +119,7 @@ The version lives in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and
 - **macOS and Linux, from a terminal:** `curl -fsSL https://<name>.vercel.app/install.sh | sh`. The script is a static file on the site; it detects the OS and CPU, downloads the right file from GitHub Releases and installs it. Files fetched by `curl` aren't quarantined, so the app opens without the prompt. Its source is in the repo so people can read it first.
 - **Homebrew:** a tap of our own (`brew install <user>/tap/auxin`), updated by the release workflow. The main Homebrew cask repo is not an option for an unsigned app.
 - **Windows:** run the installer; on SmartScreen, More info → Run anyway, until signing is in place.
-- **Linux:** AppImage (make executable, run), or `.deb` / `.rpm` with the system package tool.
+- **Linux:** AppImage (make executable, run), or `.deb` / `.rpm` with the system package tool, which also installs `lsof`: Auxin asks it which ports a service listens on. With an AppImage, install that yourself.
 
 ## Updates
 

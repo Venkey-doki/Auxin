@@ -5,6 +5,7 @@
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { create } from "zustand";
 import { api } from "../lib/api";
+import { folderAt } from "../lib/util";
 import { activeWorkspace, navigate, selectServices, toast, updateActiveWorkspace, useStore } from "../state/store";
 import flowSchema from "./flow-2.schema.json";
 import {
@@ -157,7 +158,7 @@ async function reload(root: string, external = false) {
       }
       lastWritten.set(f.path, f.text);
       try {
-        flows[f.path] = parseFlow(f.path, f.text);
+        flows[f.path] = parseFlow(f.path, f.text, root);
         lastValid.set(f.path, flows[f.path]);
       } catch (e) {
         broken[f.path] = (e as Error).message;
@@ -192,6 +193,12 @@ async function reload(root: string, external = false) {
         .map(([p, m]) => `${p}: ${m}`)
         .join("\n"),
     );
+}
+
+/** Reads the workspace's files again, for a caller that can't wait until a change to them is noticed. */
+export async function rereadFiles() {
+  const { root } = get();
+  if (root) await reload(root);
 }
 
 /* ---------- flows ---------- */
@@ -370,9 +377,9 @@ export async function createEnv(name: string) {
 
 /* ---------- variables ---------- */
 
-/** Workspace service id for a flow's service ref (refs are relative to the root). */
+/** Workspace service id for a flow's service ref. */
 export function serviceIdFor(ref: string): string {
-  return `${get().root}/${ref}`;
+  return folderAt(get().root ?? "", ref);
 }
 
 /** `envName` defaults to the active environment; a run can use another. */

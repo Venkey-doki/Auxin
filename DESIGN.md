@@ -274,7 +274,7 @@ Two materials carry meaning. Steel is the room; paper is the thing being worked 
 - Brushed-steel dark shell in five tonal steps, divided by single 1px hairlines.
 - Thermal-paper ticket headers in warm off-white with near-black ink.
 - Stamped uppercase state marks in mono, outlined in their own ink.
-- Status carried by shape as well as hue: solid, dashed ring, struck ring, hollow ring.
+- Status carried by shape as well as hue: solid, ringed dot, dashed ring, struck ring, hollow ring.
 - A stable identity colour per service, always shown as a 3px rounded bar.
 - A stable two-digit index per service, set in mono.
 - Shadows only on floating layers.
@@ -401,7 +401,7 @@ Compact and quiet; the paper button is the only loud one.
 - **Hover:** lit steel fill, chalk icon. Toggle buttons expose `aria-pressed` and sit on lit steel when on.
 
 ### Ticket Buttons
-- **Style:** printed on paper. Inactive buttons are faded ink and get a paper-crease wash on hover. The Start button is an ink fill with paper text, 24px tall with a 4px radius, and goes black on hover.
+- **Style:** printed on paper. Inactive buttons are faded ink and get a paper-crease wash on hover. The Start button is an ink fill with paper text, 24px tall with a 4px radius, and goes black on hover. For a service that runs outside Auxin it stands in for Stop at 40% opacity, and pressing it says why.
 
 ### Website buttons (website only)
 Sized up from the app's for pointer targets on the web; the material logic is the same.
@@ -430,7 +430,7 @@ Auxin's own ticket on the pass: identity bar, the mono index 00 and path, the st
 - **Style:** rail-black column on the left, holding the workspace switcher, a "Jump to…" field with a shortcut key cap, then the Flows, Groups and Services sections under uppercase labels.
 - **Rows:** 30px minimum, 6px radius, dim chalk text. Hover fills raised steel; the active row is lit steel with chalk text.
 - **Service rows:** a status mark, the 3px identity bar, the name, and the last log line in 11px mono beneath it (soft red when crashed). A row action (start or stop) sits at the right. A start action hovers to paper with ink; a stop action hovers to a red wash.
-- **Footer:** when anything is live, a running count with a green dot and a small danger "Stop all".
+- **Footer:** when anything is live, a running count with a green dot and, unless everything runs outside Auxin, a small danger "Stop all".
 
 ### Menus and Popovers
 - **Style:** popover steel, strong hairline border, 8px radius, 4px padding, popover shadow, entering with a 150ms drop-in. Items are 30px with a 4px radius and turn lit steel on hover or when active. Separators are a single hairline. Group labels use the uppercase Label style.
@@ -443,13 +443,13 @@ The service's name plate, clipped to the rail.
 - **Log beneath:** 12px mono on rail black with an 18px line. Error lines get a 7% red wash, system lines are italic fg-3, and search hits are marked with 30% amber.
 
 ### Status Mark
-Status is carried by shape as well as hue. Running is a solid dot; starting, waiting and stopping are a dashed ring that spins slowly (2.4s); crashed is a ring struck through; stopped and exited are a hollow ring; queued is a fine dotted ring. On steel it uses the state hue; inside a stamp it uses the stamp's ink.
+Status is carried by shape as well as hue. Running is a solid dot, or a dot in a ring when the service runs outside Auxin; starting, waiting and stopping are a dashed ring that spins slowly (2.4s); crashed is a ring struck through; stopped and exited are a hollow ring; queued is a fine dotted ring. On steel it uses the state hue; inside a stamp it uses the stamp's ink.
 
 ### Identity Bar
 Each service has a stable colour from a fixed set of ten. It is always shown as a 3px-wide, fully rounded vertical bar beside the name: in sidebar rows, on tickets, in flow steps, in the service picker and in the merged-log legend. In a merged log the service's tag text takes the same colour.
 
 ### Flow Step
-A numbered list joined by a 1px strong-hairline order line. Each step has a 24px round number in its state colour, and a step card with a 6px radius, a hairline border, and a small paper header (identity bar, bold name, move and remove controls), with the wait condition and step state below on steel.
+A numbered list joined by a 1px strong-hairline order line. Each step has a 24px round number in its state colour, and a step card with a 6px radius, a hairline border, and a small paper header (identity bar, bold name, move and remove controls), with the wait condition and step state below on steel. A group's Start order panel uses it for services: those that start at the same time share one number, joined to it by a short branch of the order line.
 
 ### Website motion (website only)
 Every motion is a material event from the pass, uses the ease-out curve, and collapses to an instant change under reduced motion.

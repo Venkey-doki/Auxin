@@ -1,6 +1,7 @@
 import { Download as DownloadIcon, ExternalLink } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Link } from "react-router";
 import { Command, Ident, Stamp, cx, steelClass } from "../components/ui";
 import { OS_NAME, REPO_URL, SOURCE_COMMANDS, detectOS, downloadsFor, formatSize, useRelease, type OS } from "../lib/release";
 
@@ -48,10 +49,10 @@ const STEPS: Record<OS, { title: string; body: ReactNode; cmd?: string[] }[]> = 
 };
 
 const PREREQS: Record<OS, string> = {
-  mac: "Xcode Command Line Tools (xcode-select --install), Rust (rustup.rs) and Node 20 or newer.",
-  windows: "Microsoft C++ Build Tools with the Desktop development with C++ workload, Rust (rustup.rs) and Node 20 or newer.",
+  mac: "Xcode Command Line Tools (xcode-select --install), Rust (rustup.rs) and Node 22.12 or newer.",
+  windows: "Microsoft C++ Build Tools with the Desktop development with C++ workload, Rust (rustup.rs) and Node 22.12 or newer.",
   linux:
-    "Rust (rustup.rs), Node 20 or newer, and the WebKitGTK packages: libwebkit2gtk-4.1-dev, libxdo-dev, libssl-dev, libayatana-appindicator3-dev, librsvg2-dev.",
+    "Rust (rustup.rs), Node 22.12 or newer, and the WebKitGTK packages: libwebkit2gtk-4.1-dev, libxdo-dev, libssl-dev, libayatana-appindicator3-dev, librsvg2-dev.",
 };
 
 export function Download() {
@@ -229,8 +230,12 @@ export function Download() {
           <Command lines={SOURCE_COMMANDS} />
         </div>
         <p className="mt-3 max-w-[64ch] text-[14.5px] leading-[1.6] text-fg-2">
-          The app lands in <code className="rounded bg-surface-2 px-1.5 py-px text-[0.86em] text-fg">src-tauri/target/release/bundle/</code>. To work on Auxin
-          itself, run <code className="rounded bg-surface-2 px-1.5 py-px text-[0.86em] text-fg">npm run tauri dev</code> instead, and see{" "}
+          The app lands in <code className="rounded bg-surface-2 px-1.5 py-px text-[0.86em] text-fg">src-tauri/target/release/bundle/</code>, with the{" "}
+          <Link to="/guide#terminal" className="text-fg underline">
+            auxin command
+          </Link>{" "}
+          in it. To work on Auxin itself, run <code className="rounded bg-surface-2 px-1.5 py-px text-[0.86em] text-fg">npm run tauri dev</code> instead, and
+          see{" "}
           <a href={`${REPO_URL}/blob/main/CONTRIBUTING.md`} className="text-fg underline">
             CONTRIBUTING.md
           </a>

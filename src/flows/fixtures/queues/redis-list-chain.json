@@ -1,0 +1,118 @@
+[
+  {
+    "traceId": "05448c0dbfc586df508689c3dd22b850",
+    "spanId": "2a91570fd3284cbf",
+    "parentSpanId": "9a256f9590f5e244",
+    "name": "POST",
+    "kind": "server",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-http",
+    "startMs": 1798050029452.0,
+    "durationMs": 22.925375,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["http.request.method", "POST"],
+      ["url.scheme", "http"],
+      ["server.address", "127.0.0.1"],
+      ["network.peer.address", "127.0.0.1"],
+      ["network.peer.port", "63379"],
+      ["network.protocol.version", "1.1"],
+      ["user_agent.original", "node"],
+      ["url.path", "/redis-list-chain"],
+      ["client.address", "127.0.0.1"],
+      ["server.port", "63316"],
+      ["http.response.status_code", "200"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "05448c0dbfc586df508689c3dd22b850",
+    "spanId": "795da70ccf3c4327",
+    "parentSpanId": "2a91570fd3284cbf",
+    "name": "lpush",
+    "kind": "client",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798050029452.0,
+    "durationMs": 22.33325,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "lpush"],
+      ["db.query.text", "lpush resize-jobs [1 other arguments]"],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "63285"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "05448c0dbfc586df508689c3dd22b850",
+    "spanId": "5763579e99e71cc7",
+    "parentSpanId": "2a91570fd3284cbf",
+    "name": "set",
+    "kind": "client",
+    "service": "worker",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798050029454.0,
+    "durationMs": 1.65825,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "set"],
+      ["db.query.text", "set done:42 [1 other arguments]"],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "63285"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "05448c0dbfc586df508689c3dd22b850",
+    "spanId": "3fbbf9c699d6434d",
+    "parentSpanId": "2a91570fd3284cbf",
+    "name": "lpush",
+    "kind": "client",
+    "service": "worker",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798050029456.0,
+    "durationMs": 0.593459,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "lpush"],
+      ["db.query.text", "lpush mail-jobs [1 other arguments]"],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "63285"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "05448c0dbfc586df508689c3dd22b850",
+    "spanId": "ea1adcca4011e445",
+    "parentSpanId": "2a91570fd3284cbf",
+    "name": "set",
+    "kind": "client",
+    "service": "mailer",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798050029460.0,
+    "durationMs": 4.908875,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "set"],
+      ["db.query.text", "set mailed:42 [1 other arguments]"],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "63285"]
+    ],
+    "links": [],
+    "events": []
+  }
+]

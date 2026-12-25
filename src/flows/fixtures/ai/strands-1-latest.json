@@ -1,0 +1,276 @@
+[
+  {
+    "traceId": "8060d9e02ee3327cbb4c21c87329505e",
+    "spanId": "1f86f59fc74964e4",
+    "parentSpanId": null,
+    "name": "invoke_agent planner",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "strands.telemetry.tracer",
+    "startMs": 1798058234902.188,
+    "durationMs": 2.185,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.event.start_time", "2026-12-23T20:37:14.902192+00:00"],
+      ["gen_ai.operation.name", "invoke_agent"],
+      ["gen_ai.provider.name", "strands-agents"],
+      ["gen_ai.agent.name", "planner"],
+      ["gen_ai.agent.tools", "[\"search_orders\"]"],
+      ["gen_ai.system_instructions", "[{\"type\": \"text\", \"content\": \"You help customers.\"}]"],
+      ["gen_ai.event.end_time", "2026-12-23T20:37:14.904364+00:00"],
+      ["gen_ai.usage.prompt_tokens", "2820"],
+      ["gen_ai.usage.completion_tokens", "334"],
+      ["gen_ai.usage.input_tokens", "2820"],
+      ["gen_ai.usage.output_tokens", "334"],
+      ["gen_ai.usage.total_tokens", "3154"],
+      ["gen_ai.usage.cache_read.input_tokens", "0"],
+      ["gen_ai.usage.cache_creation.input_tokens", "0"]
+    ],
+    "links": [],
+    "events": [
+      {
+        "name": "gen_ai.client.inference.operation.details",
+        "timeMs": 1798058234902.477,
+        "attributes": [["gen_ai.input.messages", "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"Where is order 42?\"}]}]"]]
+      },
+      {
+        "name": "gen_ai.client.inference.operation.details",
+        "timeMs": 1798058234904.356,
+        "attributes": [
+          [
+            "gen_ai.output.messages",
+            "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"Order 42 left the warehouse this morning.\\n\"}], \"finish_reason\": \"end_turn\"}]"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "traceId": "8060d9e02ee3327cbb4c21c87329505e",
+    "spanId": "366ad01de1db4d39",
+    "parentSpanId": "1f86f59fc74964e4",
+    "name": "execute_event_loop_cycle",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "strands.telemetry.tracer",
+    "startMs": 1798058234902.629,
+    "durationMs": 1.207,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.event.start_time", "2026-12-23T20:37:14.902630+00:00"],
+      ["gen_ai.operation.name", "execute_event_loop_cycle"],
+      ["gen_ai.provider.name", "strands-agents"],
+      ["event_loop.cycle_id", "a0b2c746-5ab8-49c3-8816-0f00444d4ebe"],
+      ["gen_ai.event.end_time", "2026-12-23T20:37:14.903831+00:00"]
+    ],
+    "links": [],
+    "events": [
+      {
+        "name": "gen_ai.client.inference.operation.details",
+        "timeMs": 1798058234902.654,
+        "attributes": [["gen_ai.input.messages", "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"Where is order 42?\"}]}]"]]
+      },
+      {
+        "name": "gen_ai.client.inference.operation.details",
+        "timeMs": 1798058234903.829,
+        "attributes": [
+          [
+            "gen_ai.input.messages",
+            "[{\"role\": \"user\", \"parts\": [{\"type\": \"tool_call_response\", \"id\": \"call_1\", \"response\": [{\"text\": \"Order 42: shipped\"}]}]}]"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "traceId": "8060d9e02ee3327cbb4c21c87329505e",
+    "spanId": "5c73809499757422",
+    "parentSpanId": "366ad01de1db4d39",
+    "name": "chat",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "strands.telemetry.tracer",
+    "startMs": 1798058234902.784,
+    "durationMs": 0.176,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.event.start_time", "2026-12-23T20:37:14.902785+00:00"],
+      ["gen_ai.operation.name", "chat"],
+      ["gen_ai.provider.name", "strands-agents"],
+      ["gen_ai.event.end_time", "2026-12-23T20:37:14.902942+00:00"],
+      ["gen_ai.usage.prompt_tokens", "1240"],
+      ["gen_ai.usage.input_tokens", "1240"],
+      ["gen_ai.usage.completion_tokens", "310"],
+      ["gen_ai.usage.output_tokens", "310"],
+      ["gen_ai.usage.total_tokens", "1550"],
+      ["gen_ai.response.finish_reasons", "[tool_use]"],
+      ["gen_ai.server.request.duration", "5"]
+    ],
+    "links": [],
+    "events": [
+      {
+        "name": "gen_ai.client.inference.operation.details",
+        "timeMs": 1798058234902.804,
+        "attributes": [["gen_ai.system_instructions", "[{\"type\": \"text\", \"content\": \"You help customers.\"}]"]]
+      },
+      {
+        "name": "gen_ai.client.inference.operation.details",
+        "timeMs": 1798058234902.815,
+        "attributes": [["gen_ai.input.messages", "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"Where is order 42?\"}]}]"]]
+      },
+      {
+        "name": "gen_ai.client.inference.operation.details",
+        "timeMs": 1798058234902.94,
+        "attributes": [
+          [
+            "gen_ai.output.messages",
+            "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"name\": \"search_orders\", \"id\": \"call_1\", \"arguments\": {\"query\": \"order 42\"}}], \"finish_reason\": \"tool_use\"}]"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "traceId": "8060d9e02ee3327cbb4c21c87329505e",
+    "spanId": "bfe82bd2bc4a3001",
+    "parentSpanId": "366ad01de1db4d39",
+    "name": "execute_tool search_orders",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "strands.telemetry.tracer",
+    "startMs": 1798058234903.264,
+    "durationMs": 0.336,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.event.start_time", "2026-12-23T20:37:14.903265+00:00"],
+      ["gen_ai.operation.name", "execute_tool"],
+      ["gen_ai.provider.name", "strands-agents"],
+      ["gen_ai.tool.name", "search_orders"],
+      ["gen_ai.tool.call.id", "call_1"],
+      ["gen_ai.tool.call.arguments", "{\"query\": \"order 42\"}"],
+      ["gen_ai.tool.description", "Finds orders."],
+      [
+        "gen_ai.tool.json_schema",
+        "{\"properties\": {\"query\": {\"description\": \"Parameter query\", \"type\": \"string\"}}, \"required\": [\"query\"], \"type\": \"object\"}"
+      ],
+      ["gen_ai.event.end_time", "2026-12-23T20:37:14.903588+00:00"],
+      ["gen_ai.tool.status", "success"],
+      ["gen_ai.tool.call.result", "[{\"text\": \"Order 42: shipped\"}]"]
+    ],
+    "links": [],
+    "events": [
+      {
+        "name": "gen_ai.client.inference.operation.details",
+        "timeMs": 1798058234903.291,
+        "attributes": [
+          [
+            "gen_ai.input.messages",
+            "[{\"role\": \"tool\", \"parts\": [{\"type\": \"tool_call\", \"name\": \"search_orders\", \"id\": \"call_1\", \"arguments\": {\"query\": \"order 42\"}}]}]"
+          ]
+        ]
+      },
+      {
+        "name": "gen_ai.client.inference.operation.details",
+        "timeMs": 1798058234903.585,
+        "attributes": [
+          [
+            "gen_ai.output.messages",
+            "[{\"role\": \"tool\", \"parts\": [{\"type\": \"tool_call_response\", \"id\": \"call_1\", \"response\": [{\"text\": \"Order 42: shipped\"}]}]}]"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "traceId": "8060d9e02ee3327cbb4c21c87329505e",
+    "spanId": "f891805de2b6261b",
+    "parentSpanId": "1f86f59fc74964e4",
+    "name": "execute_event_loop_cycle",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "strands.telemetry.tracer",
+    "startMs": 1798058234903.891,
+    "durationMs": 0.357,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.event.start_time", "2026-12-23T20:37:14.903892+00:00"],
+      ["gen_ai.operation.name", "execute_event_loop_cycle"],
+      ["gen_ai.provider.name", "strands-agents"],
+      ["event_loop.cycle_id", "25687af6-c5c3-402a-92c5-189fb2f56b59"],
+      ["event_loop.parent_cycle_id", "a0b2c746-5ab8-49c3-8816-0f00444d4ebe"],
+      ["gen_ai.event.end_time", "2026-12-23T20:37:14.904244+00:00"]
+    ],
+    "links": [],
+    "events": [
+      {
+        "name": "gen_ai.client.inference.operation.details",
+        "timeMs": 1798058234903.924,
+        "attributes": [
+          [
+            "gen_ai.input.messages",
+            "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"Where is order 42?\"}]}, {\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"name\": \"search_orders\", \"id\": \"call_1\", \"arguments\": {\"query\": \"order 42\"}}]}, {\"role\": \"user\", \"parts\": [{\"type\": \"tool_call_response\", \"id\": \"call_1\", \"response\": [{\"text\": \"Order 42: shipped\"}]}]}]"
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "traceId": "8060d9e02ee3327cbb4c21c87329505e",
+    "spanId": "1cd43cdf1114b763",
+    "parentSpanId": "f891805de2b6261b",
+    "name": "chat",
+    "kind": "internal",
+    "service": "assistant",
+    "scope": "strands.telemetry.tracer",
+    "startMs": 1798058234904.027,
+    "durationMs": 0.174,
+    "status": "ok",
+    "statusMessage": null,
+    "attributes": [
+      ["gen_ai.event.start_time", "2026-12-23T20:37:14.904028+00:00"],
+      ["gen_ai.operation.name", "chat"],
+      ["gen_ai.provider.name", "strands-agents"],
+      ["gen_ai.event.end_time", "2026-12-23T20:37:14.904190+00:00"],
+      ["gen_ai.usage.prompt_tokens", "1580"],
+      ["gen_ai.usage.input_tokens", "1580"],
+      ["gen_ai.usage.completion_tokens", "24"],
+      ["gen_ai.usage.output_tokens", "24"],
+      ["gen_ai.usage.total_tokens", "1604"],
+      ["gen_ai.response.finish_reasons", "[end_turn]"],
+      ["gen_ai.server.request.duration", "5"]
+    ],
+    "links": [],
+    "events": [
+      {
+        "name": "gen_ai.client.inference.operation.details",
+        "timeMs": 1798058234904.044,
+        "attributes": [["gen_ai.system_instructions", "[{\"type\": \"text\", \"content\": \"You help customers.\"}]"]]
+      },
+      {
+        "name": "gen_ai.client.inference.operation.details",
+        "timeMs": 1798058234904.065,
+        "attributes": [
+          [
+            "gen_ai.input.messages",
+            "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"Where is order 42?\"}]}, {\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"name\": \"search_orders\", \"id\": \"call_1\", \"arguments\": {\"query\": \"order 42\"}}]}, {\"role\": \"user\", \"parts\": [{\"type\": \"tool_call_response\", \"id\": \"call_1\", \"response\": [{\"text\": \"Order 42: shipped\"}]}]}]"
+          ]
+        ]
+      },
+      {
+        "name": "gen_ai.client.inference.operation.details",
+        "timeMs": 1798058234904.188,
+        "attributes": [
+          [
+            "gen_ai.output.messages",
+            "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"Order 42 left the warehouse this morning.\"}], \"finish_reason\": \"end_turn\"}]"
+          ]
+        ]
+      }
+    ]
+  }
+]

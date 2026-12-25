@@ -1,0 +1,74 @@
+[
+  {
+    "traceId": "0afaba6140ff97a30ab5845fb098e426",
+    "spanId": "7c5b50bf43111340",
+    "parentSpanId": "db87ea5f0ae2855e",
+    "name": "lpush",
+    "kind": "client",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798047846330.0,
+    "durationMs": 0.963667,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "lpush"],
+      ["db.query.text", "lpush jobs [1 other arguments]"],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "49874"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "0afaba6140ff97a30ab5845fb098e426",
+    "spanId": "db87ea5f0ae2855e",
+    "parentSpanId": "5a36ca86fc6394e1",
+    "name": "POST",
+    "kind": "server",
+    "service": "api",
+    "scope": "@opentelemetry/instrumentation-http",
+    "startMs": 1798047846330.0,
+    "durationMs": 3.3125,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["http.request.method", "POST"],
+      ["url.scheme", "http"],
+      ["server.address", "127.0.0.1"],
+      ["network.peer.address", "127.0.0.1"],
+      ["network.peer.port", "49938"],
+      ["network.protocol.version", "1.1"],
+      ["user_agent.original", "node"],
+      ["url.path", "/redis-list-continued"],
+      ["client.address", "127.0.0.1"],
+      ["server.port", "49880"],
+      ["http.response.status_code", "200"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "0afaba6140ff97a30ab5845fb098e426",
+    "spanId": "5dcfd9dea28bad7d",
+    "parentSpanId": "db87ea5f0ae2855e",
+    "name": "set",
+    "kind": "client",
+    "service": "worker",
+    "scope": "@opentelemetry/instrumentation-ioredis",
+    "startMs": 1798047846339.0,
+    "durationMs": 1.563542,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["db.operation.name", "set"],
+      ["db.query.text", "set done:42 [1 other arguments]"],
+      ["db.system.name", "redis"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "49874"]
+    ],
+    "links": [],
+    "events": []
+  }
+]

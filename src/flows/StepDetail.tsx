@@ -10,15 +10,18 @@ import { StatusMark } from "../components/status";
 import { Button, cx, IconButton, inputClass, Seg, SegButton } from "../components/ui";
 import { api } from "../lib/api";
 import { toCurl } from "../lib/curl";
-import { formatClock, SERVICE_COLORS } from "../lib/util";
+import { FILE_MANAGER, formatClock, isAbsolute, isWindows, joinPath, pathInside, SERVICE_COLORS } from "../lib/util";
 import { selectServices, startService, toast, useStore } from "../state/store";
+import { prepareRequest } from "./engine";
+import { JourneyView, type JourneyViewProps } from "./JourneyView";
 import { allSteps, CHECK_OPS, outsideWorkspace, type BodyKind, type Check, type CheckOp, type FlowDoc, type FlowStep } from "./model";
 import { formatBytes, formatMs, Json, KVTable, METHOD_COLOR, METHODS, Tabs, VarInput } from "./parts";
-import { SpanWaterfall } from "./SpanWaterfall";
-import { cancelStep, sendStep, type StepOutcome } from "./runner";
+import { AllSpans } from "./SpanWaterfall";
+import { cancelStep, journeyOf, sendStep, type StepOutcome } from "./runner";
 import { rk, serviceIdFor, updateStep, useFlows, varSources } from "./store";
-import type { TraceLine } from "./trace";
-import { resolve, resolveHidingSecrets } from "./vars";
+import type { TraceLine, TraceResult } from "./trace";
+import { isSecret, resolve, resolveHidingSecrets } from "./vars";
+import { hasUnreadMessages, ownSpans } from "./watch";
 
 /* ---------------- request | response ---------------- */
 
@@ -382,7 +385,7 @@ function BodyEditor({ path, step, invalid }: { path: string; step: FlowStep; inv
   const root = useFlows((s) => s.root);
   const patchBody = (p: Partial<FlowStep["body"]>) => updateStep(path, step.id, { body: { ...step.body, ...p } });
   // Files outside the workspace are never sent, so they aren't read for a preview either.
-  const previewPath = step.body.kind === "file" && step.body.file && root && !outsideWorkspace(step.body.file) ? `${root}/${step.body.file}` : null;
+  const previewPath = step.body.kind === "file" && step.body.file && root && !outsideWorkspace(step.body.file) ? joinPath(root, step.body.file) : null;
   const [preview, setPreview] = useState<{ path: string; value: { text: string; size: number } | string } | null>(null);
   useEffect(() => {
     if (!previewPath) return;
@@ -397,7 +400,7 @@ function BodyEditor({ path, step, invalid }: { path: string; step: FlowStep; inv
   const chooseFile = async () => {
     const picked = await openDialog({ multiple: false, directory: false, defaultPath: root ?? undefined, title: "Choose a body file" });
     if (typeof picked !== "string") return;
-    patchBody({ file: root && picked.startsWith(root + "/") ? picked.slice(root.length + 1) : picked });
+    patchBody({ file: (root && pathInside(root, picked)) || picked });
   };
 
   return (
@@ -472,17 +475,17 @@ function CurlExport({ doc, step }: { doc: FlowDoc; step: FlowStep }) {
   const extracted = useFlows((s) => s.extracted[doc.path]);
   const src = varSources(doc, extracted);
   const root = useFlows((s) => s.root);
+  // What a run record hides too.
+  const secret = Object.keys({ ...src.secrets, ...extracted }).filter((name) => isSecret(name, src));
   const build = (withSecrets: boolean) => {
-    const sub = (t: string) => (withSecrets ? resolve(t, src).text : resolveHidingSecrets(t, src));
-    const body =
-      step.body.kind === "json" || step.body.kind === "text"
-        ? sub(step.body.text)
-        : step.body.kind === "form"
-          ? step.body.form.map((f) => `${encodeURIComponent(f.key)}=${encodeURIComponent(sub(f.value))}`).join("&")
-          : step.body.kind === "file" && step.body.file
-            ? `@${step.body.file.startsWith("/") ? step.body.file : `${root}/${step.body.file}`}`
-            : "";
-    return toCurl({ method: step.method, url: sub(step.url), headers: step.headers.filter((h) => h.key.trim()).map((h) => [h.key, sub(h.value)]), body });
+    const names = [...prepareRequest(step, src, false).missing, ...(withSecrets ? [] : secret)];
+    const kept = Object.fromEntries(names.map((name) => [name, `{{${name}}}`]));
+    const { method, url, headers, bodyText } = prepareRequest(step, { ...src, extra: { ...extracted, ...kept } }, false);
+    // A form's values are encoded, but its placeholders have to stay readable, also for a command that's pasted back.
+    const decode = (text: string, placeholder: string) => text.split(encodeURIComponent(placeholder)).join(placeholder);
+    const body = step.body.kind === "form" ? Object.values(kept).reduce(decode, bodyText) : bodyText;
+    const file = (step.body.kind === "file" && step.body.file) || undefined;
+    return toCurl({ method, url, headers, body, file: file && !isAbsolute(file) ? joinPath(root ?? "", file) : file });
   };
   const copy = async (withSecrets: boolean) => {
     await navigator.clipboard?.writeText(build(withSecrets));
@@ -495,13 +498,14 @@ function CurlExport({ doc, step }: { doc: FlowDoc; step: FlowStep }) {
   return (
     <div className="grid gap-2">
       <pre className="overflow-x-auto rounded-md border border-line bg-rail p-3 font-mono text-sm text-fg-2 select-text">{build(false)}</pre>
-      <div className="flex gap-2">
+      <div className="flex items-center gap-2">
         <Button size="sm" onClick={() => void copy(false)}>
           <Copy /> Copy as curl
         </Button>
         <Button size="sm" variant="ghost" onClick={() => void copy(true)}>
           Copy with secrets
         </Button>
+        {isWindows && <span className="text-xs text-fg-3">For bash, such as Git Bash</span>}
       </div>
     </div>
   );
@@ -512,6 +516,10 @@ function CurlExport({ doc, step }: { doc: FlowDoc; step: FlowStep }) {
 function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: StepOutcome; notTaken: boolean; onCancel: () => void }) {
   const hasTrace = !!out?.trace || !!out?.tracing;
   const [tab, setTab] = useState<"trace" | "body" | "headers" | "request">("body");
+  const [pane, setPane] = useState<HTMLElement | null>(null);
+  // Kept here, so that a step opened while the request is running stays open once it's answered.
+  const [opened, setOpened] = useState<{ reqId: string; step: string | null } | null>(null);
+  const focusRef = useRef<string | null>(null);
   // Switch to the trace once per response, when it appears; then leave the choice to the user.
   const switchedFor = useRef<string | null>(null);
   useEffect(() => {
@@ -522,6 +530,12 @@ function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: S
   }, [hasTrace, out?.reqId]); // eslint-disable-line react-hooks/exhaustive-deps
   const services = useStore(selectServices);
   const runtime = useStore((s) => s.runtime);
+
+  const openStep: OpenStep = {
+    open: opened && opened.reqId === out?.reqId ? opened.step : null,
+    onOpen: (step) => setOpened(out ? { reqId: out.reqId, step } : null),
+    focusRef,
+  };
 
   const center = (children: ReactNode) => <div className="grid min-w-0 content-center justify-items-center gap-3 p-8 text-center">{children}</div>;
 
@@ -548,6 +562,7 @@ function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: S
         <Button size="sm" onClick={onCancel}>
           <Square /> Cancel
         </Button>
+        <SpansSoFar out={out} openStep={openStep} />
       </>,
     );
   if (out.state === "error" || (out.state === "cancelled" && !out.res)) {
@@ -568,6 +583,7 @@ function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: S
         <span className="font-mono text-xs break-all text-fg-3">
           {out.method} {out.url}
         </span>
+        <SpansSoFar out={out} openStep={openStep} />
       </>,
     );
   }
@@ -594,6 +610,8 @@ function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: S
           (out.attempts ?? 1) > 1 && <span className="font-mono text-sm text-fg-3">{out.attempts} attempts</span>
         )}
         <span className="flex-1" />
+        {/* The journey says so itself. */}
+        {!(tab === "trace" && out.spans?.length) && <Listening out={out} />}
         {out.state === "polling" && <span className="font-mono text-sm text-warm">polling · try {out.tries}</span>}
         {out.checks.length > 0 && (
           <span className={cx("text-sm", failedChecks.length ? "text-bad-soft" : "text-ok")}>
@@ -630,8 +648,8 @@ function ResponsePanel({ doc, out, notTaken, onCancel }: { doc: FlowDoc; out?: S
         value={tab}
         onChange={setTab}
       />
-      <div className="h-[340px] overflow-y-auto">
-        {tab === "trace" && <TraceView out={out} injected={doc.injectHeaders} />}
+      <div ref={setPane} className="h-[340px] overflow-y-auto">
+        {tab === "trace" && <TraceView doc={doc} out={out} pane={pane} openStep={openStep} />}
         {tab === "body" && <ResponseBody out={out} />}
         {tab === "headers" && <HeaderList rows={r.headers} />}
         {tab === "request" && (
@@ -652,28 +670,122 @@ const MATCH_HELP = {
   value: "A value from the request or response (like a job id) found in other services' logs.",
 };
 
-function TraceView({ out, injected }: { out: StepOutcome; injected: boolean }) {
+/** Spans keep coming after the response, so the results say when they aren't final yet. */
+function Listening({ out }: { out: StepOutcome }) {
+  if (out.journeyState !== "live") return null;
+  return (
+    <span className="flex items-center gap-1.5 text-sm text-fg-3" title="Collecting spans until this request's work goes quiet">
+      <StatusMark status="starting" size={10} className="text-warm" /> Still listening
+    </span>
+  );
+}
+
+type OpenStep = Pick<JourneyViewProps, "open" | "onOpen" | "focusRef">;
+
+/** The request's journey, then every span behind it. */
+function Spans({ out, pane, openStep }: { out: StepOutcome; pane: HTMLElement | null; openStep: OpenStep }) {
+  const { spans, traceId } = out;
+  if (!spans?.length) return null;
+  return (
+    <>
+      <JourneyView
+        key={out.reqId}
+        title={
+          <>
+            <span style={{ color: METHOD_COLOR[out.method] }}>{out.method}</span> {pathOf(out.url)}
+          </>
+        }
+        steps={journeyOf(out)}
+        state={out.journeyState}
+        inFlight={isInFlight(out)}
+        note={endedEarly(out)}
+        scroller={pane}
+        {...openStep}
+      />
+      <AllSpans spans={spans} traceId={traceId} />
+    </>
+  );
+}
+
+const isInFlight = (out: StepOutcome) => out.state === "sending" || out.state === "polling";
+/** An address without its server and query: "/users/42". */
+const pathOf = (url: string) => url.replace(/^\w+:\/\/[^/?#]*/, "").split(/[?#]/)[0] || "/";
+
+/** Under a request with no response: where it is now, or how far it got. */
+function SpansSoFar({ out, openStep }: { out: StepOutcome; openStep: OpenStep }) {
+  const [pane, setPane] = useState<HTMLElement | null>(null);
+  if (!out.spans?.length) return null;
+  // Always as high, because it's centered: one that grew with the steps would move them from under the pointer.
+  return (
+    <div ref={setPane} className="h-[260px] w-full overflow-y-auto border-t border-line text-left">
+      <div>
+        <Spans out={out} pane={pane} openStep={openStep} />
+      </div>
+    </div>
+  );
+}
+
+/** Why listening ended before the work was seen to end; nothing when it ended normally. */
+function endedEarly(out: StepOutcome): string | undefined {
+  if (out.journeyState === "stopped") return "Stopped listening early, so later spans may be missing.";
+  if (out.journeyState !== "waiting") return undefined;
+  const spans = ownSpans(out.spans ?? [], out.traceId ?? "");
+  const why = spans.some((s) => s.inProgress)
+    ? "Something was still running."
+    : hasUnreadMessages(spans, [out.traceId ?? ""])
+      ? "Nobody was seen picking up a message this request sent."
+      : "Spans were still arriving.";
+  return `Stopped listening after 2 minutes. ${why}`;
+}
+
+/** Why there are only log lines, and what to do about it. */
+function NoSteps({ doc, out }: { doc: FlowDoc; out: StepOutcome }) {
+  const otel = useStore((s) => s.otel);
+  // While listening there may still be some, and when it ended early the reason is shown.
+  if (out.spans?.length || (out.journeyState && out.journeyState !== "done")) return null;
+  const why = !doc.injectHeaders
+    ? `To see each step here, set trace.injectHeaders to true in ${doc.path}.`
+    : otel?.error
+      ? `Auxin can't show each step here: ${otel.error}`
+      : out.journeyState
+        ? "A running service is set to send its steps, but none came for this request."
+        : "To see each step here, start a service that uses OpenTelemetry from Auxin, with “Send OpenTelemetry traces to Auxin” on.";
+  return <p className="border-b border-line px-4 py-2 text-sm text-fg-3">{why}</p>;
+}
+
+function TraceView({ doc, out, pane, openStep }: { doc: FlowDoc; out: StepOutcome; pane: HTMLElement | null; openStep: OpenStep }) {
+  const early = !out.spans?.length && endedEarly(out);
+  const collecting = out.tracing || isInFlight(out);
+  return (
+    <div>
+      {early && <p className="border-b border-line px-4 py-2 text-sm text-warm">{early}</p>}
+      {out.trace && <NoSteps doc={doc} out={out} />}
+      <Spans out={out} pane={pane} openStep={openStep} />
+      {out.trace ? (
+        <LogLines out={out} trace={out.trace} injected={doc.injectHeaders} />
+      ) : (
+        <p className="flex items-center gap-2 px-4 py-4 text-sm text-fg-3">
+          {collecting && <StatusMark status="starting" size={12} className="text-warm" />}
+          {collecting ? "Collecting log lines from your services…" : "Log lines weren't collected for this request."}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function LogLines({ out, trace: t, injected }: { out: StepOutcome; trace: TraceResult; injected: boolean }) {
   const [only, setOnly] = useState<string | null>(null);
   const [showNearby, setShowNearby] = useState(false);
   const services = useStore(selectServices);
   const colorOf = (id: string) => SERVICE_COLORS[services.find((s) => s.id === id)?.color ?? 9];
-  if (out.tracing || !out.trace)
-    return (
-      <div className="grid h-full place-items-center p-6 text-center text-sm text-fg-3">
-        <span className="grid justify-items-center gap-2">
-          <StatusMark status="starting" size={12} className="text-warm" />
-          Collecting log lines from your services…
-        </span>
-      </div>
-    );
-  const t = out.trace;
   const pick = (ls: TraceLine[]) => (only ? ls.filter((l) => l.service === only) : ls);
   const lines = showNearby ? [...pick(t.lines), ...pick(t.nearby)].sort((a, b) => a.ts - b.ts) : pick(t.lines);
   const t0 = Math.min(out.sentAt, lines[0]?.ts ?? out.sentAt);
   const total = Math.max(1, ...t.hops.map((h) => h.ms));
 
   return (
-    <div>
+    <>
+      {!!out.spans?.length && <div className="px-4 pt-2.5 pb-0.5 text-xs font-semibold tracking-wider text-fg-3 uppercase">Log lines</div>}
       {t.hops.length > 0 && (
         <div className="grid gap-1 border-b border-line px-4 py-3">
           {t.hops.map((h, i) => (
@@ -709,16 +821,6 @@ function TraceView({ out, injected }: { out: StepOutcome; injected: boolean }) {
           ))}
         </div>
       )}
-      {out.spans?.length ? (
-        <>
-          <div className="flex items-center gap-2 px-4 pt-2.5 pb-1 text-xs text-fg-3">
-            <span className="font-semibold tracking-wider uppercase">Spans</span>
-            <span>{out.spans.length} from OpenTelemetry · timings are measured</span>
-          </div>
-          <SpanWaterfall spans={out.spans} traceId={out.traceId} />
-          <div className="px-4 pt-2.5 pb-0.5 text-xs font-semibold tracking-wider text-fg-3 uppercase">Log lines</div>
-        </>
-      ) : null}
       {lines.length ? (
         <div className="py-1.5 font-mono text-sm leading-[18px] select-text">
           {lines.map((l, i) => (
@@ -772,7 +874,7 @@ function TraceView({ out, injected }: { out: StepOutcome; injected: boolean }) {
           {t.unavailable.length > 1 ? "them" : "it"}.
         </p>
       )}
-    </div>
+    </>
   );
 }
 
@@ -829,7 +931,7 @@ function ResponseBody({ out }: { out: StepOutcome }) {
           Showing the first 10 MB of {formatBytes(r.size)}.
           {r.fullBodyPath && (
             <button className="underline underline-offset-2 hover:text-fg" onClick={() => void revealItemInDir(r.fullBodyPath!)}>
-              Show full response in Finder
+              Show full response in {FILE_MANAGER}
             </button>
           )}
         </div>

@@ -15,7 +15,7 @@
         "type": "object",
         "required": ["ref"],
         "properties": {
-          "ref": { "type": "string", "description": "The service's folder, relative to the workspace." },
+          "ref": { "type": "string", "description": "The service's folder, relative to the workspace. \".\" is the workspace's own folder." },
           "alias": { "type": "string" },
           "x": { "type": "number" },
           "y": { "type": "number" }
@@ -26,7 +26,12 @@
       "type": "object",
       "properties": {
         "injectHeaders": { "type": "boolean", "default": true, "description": "Add X-Request-ID and traceparent to every request." },
-        "graceMs": { "type": "number", "minimum": 0, "default": 1500, "description": "How long to wait after a step for log lines and spans." }
+        "graceMs": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1500,
+          "description": "How long to wait after a step for its log lines. Spans are collected until none come for 6 s, and read once more when a longer wait ends."
+        }
       }
     },
     "steps": {

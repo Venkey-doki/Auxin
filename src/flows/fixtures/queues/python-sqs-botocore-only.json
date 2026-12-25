@@ -1,0 +1,63 @@
+[
+  {
+    "traceId": "7a7c1ae81427db18f4a9a2c009bdbd39",
+    "spanId": "6a8cbb97f1e884f2",
+    "parentSpanId": "1b46b9bfe3f6688a",
+    "name": "POST /sqs",
+    "kind": "server",
+    "service": "api",
+    "scope": "opentelemetry.instrumentation.flask",
+    "startMs": 1798047846330.841,
+    "durationMs": 84.281,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["http.method", "POST"],
+      ["http.server_name", "127.0.0.1"],
+      ["http.scheme", "http"],
+      ["net.host.name", "127.0.0.1:49883"],
+      ["http.host", "127.0.0.1:49883"],
+      ["net.host.port", "49883"],
+      ["http.target", "/sqs"],
+      ["net.peer.ip", "127.0.0.1"],
+      ["net.peer.port", "49952"],
+      ["http.user_agent", "node"],
+      ["http.flavor", "1.1"],
+      ["http.route", "/sqs"],
+      ["http.status_code", "200"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "7a7c1ae81427db18f4a9a2c009bdbd39",
+    "spanId": "8a5a31556b7158b1",
+    "parentSpanId": "6a8cbb97f1e884f2",
+    "name": "SQS.SendMessage",
+    "kind": "client",
+    "service": "api",
+    "scope": "opentelemetry.instrumentation.botocore.sqs",
+    "startMs": 1798047846409.844,
+    "durationMs": 3.711,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["rpc.system", "aws-api"],
+      ["rpc.service", "SQS"],
+      ["rpc.method", "SendMessage"],
+      ["cloud.region", "us-east-1"],
+      ["server.address", "127.0.0.1"],
+      ["server.port", "49873"],
+      ["aws.queue_url", "http://127.0.0.1:49873/000000000000/python-emails"],
+      ["messaging.system", "aws.sqs"],
+      ["messaging.url", "http://127.0.0.1:49873/000000000000/python-emails"],
+      ["messaging.destination", "python-emails"],
+      ["aws.request_id", "00000000-0000-0000-0000-000000000000"],
+      ["retry_attempts", "0"],
+      ["http.status_code", "200"],
+      ["messaging.message.id", "de6f981b-f91d-4cae-b55e-e4150d682593"]
+    ],
+    "links": [],
+    "events": []
+  }
+]

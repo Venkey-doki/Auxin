@@ -1,5 +1,6 @@
 # Coverage rules for pull requests (https://docs.codecov.com/docs/codecov-yaml).
-# CI uploads coverage/frontend/lcov.info (Vitest) and coverage/rust/lcov.info (cargo-llvm-cov).
+# CI uploads coverage/frontend/lcov.info (Vitest), and coverage/rust/lcov.info and
+# coverage/rust/cli.info (cargo-llvm-cov).
 coverage:
   precision: 2
   round: down
@@ -22,6 +23,9 @@ component_management:
     - component_id: backend
       name: Backend (Rust)
       paths: ["src-tauri/**"]
+    - component_id: cli
+      name: Command line tool (Rust)
+      paths: ["cli/**"]
 
 ignore:
   - "src/dev/**"

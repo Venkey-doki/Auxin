@@ -4,6 +4,7 @@
  */
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
+import type { Span, TraceSummary } from "../lib/api";
 import type { DetectedService } from "../lib/types";
 
 const ROOT = "/Users/dev/code";
@@ -25,11 +26,11 @@ function svc(name: string, kind: string, framework: string | null, cmd: string, 
 }
 
 const SERVICES: DetectedService[] = [
-  svc("api-gateway", "node", "Express", "npm run dev"),
-  svc("auth-service", "node", "NestJS", "npm run start:dev"),
-  svc("billing-worker", "python", "FastAPI", "python main_local.py", { venv: `${ROOT}/billing-worker/.venv`, portHint: 8081 }),
-  svc("queue-router", "node", null, "npm run dev"),
-  svc("pricing-model", "python", "FastAPI", "make dev", { venv: `${ROOT}/pricing-model/.venv` }),
+  svc("api-gateway", "node", "Express", "npm run dev", { otel: true }),
+  svc("auth-service", "node", "NestJS", "npm run start:dev", { otel: true }),
+  svc("billing-worker", "python", "FastAPI", "python main_local.py", { venv: `${ROOT}/billing-worker/.venv`, portHint: 8081, otel: true }),
+  svc("queue-router", "node", null, "npm run dev", { otel: true }),
+  svc("pricing-model", "python", "FastAPI", "make dev", { venv: `${ROOT}/pricing-model/.venv`, otel: true, otelEndpoint: true }),
   svc("db-migrations", "node", "Express", "npm run dev"),
   svc("web-console", "node", "Vite", "npm run dev"),
 ];
@@ -75,6 +76,8 @@ const SCRIPTS: Record<string, { port: number; lines: string[]; crash?: boolean }
 };
 
 const live = new Map<string, number>();
+/** Those started with "Show steps while they run" on. */
+const helped = new Set<string>();
 let pid = 48000;
 
 function log(id: string, text: string, stream = "stdout") {
@@ -109,6 +112,17 @@ function startFake(id: string, command: string) {
         if (live.get(id) !== p) return clearInterval(tick);
         const ms = Math.round(Math.random() * 180 + 4);
         log(id, `\u001b[2m${new Date().toISOString()}\u001b[22m GET /health 200 ${ms}ms`);
+        const error = Math.random() < 0.15 ? "the health check failed" : undefined;
+        const health: Work = {
+          service: name,
+          kind: "server",
+          name: "GET /health",
+          from: 0,
+          to: ms,
+          attributes: http("GET", "/health", error ? "500" : "200"),
+          error,
+        };
+        if (SERVICES.some((s) => s.name === name && s.otel)) record(health, hex(32), null, Date.now());
       },
       1800 + Math.random() * 1500,
     );
@@ -170,6 +184,75 @@ const files = new Map<string, string>([
       2,
     ),
   ],
+  [
+    "flows/place-an-order.flow.json",
+    JSON.stringify(
+      {
+        version: 1,
+        name: "Place an order",
+        services: [
+          { ref: "api-gateway", alias: "api-gateway" },
+          { ref: "auth-service", alias: "auth-service" },
+          { ref: "billing-worker", alias: "billing-worker" },
+        ],
+        trace: { injectHeaders: true, graceMs: 600 },
+        steps: [
+          {
+            id: "order",
+            name: "Place the order",
+            method: "POST",
+            url: "{{api-gateway}}/orders",
+            headers: { Authorization: "Bearer {{token}}" },
+            body: { json: { item: "green-tea", quantity: 2 } },
+            extract: { jobId: "body.jobId" },
+            checks: [{ left: "status", op: "==", right: 202 }],
+            timeoutMs: 30000,
+          },
+          {
+            id: "cancel",
+            name: "Cancel it",
+            method: "DELETE",
+            url: "{{api-gateway}}/orders/{{jobId}}",
+            headers: {},
+            body: null,
+            checks: [{ left: "status", op: "==", right: 200 }],
+            timeoutMs: 30000,
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+  ],
+  [
+    "flows/ask-the-assistant.flow.json",
+    JSON.stringify(
+      {
+        version: 1,
+        name: "Ask the assistant",
+        services: [
+          { ref: "api-gateway", alias: "api-gateway" },
+          { ref: "auth-service", alias: "auth-service" },
+          { ref: "billing-worker", alias: "billing-worker" },
+        ],
+        trace: { injectHeaders: true, graceMs: 600 },
+        steps: [
+          {
+            id: "ask",
+            name: "Ask about an order",
+            method: "POST",
+            url: "{{api-gateway}}/assistant",
+            headers: { Authorization: "Bearer {{token}}" },
+            body: { json: { question: "Where is my order, and can I still change it?" } },
+            checks: [{ left: "status", op: "==", right: 202 }],
+            timeoutMs: 30000,
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+  ],
   ["env/local.json", JSON.stringify({ vars: { region: "eu-west" }, baseUrls: {} }, null, 2)],
   ["env/local.secret.json", JSON.stringify({ vars: { token: "dev-preview-token" } }, null, 2)],
 ]);
@@ -178,72 +261,303 @@ const files = new Map<string, string>([
 const polls = new Map<string, number>();
 const downstream: Record<string, string[]> = { "api-gateway": ["auth-service"], "auth-service": ["billing-worker"], "billing-worker": [] };
 
-/** Spans an instrumented stack would send: the called service, then each service it calls. */
-type MockSpan = {
-  traceId: string;
-  spanId: string;
-  parentSpanId: string | null;
-  name: string;
-  kind: string;
-  service: string;
-  startMs: number;
-  durationMs: number;
-  status: string;
-  statusMessage: null;
-  attributes: [string, string][];
-  links: [];
-};
-const spans = new Map<string, MockSpan[]>();
+/** A span an instrumented stack would send, and when it gets here: SDKs send spans that ended, a little later. With the start helper, it shows earlier. */
+const spans: { span: Span; shows: number; arrives: number }[] = [];
 const hex = (n: number) => Array.from({ length: n }, () => Math.floor(Math.random() * 16).toString(16)).join("");
 
-function recordSpans(traceId: string, parent: string, service: string, method: string, path: string) {
-  const t = Date.now();
-  const root: MockSpan = {
-    traceId,
-    spanId: hex(16),
-    parentSpanId: parent,
-    name: `${method} ${path}`,
-    kind: "server",
-    service,
-    startMs: t,
-    durationMs: 180,
-    status: "unset",
-    statusMessage: null,
-    attributes: [
-      ["http.request.method", method],
-      ["url.path", path],
-      ["http.response.status_code", method === "POST" ? "202" : "200"],
-    ],
-    links: [],
-  };
-  const list = [root];
-  (downstream[service] ?? []).forEach((next, i) => {
-    const call: MockSpan = {
-      ...root,
-      spanId: hex(16),
-      parentSpanId: root.spanId,
-      name: `GET ${next}`,
-      kind: "client",
-      startMs: t + 20 + i * 70,
-      durationMs: 60,
-      attributes: [
-        ["http.request.method", "GET"],
-        ["server.address", "127.0.0.1"],
-      ],
-    };
-    list.push(call, {
-      ...call,
-      spanId: hex(16),
-      parentSpanId: call.spanId,
-      kind: "server",
-      service: next,
-      startMs: call.startMs + 4,
-      durationMs: 50,
-      attributes: [["http.route", "/internal"]],
-    });
-  });
-  spans.set(traceId, [...(spans.get(traceId) ?? []), ...list]);
+/** One piece of work a service does for a request, and what it led to. */
+interface Work {
+  service: string;
+  kind: Span["kind"];
+  name: string;
+  /** From when to when, in ms after the request came in. */
+  from: number;
+  to: number;
+  attributes?: Record<string, string>;
+  error?: string;
+  /** What it logs as it starts. */
+  says?: string;
+  /** Reads the message of the work it's under. That's in a trace of its own, which links back. */
+  reads?: boolean;
+  then?: Work[];
 }
+
+/** Work of a service that isn't running doesn't happen, so its messages stay unread. */
+function record(work: Work, traceId: string, parentSpanId: string | null, t0: number) {
+  const id = [...live.keys()].find((x) => x.endsWith(`/${work.service}`));
+  if (!id) return;
+  const span: Span = {
+    traceId: work.reads ? hex(32) : traceId,
+    spanId: hex(16),
+    parentSpanId: work.reads ? null : parentSpanId,
+    name: work.name,
+    kind: work.kind,
+    service: work.service,
+    startMs: t0 + work.from,
+    durationMs: work.to - work.from,
+    status: work.error ? "error" : "unset",
+    statusMessage: work.error ?? null,
+    attributes: Object.entries(work.attributes ?? {}),
+    links: work.reads && parentSpanId ? [{ traceId, spanId: parentSpanId }] : [],
+  };
+  const isLong = span.durationMs > 100;
+  spans.push({ span, shows: helped.has(id) && isLong ? span.startMs + 100 : Infinity, arrives: span.startMs + span.durationMs + 200 });
+  if (spans.length > 5000) spans.shift();
+  if (work.says) setTimeout(() => log(id, work.says!, work.error ? "stderr" : "stdout"), work.from + 1);
+  for (const next of work.then ?? []) record(next, span.traceId, span.spanId, t0);
+}
+
+/** What has come in by now. */
+function received(): Span[] {
+  const now = Date.now();
+  return spans
+    .filter((s) => Math.min(s.shows, s.arrives) <= now)
+    .map(({ span, arrives }) => (arrives <= now ? span : { ...span, durationMs: 0, status: "unset", statusMessage: null, inProgress: true }));
+}
+
+/** Spans of these traces that have arrived, and those of the traces that link to them. */
+function arrivedSpans(traceIds: string[]): Span[] {
+  const wanted = new Set(traceIds);
+  const here = received();
+  for (const s of here) if (s.links.some((l) => wanted.has(l.traceId))) wanted.add(s.traceId);
+  return here.filter((s) => wanted.has(s.traceId));
+}
+
+/** Traces in the order they came in, without those that read another one's message: they are part of its line. */
+function recentTraces(limit: number) {
+  const here = received();
+  const known = new Set(here.map((s) => s.traceId));
+  const own = new Set(known);
+  for (const s of here) if (s.links.some((l) => known.has(l.traceId))) own.delete(s.traceId);
+  return [...own]
+    .slice(-limit)
+    .map((id) => sumUp(id)!)
+    .sort((a, b) => b.startMs - a.startMs);
+}
+
+function sumUp(traceId: string): TraceSummary | null {
+  const list = arrivedSpans([traceId]);
+  const own = list.filter((s) => s.traceId === traceId);
+  if (own.length === 0) return null;
+  const root = own.find((s) => !own.some((o) => o.spanId === s.parentSpanId)) ?? own[0];
+  const running = list.filter((s) => s.inProgress).length;
+  return {
+    traceId,
+    rootName: root.name,
+    service: root.service,
+    startMs: root.startMs,
+    durationMs: Math.max(...list.map((s) => s.startMs + s.durationMs)) - root.startMs,
+    spans: list.length,
+    running,
+    error: list.some((s) => s.status === "error"),
+    // Goes up when a span begins, and again when it ends.
+    revision: 2 * list.length - running,
+  };
+}
+
+function lastSeen(): Record<string, number> {
+  return Object.fromEntries(spans.filter((s) => s.arrives <= Date.now()).map((s) => [s.span.service, s.arrives]));
+}
+
+const http = (method: string, route: string, status = "200") => ({
+  "http.request.method": method,
+  "http.route": route,
+  "http.response.status_code": status,
+});
+const redis = (service: string, from: number, query: string): Work => ({
+  service,
+  kind: "client",
+  name: query.split(" ")[0],
+  from,
+  to: from + 0.8,
+  attributes: { "db.system.name": "redis", "db.query.text": query, "server.address": "localhost", "server.port": "6379" },
+});
+const postgres = (service: string, from: number, to: number, query: string): Work => ({
+  service,
+  kind: "client",
+  name: `pg.query:${query.split(" ")[0]} shop`,
+  from,
+  to,
+  attributes: { "db.system.name": "postgresql", "db.query.text": query, "server.address": "localhost", "server.port": "5432" },
+});
+const stripe = (service: string, from: number, to: number, error?: string): Work => ({
+  service,
+  kind: "client",
+  name: "POST",
+  from,
+  to,
+  error,
+  says: error ? `Error: stripe answered ${error}` : "charging the card",
+  attributes: { "http.request.method": "POST", "server.address": "api.stripe.com", "http.response.status_code": error ? "503" : "200" },
+});
+const send = (service: string, from: number, queue: string, then: Work[] = []): Work => ({
+  service,
+  kind: "producer",
+  name: `${queue} send`,
+  from,
+  to: from + 6,
+  attributes: { "messaging.system": "aws_sqs", "messaging.destination.name": queue, "messaging.operation.type": "send" },
+  then,
+});
+const call = (service: string, from: number, to: number, method: string, route: string, answers: Work[]): Work => ({
+  service,
+  kind: "client",
+  name: method,
+  from,
+  to,
+  attributes: { "http.request.method": method, "server.address": "localhost" },
+  then: [{ ...answers[0], kind: "server", name: `${method} ${route}`, from: from + 3, to: to - 2, attributes: http(method, route), then: answers.slice(1) }],
+});
+
+/** Ordering goes through Postgres, Redis and a queue; the worker takes a few seconds after the answer. The Redis list is where its trail ends. */
+const placeOrder = (rid: string): Work => ({
+  service: "api-gateway",
+  kind: "server",
+  name: "POST /orders",
+  from: 0,
+  to: 138,
+  attributes: http("POST", "/orders", "202"),
+  then: [
+    call("api-gateway", 6, 42, "GET", "/session", [
+      { service: "auth-service", kind: "server", name: "", from: 0, to: 0, says: `checking the session req=${rid}` },
+      redis("auth-service", 14, "GET session:8f2c1e"),
+    ]),
+    postgres("api-gateway", 50, 61, "INSERT INTO orders (item, quantity) VALUES ($1, $2)"),
+    redis("api-gateway", 66, "SET order:8f2c1e [1 other arguments]"),
+    redis("api-gateway", 69, "LPUSH receipt-jobs [1 other arguments]"),
+    send("api-gateway", 72, "invoices", [
+      {
+        service: "billing-worker",
+        kind: "consumer",
+        name: "invoices process",
+        from: 420,
+        to: 3900,
+        reads: true,
+        says: "invoice for order 8f2c1e",
+        attributes: { "messaging.system": "aws_sqs", "messaging.destination.name": "invoices", "messaging.operation.type": "process" },
+        then: [
+          redis("billing-worker", 430, "GET order:8f2c1e"),
+          stripe("billing-worker", 450, 1860),
+          ...Array.from({ length: 40 }, (_, i) => redis("billing-worker", 1900 + i * 2, `LPUSH ledger:${i} [1 other arguments]`)),
+          postgres("billing-worker", 2050, 2093, "UPDATE orders SET paid = true WHERE id = $1"),
+          send("billing-worker", 2110, "emails", [
+            {
+              service: "auth-service",
+              kind: "consumer",
+              name: "emails process",
+              from: 3300,
+              to: 4700,
+              reads: true,
+              says: "sending the receipt for order 8f2c1e",
+              attributes: { "messaging.system": "aws_sqs", "messaging.destination.name": "emails", "messaging.operation.type": "process" },
+            },
+          ]),
+        ],
+      },
+    ]),
+  ],
+});
+
+/** A refund that works the second time, and a message nobody reads. */
+const cancelOrder = (): Work => ({
+  service: "api-gateway",
+  kind: "server",
+  name: "DELETE /orders/:id",
+  from: 0,
+  to: 640,
+  attributes: http("DELETE", "/orders/:id"),
+  then: [
+    postgres("api-gateway", 5, 12, "SELECT * FROM orders WHERE id = $1"),
+    stripe("api-gateway", 20, 230, "503 Service Unavailable"),
+    stripe("api-gateway", 330, 590),
+    postgres("api-gateway", 596, 604, "DELETE FROM orders WHERE id = $1"),
+    send("api-gateway", 610, "refunds"),
+  ],
+});
+
+/** A call to a model, with OpenInference's names. Without a cost, as an SDK sends it that has no price for the model. */
+const askModel = (from: number, to: number, tokens: [number, number], cost: number | null, question: string, answer: string): Work => ({
+  service: "api-gateway",
+  kind: "internal",
+  name: "ChatCompletion",
+  from,
+  to,
+  attributes: {
+    "openinference.span.kind": "LLM",
+    "llm.provider": "anthropic",
+    "llm.model_name": "claude-sonnet-4-5",
+    "llm.token_count.prompt": String(tokens[0]),
+    "llm.token_count.completion": String(tokens[1]),
+    ...(cost === null ? {} : { "llm.cost.total": String(cost) }),
+    "input.value": question,
+    "output.value": answer,
+  },
+});
+const runTool = (from: number, to: number, name: string, input: string, output: string, then: Work[] = [], error?: string): Work => ({
+  service: "api-gateway",
+  kind: "internal",
+  name,
+  from,
+  to,
+  error,
+  attributes: { "openinference.span.kind": "TOOL", "tool.name": name, "input.value": input, ...(error ? {} : { "output.value": output }) },
+  then,
+});
+
+/** An agent that looks an order up in another service, fails to change it, and answers. */
+const askAssistant = (): Work => {
+  const question = "Where is my order, and can I still change it?";
+  const order = JSON.stringify({
+    id: "8f2c1e",
+    state: "packed",
+    items: Array.from({ length: 30 }, (_, i) => ({ item: `green tea no. ${i + 1}`, quantity: 1 })),
+  });
+  const answer = "It is packed and leaves today, so it can't be changed any more. You can still send it back for free.";
+  return {
+    service: "api-gateway",
+    kind: "server",
+    name: "POST /assistant",
+    from: 0,
+    to: 4700,
+    attributes: http("POST", "/assistant", "202"),
+    then: [
+      {
+        service: "api-gateway",
+        kind: "internal",
+        name: "order-assistant",
+        from: 20,
+        to: 4650,
+        says: "assistant: new question",
+        attributes: { "openinference.span.kind": "AGENT", "agent.name": "order-assistant", "input.value": question, "output.value": answer },
+        then: [
+          askModel(30, 1230, [1240, 310], 0.00837, question, 'search_orders({"customer":"me"})'),
+          runTool(1250, 1335, "search_orders", '{"customer":"me"}', order, [
+            call("api-gateway", 1255, 1330, "GET", "/orders", [
+              { service: "billing-worker", kind: "server", name: "", from: 0, to: 0, says: "looking up orders" },
+              postgres("billing-worker", 1290, 1296, "SELECT * FROM orders WHERE customer = $1"),
+            ]),
+          ]),
+          askModel(1350, 2400, [2100, 40], 0.0069, `${question}\n\n${order}`, 'change_order({"id":"8f2c1e"})'),
+          runTool(2420, 2440, "change_order", '{"id":"8f2c1e"}', "", [], "order 8f2c1e is already packed"),
+          askModel(2460, 4640, [2190, 28], null, `${question}\n\n${order}\n\norder 8f2c1e is already packed`, answer),
+        ],
+      },
+    ],
+  };
+};
+
+/** Any other request: the service, then each service it calls. */
+const anyRequest = (service: string, method: string, path: string): Work => ({
+  service,
+  kind: "server",
+  name: `${method} ${path}`,
+  from: 0,
+  to: 180,
+  attributes: http(method, path, method === "POST" ? "202" : "200"),
+  then: (downstream[service] ?? []).map((next, i) =>
+    call(service, 20 + i * 70, 80 + i * 70, "GET", "/internal", [{ service: next, kind: "server", name: "", from: 0, to: 0 }]),
+  ),
+});
 
 /**
  * Answers like a running dev server: logs the request (with the X-Request-ID it
@@ -257,7 +571,16 @@ async function fakeHttp(req: { method: string; url: string; headers: [string, st
   if (!name || !idOf(name)) throw `Couldn't connect to ${u.hostname}:${port}. Is the service running?`;
   const rid = req.headers.find(([k]) => k.toLowerCase() === "x-request-id")?.[1] ?? "-";
   const tp = req.headers.find(([k]) => k.toLowerCase() === "traceparent")?.[1]?.split("-");
-  if (tp) recordSpans(tp[1], tp[2], name, req.method, u.pathname);
+  const work =
+    u.pathname === "/orders"
+      ? placeOrder(rid)
+      : u.pathname.startsWith("/orders/")
+        ? cancelOrder()
+        : u.pathname === "/assistant"
+          ? askAssistant()
+          : anyRequest(name, req.method, u.pathname);
+  const receivedAt = Date.now();
+  if (tp) record(work, tp[1], tp[2], receivedAt);
   const jobId = u.pathname
     .split("/")
     .pop()
@@ -270,7 +593,8 @@ async function fakeHttp(req: { method: string; url: string; headers: [string, st
     const nid = idOf(next);
     if (nid) log(nid, `handling job ${jobId} for ${name} req=${rid}`);
   }
-  await new Promise((r) => setTimeout(r, 80 + Math.random() * 120));
+  // The answer goes out when the first span ends.
+  await new Promise((r) => setTimeout(r, receivedAt + work.to - Date.now()));
 
   let payload: Record<string, unknown> = {
     ok: true,
@@ -304,7 +628,7 @@ async function fakeHttp(req: { method: string; url: string; headers: [string, st
     truncated: false,
     fullBodyPath: null,
     firstByteMs: 41,
-    totalMs: 140 + Math.round(Math.random() * 60),
+    totalMs: Date.now() - receivedAt,
   };
 }
 
@@ -368,9 +692,21 @@ export function installMockBackend() {
         case "step_cancel":
           return true;
         case "otel_status":
-          return { port: 4318, fallback: false, error: null, spans: [...spans.values()].flat().length };
+          return { port: 4318, fallback: false, error: null, spans: spans.length };
         case "otel_spans":
-          return a.traceIds.flatMap((id: string) => spans.get(id) ?? []);
+          return arrivedSpans(a.traceIds);
+        case "otel_revision":
+          return performance.now();
+        case "otel_recent":
+          return recentTraces(a.limit);
+        case "otel_trace": {
+          const sum = sumUp(a.traceId);
+          return sum && { ...sum, line: a.traceId };
+        }
+        case "otel_last_seen":
+          return lastSeen();
+        case "langfuse_proxy":
+          return 50123;
         case "http_drop_jar":
           return null;
         case "auxin_list_dir":
@@ -473,6 +809,8 @@ export function installMockBackend() {
         case "running_services":
           return [...live.entries()];
         case "start_service":
+          if (a.spec.liveHelper) helped.add(a.spec.id);
+          else helped.delete(a.spec.id);
           startFake(a.spec.id, a.spec.command);
           return live.get(a.spec.id);
         case "stop_service": {
@@ -490,6 +828,10 @@ export function installMockBackend() {
           return null;
         case "check_port":
           return [...live.keys()].some((id) => SCRIPTS[id.split("/").pop()!]?.port === a.port);
+        case "listening_ports":
+          return Object.fromEntries([...live].map(([id, pid]) => [pid, [SCRIPTS[id.split("/").pop()!]?.port].filter(Boolean)]));
+        case "open_ports":
+          return [...live.keys()].map((id) => SCRIPTS[id.split("/").pop()!]?.port).filter(Boolean);
         case "plugin:dialog|open":
           return ROOT;
         case "plugin:dialog|message":

@@ -1,0 +1,60 @@
+[
+  {
+    "traceId": "f9df0d3e54d6dfb898f5d959d0533a58",
+    "spanId": "eb3b9d736b258708",
+    "parentSpanId": null,
+    "name": "openai.embeddings",
+    "kind": "client",
+    "service": "assistant",
+    "startMs": 1798033955649.913,
+    "durationMs": 36.361,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["llm.request.type", "embedding"],
+      ["gen_ai.system", "OpenAI"],
+      ["gen_ai.request.model", "text-embedding-3-small"],
+      ["llm.headers", "None"],
+      ["llm.is_streaming", "false"],
+      ["gen_ai.prompt.0.content", "Where is order 42?"],
+      ["gen_ai.openai.api_base", "http://127.0.0.1:57913/v1/"],
+      ["gen_ai.response.model", "text-embedding-3-small"],
+      ["llm.usage.total_tokens", "••••••"],
+      ["gen_ai.usage.prompt_tokens", "8"]
+    ],
+    "links": [],
+    "events": []
+  },
+  {
+    "traceId": "ddbe0c36ef9b922613435e5d82d6be5c",
+    "spanId": "3fcb2d226389d9a9",
+    "parentSpanId": null,
+    "name": "openai.chat",
+    "kind": "client",
+    "service": "assistant",
+    "startMs": 1798033955689.802,
+    "durationMs": 15.208,
+    "status": "unset",
+    "statusMessage": null,
+    "attributes": [
+      ["llm.request.type", "chat"],
+      ["gen_ai.system", "OpenAI"],
+      ["gen_ai.request.model", "gpt-4o"],
+      ["llm.headers", "None"],
+      ["llm.is_streaming", "false"],
+      ["gen_ai.openai.api_base", "http://127.0.0.1:57913/v1/"],
+      ["gen_ai.prompt.0.role", "user"],
+      ["gen_ai.prompt.0.content", "Where is order 42? It shipped."],
+      ["gen_ai.response.model", "gpt-4o-2024-08-06"],
+      ["gen_ai.response.id", "chatcmpl-2"],
+      ["llm.usage.total_tokens", "••••••"],
+      ["gen_ai.usage.completion_tokens", "24"],
+      ["gen_ai.usage.prompt_tokens", "1580"],
+      ["gen_ai.completion.0.finish_reason", "stop"],
+      ["gen_ai.completion.0.role", "assistant"],
+      ["gen_ai.completion.0.content", "Order 42 left the warehouse this morning."]
+    ],
+    "links": [],
+    "events": []
+  }
+]

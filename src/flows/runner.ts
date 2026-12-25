@@ -1,20 +1,24 @@
 /**
  * Sending requests and running flows (docs/flows-spec.md §3, §5, §6): variables
  * from earlier responses, polling, checks, extraction, trace headers, the trace
- * itself, run history, and the connection sampler during runs.
+ * itself (followed until its work goes quiet), run history, and the connection
+ * sampler during runs.
  */
 import { api, type HttpResponse, type Span } from "../lib/api";
 import { getLogs } from "../state/logs";
-import { selectServices, serviceForSpan, toast, useStore } from "../state/store";
-import { mask, prepareRequest, redactBody, redactHeaders, runHttpStep, runItems, validateFlow, type Issue } from "./engine";
+import { selectServices, serviceForSpan, toast, tracesReachAuxin, useStore } from "../state/store";
+import { hiddenValues, mask, prepareRequest, redactBody, redactHeaders, redactText, runHttpStep, runItems, validateFlow, type Issue } from "./engine";
 import type { CheckResult } from "./eval";
 import { serviceKey } from "../map/model";
-import { recordObserved } from "../map/store";
+import { knownNodes, recordObserved } from "../map/store";
+import { buildJourney, failedWork, type JourneyKind, type JourneyStep } from "./journey";
 import { spanHops, spanLinks } from "./spans";
+import { namesNoQueue, targetNode } from "./targets";
 import { allSteps, DEFAULT_NETWORK, mapSteps, parseFlow, serializeFlow, slugify, type FlowDoc, type FlowStep, type KV } from "./model";
 import { activeEnvName, rk, serviceIdFor, servicePorts, sliceOf, updateSlice, useFlows, varSources, writeTo } from "./store";
 import type { VarSources } from "./vars";
-import { computeTrace, correlationValues, isCorrelationValue, type TraceResult, type TraceService } from "./trace";
+import { computeTrace, correlationValues, isCorrelationValue, type Hop, type TraceResult, type TraceService } from "./trace";
+import { hasUnreadMessages, mergeSpans, ownSpans, watchTrace, type JourneyState } from "./watch";
 
 export type StepState = "queued" | "sending" | "polling" | "passed" | "failed" | "error" | "skipped" | "cancelled";
 
@@ -43,11 +47,13 @@ export interface StepOutcome {
   extracted: KV[];
   requestId?: string;
   traceId?: string;
-  /** Trace is computed after the grace period; `tracing` covers that wait. */
+  /** Log lines are matched after the grace period; `tracing` covers that wait. */
   tracing?: boolean;
   trace?: TraceResult;
-  /** OpenTelemetry spans of this step's trace and the traces linked to it. */
+  /** OpenTelemetry spans of this step's trace and the traces linked to it, growing while `journeyState` is live. */
   spans?: Span[];
+  /** Whether spans are still being collected; none while no span came and no running service of the flow sends any. */
+  journeyState?: JourneyState;
 }
 
 export interface FlowRunState {
@@ -60,7 +66,7 @@ export interface FlowRunState {
   startedAt: number;
   finishedAt?: number;
   env: string;
-  /** Set once the run's history file is written. */
+  /** When a run of this flow was last written to its history; not always this run. */
   historySavedAt?: number;
 }
 
@@ -96,6 +102,10 @@ interface ExecContext {
   cancelled: () => boolean;
   /** Called with each in-flight HTTP id so a run can cancel it. */
   onInflight?: (id: string | null) => void;
+  /** Called as the request is sent, so a run can record its trace. */
+  onFollow?: (f: Follow) => void;
+  /** Given by a run that is waited for: whether all its requests are over. */
+  runOver?: () => boolean;
 }
 
 /** Sends a step through the engine and mirrors its progress into the UI state. */
@@ -137,6 +147,8 @@ async function execute(doc: FlowDoc, step: FlowStep, ctx: ExecContext): Promise<
   }
 
   setOutcome(ctx.root, key, base);
+  const follow = followTrace(ctx.root, doc, key, base, ctx.runOver);
+  ctx.onFollow?.(follow);
   const envName = ctx.env;
   const env = sliceOf(ctx.root)?.envs[envName];
   const result = await runHttpStep(
@@ -157,7 +169,7 @@ async function execute(doc: FlowDoc, step: FlowStep, ctx: ExecContext): Promise<
         }),
       onInflight: ctx.onInflight,
     },
-  );
+  ).finally(() => (follow.responded = true));
 
   const latest = sliceOf(ctx.root)?.responses[key];
   const current = latest?.reqId === reqId ? latest : base;
@@ -168,7 +180,8 @@ async function execute(doc: FlowDoc, step: FlowStep, ctx: ExecContext): Promise<
   setOutcome(ctx.root, key, o);
   // Only secrets this request used, and long enough to be distinctive.
   if (o.res)
-    scheduleTrace(
+    follow.matched = matchLogs(
+      follow,
       ctx.root,
       doc,
       step,
@@ -208,75 +221,183 @@ export function flowIssues(doc: FlowDoc, envName = activeEnvName()): Issue[] {
 
 /* ---------- tracing ---------- */
 
-const pendingTraces = new Map<string, Promise<void>>();
-
-/** Waits the grace period (late log lines), then matches lines (§5). */
-function scheduleTrace(root: string, doc: FlowDoc, step: FlowStep, o: StepOutcome, requestBody: string, secretValues: string[], envName: string) {
-  const p = (async () => {
-    await sleep(doc.graceMs);
-    // Logs, services and spans on screen belong to the open workspace; a run left running elsewhere goes without a trace.
-    if (get().root !== root) return patchOutcome(root, rk(doc.path, step.id), o.reqId, { tracing: false });
-    const s = useStore.getState();
-    const services = selectServices(s);
-    const flowIds = new Set(doc.services.map((f) => serviceIdFor(f.ref)));
-    const aliasOf = (id: string) => doc.services.find((f) => serviceIdFor(f.ref) === id)?.alias ?? services.find((x) => x.id === id)?.name ?? id;
-    const { portToService } = servicePorts(doc, envName);
-    let entry: string | undefined;
-    try {
-      const port = Number(new URL(o.url.replace("••••••", "x")).port || 0);
-      const name = portToService[port];
-      entry = name ? (services.find((x) => x.name === name)?.id ?? [...flowIds].find((id) => aliasOf(id) === name)) : undefined;
-    } catch {
-      entry = undefined;
-    }
-    const tsvcs: TraceService[] = services.map((x) => ({
-      id: x.id,
-      alias: aliasOf(x.id),
-      // Without a service map, every running service counts as part of the flow.
-      inFlow: flowIds.size ? flowIds.has(x.id) : s.runtime[x.id]?.status === "running",
-      managed: !!s.runtime[x.id] || getLogs(x.id).length > 0,
-    }));
-    const linesByService: Record<string, ReturnType<typeof getLogs>> = {};
-    for (const x of tsvcs) if (x.managed) linesByService[x.id] = getLogs(x.id);
-    const ports = Object.keys(portToService).map(Number);
-    const trace = computeTrace({
-      requestId: o.requestId ?? "\u0000none",
-      traceId: o.traceId ?? "",
-      windowStart: o.sentAt - 50,
-      windowEnd: (o.finishedAt ?? Date.now()) + doc.graceMs,
-      entry,
-      responseMs: o.res?.totalMs,
-      services: tsvcs,
-      linesByService,
-      // Secrets never become match values (they'd show in "Matched by").
-      values: correlationValues({
-        url: o.url,
-        requestBody,
-        responseBody: o.res?.bodyText,
-        extracted: o.extracted.map((e) => e.value).filter((v) => isCorrelationValue(v, new Set(ports))),
-        ports,
-      }).filter((v) => !secretValues.some((sv) => sv && (v.includes(sv) || sv.includes(v)))),
-    });
-    // Spans, when the services send them, replace the log hops with measured ones.
-    const spans = await fetchSpans(o);
-    if (get().root !== root) return patchOutcome(root, rk(doc.path, step.id), o.reqId, { tracing: false, trace });
-    const hops = spans.length ? spanHops(spans, (name) => flowServiceNamed(doc, name)) : [];
-    patchOutcome(root, rk(doc.path, step.id), o.reqId, {
-      tracing: false,
-      trace: hops.length ? { ...trace, hops, source: "otel" } : trace,
-      ...(spans.length ? { spans } : {}),
-    });
-    observe(root, doc, trace.traffic, "traffic", (from, to) => `Request ${o.requestId} was logged by ${from}, then by ${to}`);
-    observeSpans(root, spans, o.requestId);
-  })();
-  pendingTraces.set(o.reqId, p);
-  void p.finally(() => pendingTraces.delete(o.reqId));
+/**
+ * One send's trace while it's collected. Kept apart from the step's outcome, which
+ * the next send replaces, so a run can still record what its own requests did.
+ */
+interface Follow {
+  traceId?: string;
+  spans: Span[];
+  /** The services in its spans. A request without a response has these and no `trace`. */
+  hops: Hop[];
+  /** Set once the log lines are matched; its hops come from the spans when there are any. */
+  trace?: TraceResult;
+  /** Log lines are matched, or were skipped. */
+  matched: Promise<void>;
+  /** The request is over, with a response or without one. */
+  responded: boolean;
+  /**
+   * "live" while its spans are read, then how that ended; none when there was nothing to read. "stopped" means not
+   * followed to the end: the step was sent again, newer requests needed the room, or its workspace wasn't open.
+   */
+  state?: JourneyState;
+  /** No more spans will be added. */
+  ended: Promise<void>;
 }
 
-/** Spans for a step's trace (and traces linked to it), if the receiver is running and services sent any. */
-async function fetchSpans(o: StepOutcome): Promise<Span[]> {
-  if (!o.traceId || !useStore.getState().otel?.port) return [];
-  return api.otelSpans([o.traceId]).catch(() => []);
+/** Requests whose spans are being read, oldest first, by workspace and step. Without those of a run that is waited for. */
+const watching = new Map<string, Follow>();
+const MAX_WATCHES = 20;
+
+function dropWatch(id: string) {
+  const f = watching.get(id);
+  if (f) f.state = "stopped";
+  watching.delete(id);
+}
+
+/**
+ * Reads a request's spans from the moment it's sent, so a slow one shows progress, until its work goes quiet (§5.0).
+ * With `runOver` not before that either: a later request may be what gives the work its time. Nothing else ends it then,
+ * because how the run went depends on it.
+ */
+function followTrace(root: string, doc: FlowDoc, key: string, o: StepOutcome, runOver?: () => boolean): Follow {
+  const { traceId } = o;
+  const f: Follow = { traceId, spans: [], hops: [], matched: Promise.resolve(), responded: false, ended: Promise.resolve() };
+  const id = `${root}\u0000${key}`;
+  dropWatch(id);
+  if (!traceId || !useStore.getState().otel?.port) return f;
+  if (get().root !== root) {
+    // Not followed, but its spans are read with its log lines if the workspace is open again by then.
+    f.state = "stopped";
+    return f;
+  }
+  if (!runOver) {
+    if (watching.size >= MAX_WATCHES) dropWatch(watching.keys().next().value!);
+    watching.set(id, f);
+  }
+  // Without OpenTelemetry there's nothing to listen for, so nothing is said until a span comes after all.
+  const expected = sendsSpans(doc);
+  const setState = (journeyState: JourneyState) => {
+    f.state = journeyState;
+    if (expected || f.spans.length) patchOutcome(root, key, o.reqId, { journeyState });
+  };
+  setState("live");
+  let revision: number | undefined;
+  f.ended = watchTrace({
+    fetch: async () => {
+      const latest = await api.otelRevision([traceId]);
+      if (latest === revision) return [];
+      const spans = await api.otelSpans([traceId]);
+      revision = latest;
+      return spans;
+    },
+    onSpans: (spans) => addSpans(f, root, doc, key, o, spans),
+    pending: (spans) => hasUnreadMessages(ownSpans(spans, traceId), [traceId]),
+    responded: () => f.responded && (!runOver || runOver()),
+    // Spans are matched to the services of the open workspace, so leaving it ends this for good.
+    cancelled: () => {
+      if (get().root !== root) f.state = "stopped";
+      return f.state === "stopped";
+    },
+    sleep,
+    now: Date.now,
+  })
+    .then(setState)
+    .finally(() => watching.get(id) === f && watching.delete(id));
+  return f;
+}
+
+/** Whether a running service of this flow is set to send its spans to Auxin. */
+function sendsSpans(doc: FlowDoc): boolean {
+  const s = useStore.getState();
+  const flowIds = new Set(doc.services.map((f) => serviceIdFor(f.ref)));
+  // Without a service map, every running service counts as part of the flow.
+  return selectServices(s).some((x) => tracesReachAuxin(x) && s.runtime[x.id]?.status === "running" && (!flowIds.size || flowIds.has(x.id)));
+}
+
+function addSpans(f: Follow, root: string, doc: FlowDoc, key: string, o: StepOutcome, spans: Span[]) {
+  f.spans = spans;
+  f.hops = spanHops(spans, (name) => flowServiceNamed(doc, name));
+  if (f.trace) f.trace = withSpanHops(f.trace, f.hops);
+  patchOutcome(root, key, o.reqId, { spans, journeyState: f.state, ...(f.trace ? { trace: f.trace } : {}) });
+  observeSpans(root, spans, o);
+}
+
+/** Spans, when the services send them, replace the log hops with measured ones. The same hops keep the same trace, so nothing drawn from it is redrawn. */
+function withSpanHops(trace: TraceResult, hops: Hop[]): TraceResult {
+  return !hops.length || (trace.source === "otel" && sameHops(hops, trace.hops)) ? trace : { ...trace, hops, source: "otel" };
+}
+
+const sameHops = (a: Pick<Hop, "alias" | "ms" | "ok">[], b: Pick<Hop, "alias" | "ms" | "ok">[]) =>
+  a.length === b.length && a.every((h, i) => h.alias === b[i].alias && h.ms === b[i].ms && h.ok === b[i].ok);
+
+/** The last read of a request's spans can't be made, as its workspace isn't open any more: nobody saw how its work ended. */
+function endUnseen(f: Follow, root: string, key: string, reqId: string) {
+  if (!f.state) return;
+  f.state = "stopped";
+  if (sliceOf(root)?.responses[key]?.journeyState) patchOutcome(root, key, reqId, { journeyState: f.state });
+}
+
+/** Waits the grace period (late log lines), then matches lines (§5). */
+async function matchLogs(f: Follow, root: string, doc: FlowDoc, step: FlowStep, o: StepOutcome, requestBody: string, secretValues: string[], envName: string) {
+  const key = rk(doc.path, step.id);
+  await sleep(doc.graceMs);
+  // Logs, services and spans on screen belong to the open workspace; a run left running elsewhere goes without a trace.
+  if (get().root !== root) {
+    endUnseen(f, root, key, o.reqId);
+    return patchOutcome(root, key, o.reqId, { tracing: false });
+  }
+  const s = useStore.getState();
+  const services = selectServices(s);
+  const flowIds = new Set(doc.services.map((f) => serviceIdFor(f.ref)));
+  const aliasOf = (id: string) => doc.services.find((f) => serviceIdFor(f.ref) === id)?.alias ?? services.find((x) => x.id === id)?.name ?? id;
+  const { portToService } = servicePorts(doc, envName);
+  let entry: string | undefined;
+  try {
+    const port = Number(new URL(o.url.replace("••••••", "x")).port || 0);
+    const name = portToService[port];
+    entry = name ? (services.find((x) => x.name === name)?.id ?? [...flowIds].find((id) => aliasOf(id) === name)) : undefined;
+  } catch {
+    entry = undefined;
+  }
+  const tsvcs: TraceService[] = services.map((x) => ({
+    id: x.id,
+    alias: aliasOf(x.id),
+    // Without a service map, every running service counts as part of the flow.
+    inFlow: flowIds.size ? flowIds.has(x.id) : s.runtime[x.id]?.status === "running",
+    managed: !s.runtime[x.id]?.external && (!!s.runtime[x.id] || getLogs(x.id).length > 0),
+  }));
+  const linesByService: Record<string, ReturnType<typeof getLogs>> = {};
+  for (const x of tsvcs) if (x.managed) linesByService[x.id] = getLogs(x.id);
+  const ports = Object.keys(portToService).map(Number);
+  const trace = computeTrace({
+    requestId: o.requestId ?? "\u0000none",
+    traceId: o.traceId ?? "",
+    windowStart: o.sentAt - 50,
+    windowEnd: (o.finishedAt ?? Date.now()) + doc.graceMs,
+    entry,
+    responseMs: o.res?.totalMs,
+    services: tsvcs,
+    linesByService,
+    // Secrets never become match values (they'd show in "Matched by").
+    values: correlationValues({
+      url: o.url,
+      requestBody,
+      responseBody: o.res?.bodyText,
+      extracted: o.extracted.map((e) => e.value).filter((v) => isCorrelationValue(v, new Set(ports))),
+      ports,
+    }).filter((v) => !secretValues.some((sv) => sv && (v.includes(sv) || sv.includes(v)))),
+  });
+  f.trace = withSpanHops(trace, f.hops);
+  patchOutcome(root, key, o.reqId, { tracing: false, trace: f.trace });
+  observe(root, doc, trace.traffic, "traffic", (from, to) => `Request ${o.requestId} was logged by ${from}, then by ${to}`);
+  // Once its spans are no longer read (stopped, or quiet before a long grace period ended), more may have come since, so read once more.
+  if (f.state && f.state !== "live" && o.traceId) {
+    const read = await api.otelSpans([o.traceId]).catch(() => []);
+    if (get().root !== root) return endUnseen(f, root, key, o.reqId);
+    const spans = mergeSpans(f.spans, read);
+    if (spans !== f.spans) addSpans(f, root, doc, key, o, spans);
+  }
 }
 
 /** The flow service a span's `service.name` belongs to: its own OTEL_SERVICE_NAME, else its name in Auxin. */
@@ -287,20 +408,42 @@ function flowServiceNamed(doc: FlowDoc, name: string): { id: string; alias: stri
   return { id: svc.id, alias: fs?.alias ?? svc.name };
 }
 
-/** Links between services the spans prove go to the project map, by service folder. */
-function observeSpans(root: string, spans: Span[], requestId?: string) {
+const journeys = new WeakMap<Span[], JourneyStep[]>();
+/** A request's journey so far. Kept for as long as its spans are the same, because the maps and the run history all read it. */
+export function journeyOf({ spans, traceId }: Pick<StepOutcome, "spans" | "traceId">): JourneyStep[] {
+  if (!spans) return [];
+  if (!journeys.has(spans)) journeys.set(spans, buildJourney(spans, traceId ? [traceId] : []));
+  return journeys.get(spans)!;
+}
+
+/** What the spans prove goes to the project map, by service folder: links between services, the databases, caches and queues each one used, and the providers of the models it asked. */
+function observeSpans(root: string, spans: Span[], { requestId = "a request", traceId }: StepOutcome) {
   if (!spans.length || get().root !== root) return;
   const services = selectServices(useStore.getState());
   const key = (name: string) => {
     const svc = serviceForSpan(services, name);
     return svc ? serviceKey(svc, root) : undefined;
   };
-  recordObserved(
-    root,
-    spanLinks(spans).flatMap(([a, b]) =>
-      key(a) && key(b) ? [{ from: key(a)!, to: key(b)!, source: "otel" as const, detail: `${a} called ${b} in the spans of ${requestId ?? "a request"}` }] : [],
-    ),
-  );
+  const nodes = knownNodes();
+  const used = journeyOf({ spans, traceId }).flatMap(({ kind, service, target }) => {
+    const from = key(service);
+    // Of the outside calls only those to a model: until the rest of its spans arrive, any other can be a call to a
+    // service here, or how a message was sent.
+    if (!from || !target || (target.kind === "external" && kind !== "model") || namesNoQueue(target)) return [];
+    const node = targetNode(target, nodes);
+    const what = target.kind === "queue" ? `queue ${target.label}` : target.label;
+    return [
+      { from, to: node.key, source: "otel" as const, detail: `${service} ${kind === "model" ? "asked" : "used"} ${what} in the spans of ${requestId}`, node },
+    ];
+  });
+  // Two services that use one queue have it between them, so there is no link past it for a message.
+  const queuesOf = (from: string) => used.filter((u) => u.from === from && u.node.kind === "queue").map((u) => u.to);
+  const direct = spanLinks(spans).flatMap(({ from: a, to: b, isCall }) => {
+    const [from, to] = [key(a), key(b)];
+    if (!from || !to || (!isCall && queuesOf(from).some((q) => queuesOf(to).includes(q)))) return [];
+    return [{ from, to, source: "otel" as const, detail: `${isCall ? `${a} called ${b}` : `${b} did work for ${a}`} in the spans of ${requestId}` }];
+  });
+  recordObserved(root, [...direct, ...used]);
 }
 
 /** Hands links a run showed (by alias) to the project map (by service folder). */
@@ -371,15 +514,32 @@ export function isRunning(path: string): boolean {
   return get().runs[path]?.status === "running";
 }
 
-/**
- * Runs a flow. `replay` runs the flow as it was saved in that run; `env` runs it
- * in another environment without changing the one picked in the top bar.
- */
-export async function runFlow(path: string, opts: { replay?: RunRecord; env?: string } = {}) {
+/** What a run did, for whoever waits for it. */
+export interface FinishedRun {
+  record: RunRecord;
+  /** What each request that was sent led to so far. Once it has `ended`, the lines, what failed and the record are final: `stopped` if not all of it was seen. */
+  journeys: { step: string; lines: () => JourneyLine[]; failed: () => FailedWork[]; stopped: () => boolean; ended: Promise<void> }[];
+}
+
+export interface RunOptions {
+  /** Runs the flow as it was saved in that run. */
+  replay?: RunRecord;
+  /** Runs it in another environment without changing the one picked in the top bar. */
+  env?: string;
+  /** Stops the run, as Stop does. */
+  signal?: AbortSignal;
+  /** For a caller that waits until each journey has ended: follows them all until then, also while the run goes on. */
+  wait?: boolean;
+  /** Called with each request's outcome, also when it isn't sent. */
+  onStep?: (step: FlowStep, o: StepOutcome) => void;
+}
+
+/** Runs a flow, and returns once its record is saved; nothing if it can't run now. */
+export async function runFlow(path: string, opts: RunOptions = {}): Promise<FinishedRun | undefined> {
   const replay = opts.replay;
   const current = get().flows[path];
   // A replay runs the flow as it was saved in that run.
-  const doc = replay?.snapshot ? parseFlow(path, JSON.stringify(replay.snapshot)) : current;
+  const doc = replay?.snapshot ? parseFlow(path, JSON.stringify(replay.snapshot), get().root ?? "") : current;
   if (!doc || !doc.steps.length || isRunning(path)) return;
   const steps = allSteps(doc.steps);
   // A single send still in flight would overwrite its step's result mid-run.
@@ -399,10 +559,12 @@ export async function runFlow(path: string, opts: { replay?: RunRecord; env?: st
   const base = varSources(doc, {}, env);
   let cancelled = false;
   const inflightIds = new Set<string>();
-  runCancel.set(runKey(root, path), () => {
+  const cancel = () => {
     cancelled = true;
     inflightIds.forEach((id) => void api.httpCancel(id));
-  });
+  };
+  runCancel.set(runKey(root, path), cancel);
+  opts.signal?.addEventListener("abort", cancel);
   updateSlice(root, (s) => ({
     runs: { ...s.runs, [path]: { runId, status: "running", startedAt, env, branches: {}, replayOf: replay?.runId } },
     responses: {
@@ -419,8 +581,11 @@ export async function runFlow(path: string, opts: { replay?: RunRecord; env?: st
   const stopSampler = startConnectionSampler(path, root);
   const jar = `run:${runId}`;
   const extra: Record<string, string> = {};
+  /** Each request's trace, by step id. */
+  const follows = new Map<string, Follow>();
   // Each request as it was sent, so the record's snapshot (what Replay runs) matches what this run did.
   const sentAs = new Map<string, FlowStep>();
+  let over = false;
   const { outcomes, branches, status } = await runItems<StepOutcome>(doc.steps, {
     run: async (step) => {
       // Edits made while running apply to requests not sent yet (not in a replay).
@@ -441,18 +606,22 @@ export async function runFlow(path: string, opts: { replay?: RunRecord; env?: st
           mine = id;
           if (id) inflightIds.add(id);
         },
+        onFollow: (f) => follows.set(step.id, f),
+        runOver: opts.wait ? () => over : undefined,
       });
       for (const e of o.extracted) extra[e.key] = e.value;
+      opts.onStep?.(latest, o);
       return o;
     },
     notRun: (step, why) => {
       // Every step got a "queued" outcome when the run started.
       const o = { ...sliceOf(root)?.responses[rk(path, step.id)], state: why } as StepOutcome;
       setOutcome(root, rk(path, step.id), o);
+      opts.onStep?.(step, o);
       return o;
     },
     isCancelled: () => cancelled,
-  });
+  }).finally(() => (over = true));
   stopSampler();
   runCancel.delete(runKey(root, path));
   void api.httpDropJar(jar).catch(() => undefined);
@@ -463,15 +632,17 @@ export async function runFlow(path: string, opts: { replay?: RunRecord; env?: st
     extracted: { ...s.extracted, [path]: { ...s.extracted[path], ...extra } },
   }));
 
-  // History includes each step's trace summary, so wait for the traces; then
-  // use this run's own outcomes (a send made meanwhile must not leak in).
-  await Promise.all([...outcomes.values()].map((o) => pendingTraces.get(o.reqId)).filter(Boolean));
+  // History includes each step's trace summary, so wait for the log lines, but not for work
+  // that goes on after them. It has this run's own traces: a send made meanwhile must not leak in.
+  await Promise.all([...follows.values()].map((f) => f.matched));
+  // All of them, because a later request can have replaced a token (`extra` has only the last one).
+  const extracted = [...outcomes.values()].flatMap((o) => o.extracted);
+  const hidden = hiddenValues(sliceOf(root)?.envs[env]?.secrets ?? {}, extracted);
   const final = steps.map((st) => {
     const o = outcomes.get(st.id);
-    const latest = sliceOf(root)?.responses[rk(path, st.id)];
-    return o && latest?.reqId === o.reqId ? latest : o;
+    return o && { ...o, ...recordedTrace(follows.get(st.id), hidden) };
   });
-  await saveHistory(
+  const { file, rec } = await saveHistory(
     root,
     path,
     { ...doc, steps: mapSteps(doc.steps, (s) => sentAs.get(s.id) ?? s) },
@@ -482,9 +653,37 @@ export async function runFlow(path: string, opts: { replay?: RunRecord; env?: st
     status,
     final,
     branches,
+    hidden,
     replay?.runId,
   );
-  updateSlice(root, (s) => ({ runs: { ...s.runs, [path]: { ...s.runs[path], historySavedAt: Date.now() } } }));
+  // The flow may be running again by now. The history panel must still hear of this run's file.
+  const saved = () => updateSlice(root, (s) => ({ runs: { ...s.runs, [path]: { ...s.runs[path], historySavedAt: Date.now() } } }));
+  saved();
+  // Spans that come later are added to the saved run as each request's journey ends.
+  for (const st of rec.steps) {
+    const f = follows.get(st.id);
+    void f?.ended.then(async () => {
+      const { hops, journey } = recordedTrace(f, hidden);
+      if (JSON.stringify([hops, journey]) === JSON.stringify([st.hops, st.journey])) return;
+      Object.assign(st, { hops, journey });
+      if (await updateHistory(root, file, rec)) saved();
+    });
+  }
+  const journeys = rec.steps.flatMap(({ id, name }) => {
+    const f = follows.get(id);
+    return f
+      ? [
+          {
+            step: name,
+            lines: () => journeyLines(f, hidden),
+            failed: () => failedBehind(name, f, hidden),
+            stopped: () => f.state === "stopped",
+            ended: f.ended,
+          },
+        ]
+      : [];
+  });
+  return { record: rec, journeys };
 }
 
 /** Runs the flow as it was saved in `rec`, with the current environment. */
@@ -505,6 +704,27 @@ export interface RecordedMessage {
   /** Redacted and capped (engine `redactBody`). */
   body?: string;
   truncated?: boolean;
+}
+
+/** One step of a journey, as kept: none of the attributes, prompts or values its spans had. */
+export interface JourneyLine {
+  service: string;
+  kind: JourneyKind;
+  /** With the count of a repeated command. */
+  text: string;
+  /** null when it hadn't finished. */
+  ms: number | null;
+  ok: boolean;
+}
+
+/** A message a request led to, whose handling failed in the end or was still going on. The error isn't in there: it can hold values. */
+export interface FailedWork {
+  /** The request. */
+  step: string;
+  service: string;
+  /** As in its journey line. */
+  text: string;
+  state: "failed" | "unfinished";
 }
 
 export interface RunRecord {
@@ -534,18 +754,58 @@ export interface RunRecord {
     checks: CheckResult[];
     extracted: string[];
     hops: { alias: string; ms: number; ok: boolean }[];
+    /** What its spans say happened, at most `JOURNEY_LIMIT` steps. None without spans, and in older records. */
+    journey?: JourneyLine[];
     request?: RecordedMessage;
     response?: RecordedMessage & { status: number };
   }[];
 }
 
 const KEEP_RUNS = 30;
+export const JOURNEY_LIMIT = 500;
+
+/** The work a request started that hasn't ended well so far. What a worker did meanwhile for other requests isn't this one's. */
+function failedBehind(step: string, { spans, traceId = "" }: Follow, hidden: string[]): FailedWork[] {
+  return failedWork(buildJourney(ownSpans(spans, traceId), [traceId])).map(({ service, text, state }) => ({
+    step,
+    service: redactText(service, hidden),
+    text: redactText(text, hidden),
+    state: state === "error" ? "failed" : "unfinished",
+  }));
+}
+
+/** What a request led to so far, a line for each step. `hidden` can be in a cache key or in the path of a request. */
+function journeyLines(f: Follow, hidden: string[]): JourneyLine[] {
+  return journeyOf(f).map(({ service, kind, text, count, startMs, endMs, state }) => ({
+    service,
+    kind,
+    text: redactText(count > 1 ? `${text} × ${count}` : text, hidden),
+    ms: endMs === null ? null : Math.round(endMs - startMs),
+    ok: state !== "error",
+  }));
+}
+
+/** What a run keeps of a request's trace so far. */
+function recordedTrace(f: Follow | undefined, hidden: string[]): Pick<RunRecord["steps"][number], "hops" | "journey"> {
+  const journey = f ? journeyLines(f, hidden).slice(0, JOURNEY_LIMIT) : [];
+  return {
+    hops: (f?.trace?.hops ?? f?.hops ?? []).map((h) => ({ alias: h.alias, ms: h.ms, ok: h.ok })),
+    journey: journey.length ? journey : undefined,
+  };
+}
+
+const recordText = (rec: RunRecord) => JSON.stringify(rec, null, 2) + "\n";
 const runsDir = (path: string) => `runs/${slugify(path.replace(/^flows\//, "").replace(/\.flow\.json$/, ""))}`;
+
+/** What a check read, if that can be kept or sent on: a value from the response can be a token. */
+export const harmlessGot = (c: CheckResult) => (/^(status|time)\b/.test(c.label) ? c.got : "");
 
 /**
  * `doc` is the flow the run used, so a mid-run edit can't misalign outcomes;
- * `outcomes` follows `allSteps(doc.steps)`. Bodies are kept redacted: secret
- * values and token-like JSON fields are hidden, and each body is capped.
+ * `outcomes` follows `allSteps(doc.steps)`. Requests and responses are kept
+ * redacted: the `hidden` values and token-like JSON fields don't show, and each
+ * body is capped.
+ * Returns the record and where it was written, for spans that come later.
  */
 async function saveHistory(
   root: string,
@@ -556,11 +816,11 @@ async function saveHistory(
   startedAt: number,
   finishedAt: number,
   status: FlowRunState["status"],
-  outcomes: (StepOutcome | undefined)[],
+  outcomes: ((StepOutcome & ReturnType<typeof recordedTrace>) | undefined)[],
   branches: Record<string, "then" | "else">,
+  hidden: string[],
   replayOf?: string,
 ) {
-  const secrets = Object.values(sliceOf(root)?.envs[env]?.secrets ?? {});
   const rec: RunRecord = {
     version: 2,
     flow: doc.name,
@@ -575,32 +835,33 @@ async function saveHistory(
     branches,
     steps: allSteps(doc.steps).map((st, i) => {
       const o = outcomes[i];
-      const reqBody = o?.res || o?.state === "error" ? redactBody(o?.body ?? requestBodyText(st), secrets) : undefined;
-      const resBody = redactBody(o?.res?.bodyText, secrets);
+      const reqBody = o?.res || o?.state === "error" ? redactBody(o?.body ?? requestBodyText(st), hidden) : undefined;
+      const resBody = redactBody(o?.res?.bodyText, hidden);
       return {
         id: st.id,
         name: st.name,
         method: st.method,
-        url: o?.url ?? st.url,
+        url: redactText(o?.url ?? st.url, hidden),
         state: o?.state ?? "skipped",
         status: o?.res?.status,
         ms: o?.res?.totalMs,
         tries: o?.tries,
         attempts: o?.attempts,
-        error: o?.error,
+        error: o?.error && redactText(o.error, hidden),
         // Only status/time readings are kept; other "got" values can be tokens.
-        checks: (o?.checks ?? []).map((c) => ({ label: c.label, ok: c.ok, got: /^(status|time)\b/.test(c.label) ? c.got : "" })),
+        checks: (o?.checks ?? []).map((c) => ({ label: c.label, ok: c.ok, got: harmlessGot(c) })),
         // Names only: values can be tokens returned by a login call.
         extracted: (o?.extracted ?? []).map((e) => e.key),
-        hops: (o?.trace?.hops ?? []).map((h) => ({ alias: h.alias, ms: h.ms, ok: h.ok })),
+        hops: o?.hops ?? [],
+        journey: o?.journey,
         ...(o && o.state !== "queued" && o.state !== "skipped" && o.state !== "cancelled"
-          ? { request: { headers: redactHeaders(o.headers, secrets), ...(reqBody ? { body: reqBody.body, truncated: reqBody.truncated } : {}) } }
+          ? { request: { headers: redactHeaders(o.headers, hidden), ...(reqBody ? { body: reqBody.body, truncated: reqBody.truncated } : {}) } }
           : {}),
         ...(o?.res
           ? {
               response: {
                 status: o.res.status,
-                headers: redactHeaders(o.res.headers, secrets),
+                headers: redactHeaders(o.res.headers, hidden),
                 ...(resBody ? { body: resBody.body, truncated: resBody.truncated || o.res.truncated } : {}),
               },
             }
@@ -609,13 +870,35 @@ async function saveHistory(
     }),
   };
   const dir = runsDir(path);
-  await writeTo(root, `${dir}/${rec.startedAt.replace(/[:.]/g, "-")}.json`, JSON.stringify(rec, null, 2) + "\n");
-  try {
-    const names = (await api.auxinListDir(root, dir)).filter((n) => n.endsWith(".json")).sort();
-    for (const old of names.slice(0, Math.max(0, names.length - KEEP_RUNS))) await api.auxinDelete(root, `${dir}/${old}`);
-  } catch {
-    /* pruning is best-effort */
-  }
+  const file = { dir, name: `${rec.startedAt.replace(/[:.]/g, "-")}.json` };
+  await oneAtATime(async () => {
+    await writeTo(root, `${dir}/${file.name}`, recordText(rec));
+    try {
+      const names = (await api.auxinListDir(root, dir)).filter((n) => n.endsWith(".json")).sort();
+      for (const old of names.slice(0, Math.max(0, names.length - KEEP_RUNS))) await api.auxinDelete(root, `${dir}/${old}`);
+    } catch {
+      /* pruning is best-effort */
+    }
+  });
+  return { file, rec };
+}
+
+/** Writes a saved run again, unless its file has been pruned or deleted since. Returns whether it did. */
+function updateHistory(root: string, { dir, name }: { dir: string; name: string }, rec: RunRecord): Promise<boolean> {
+  return oneAtATime(async () => {
+    const names = await api.auxinListDir(root, dir).catch((): string[] => []);
+    if (!names.includes(name)) return false;
+    await writeTo(root, `${dir}/${name}`, recordText(rec));
+    return true;
+  });
+}
+
+let historyJob: Promise<unknown> = Promise.resolve();
+/** Run files are written and pruned in turn, so a late update can't bring back a file another run is pruning. */
+function oneAtATime<T>(job: () => Promise<T>): Promise<T> {
+  const p = historyJob.then(job);
+  historyJob = p.catch(() => undefined);
+  return p;
 }
 
 export async function loadHistory(path: string): Promise<RunRecord[]> {

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { GroupLayout } from "../lib/types";
 import { SERVICE_COLORS } from "../lib/util";
-import { selectServices, useStore } from "../state/store";
+import { OUTPUT_ELSEWHERE, selectServices, useStore } from "../state/store";
 import { LogView } from "./LogView";
 import { shownStatus, STATUS_TEXT, StatusMark, useNow } from "./status";
 import { Ticket } from "./Ticket";
@@ -108,7 +108,7 @@ function RailIndex({ ids, scroller }: { ids: string[]; scroller: React.RefObject
 
 function LaneEmpty({ id }: { id: string }) {
   const rt = useStore((s) => s.runtime[id]);
-  return <>{rt ? "Waiting for output…" : "Not started yet."}</>;
+  return <>{rt?.external ? OUTPUT_ELSEWHERE : rt ? "Waiting for output…" : "Not started yet."}</>;
 }
 
 /** In a merged stream the tags carry identity; the legend maps them back to state. */

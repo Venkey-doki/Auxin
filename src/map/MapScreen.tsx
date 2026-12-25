@@ -26,10 +26,11 @@ import { Popover } from "../components/Popover";
 import { Button, cx, IconButton, inputClass, MenuLabel, Switch, TopBar } from "../components/ui";
 import { slugify } from "../flows/model";
 import { useFlows } from "../flows/store";
+import { folderName } from "../lib/util";
 import { useStore } from "../state/store";
 import { EdgePanel, SOURCE_LABEL, toGraphEdge } from "./EdgePanel";
 import { autoLayout, GraphCanvas, type GraphNode } from "./GraphCanvas";
-import { addNode, edgeKey, keepEdge, kindTo, removeEdge, removeNode, type MapNode, type NodeKind } from "./model";
+import { addNode, bringBack, edgeKey, keepEdge, kindTo, removedByYou, removeEdge, removeNode, type MapNode, type NodeKind } from "./model";
 import { codeScanAllowed, discover, editTopology, setCodeScan, useMap, useTopology } from "./store";
 
 const KIND_LABEL: Record<NodeKind, string> = {
@@ -50,7 +51,7 @@ export function MapScreen() {
   const file = useMap((s) => s.file);
   const discovering = useMap((s) => s.discovering);
   const broken = useMap((s) => s.broken);
-  const { nodes, edges } = useTopology();
+  const { nodes, edges, known } = useTopology();
   const [panel, setPanel] = useState(true);
 
   const gnodes: GraphNode[] = useMemo(
@@ -68,16 +69,19 @@ export function MapScreen() {
           lang: n.service?.kind,
           color: n.service?.color,
           tag: n.service && !running ? { text: "stopped" } : n.manual && !n.service ? { text: "added by you" } : undefined,
-          title: n.service ? n.key : `${KIND_LABEL[n.kind]}${n.evidence[0] ? ` · ${SOURCE_LABEL[n.evidence[0].source]}` : ""}`,
-          ...file.positions[n.key],
+          title: n.service ? folderName(n.key) : `${KIND_LABEL[n.kind]}${n.evidence[0] ? ` · ${SOURCE_LABEL[n.evidence[0].source]}` : ""}`,
+          ...[n.key, ...(n.savedAs ?? [])].map((key) => file.positions[key]).find(Boolean),
         };
       }),
     [nodes, runtime, file.positions],
   );
   const gedges = edges.map((e) => toGraphEdge(e, (k) => k));
   const infra = nodes.filter(isInfra);
-  const removed = file.removed;
-  const label = (key: string) => nodes.find((n) => n.key === key)?.label ?? key;
+  const removed = removedByYou(file, nodes, edges);
+  /** What people see a node called. One that's off the map goes by its technology and address too, to tell it apart. */
+  const label = (key: string) =>
+    nodes.find((n) => n.key === key)?.label ??
+    (/^[\w.+-]+@/.test(key) ? key.replace("@", " · ") : (known.find((n) => n.key === key)?.label ?? folderName(key.replace(/^ext:/, ""))));
 
   if (!root) return <div className="grid flex-1 place-items-center text-fg-3">Open a workspace to see its map.</div>;
 
@@ -132,8 +136,8 @@ export function MapScreen() {
                   edge={e}
                   fromLabel={label(e.from)}
                   toLabel={label(e.to)}
-                  onKeep={() => editTopology((t) => keepEdge(t, e.from, e.to, e.kind))}
-                  onRemove={() => editTopology((t) => removeEdge(t, e.from, e.to))}
+                  onKeep={() => editTopology((t) => keepEdge(t, e.from, e.to, e.kind, nodes))}
+                  onRemove={() => editTopology((t) => removeEdge(t, e.from, e.to, nodes))}
                   onClose={close}
                 />
               );
@@ -143,7 +147,8 @@ export function MapScreen() {
               <div className="max-w-[440px] text-center">
                 <p className="font-semibold text-fg">{discovering ? "Scanning the project…" : "Nothing on the map yet"}</p>
                 <p className="mt-1 text-sm text-fg-3">
-                  Services appear once the workspace has them. Databases, caches and queues come from docker-compose, .env, Kubernetes and config files.
+                  Services appear once the workspace has them. Databases, caches and queues come from docker-compose, .env, Kubernetes and config files, and
+                  from the traces of your requests.
                 </p>
               </div>
             }
@@ -171,7 +176,7 @@ export function MapScreen() {
                         size="sm"
                         label={`Remove ${n.label} from the map`}
                         className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                        onClick={() => editTopology((t) => removeNode(t, n.key))}
+                        onClick={() => editTopology((t) => removeNode(t, n.key, nodes))}
                       >
                         <Trash2 />
                       </IconButton>
@@ -192,7 +197,7 @@ export function MapScreen() {
                       <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg-3">
                         {k.includes("→") ? k.split("→").map(label).join(" → ") : label(k)}
                       </span>
-                      <IconButton size="sm" label="Bring back" onClick={() => editTopology((t) => ({ ...t, removed: t.removed.filter((r) => r !== k) }))}>
+                      <IconButton size="sm" label="Bring back" onClick={() => editTopology((t) => bringBack(t, k))}>
                         <RotateCcw />
                       </IconButton>
                     </div>
@@ -208,10 +213,10 @@ export function MapScreen() {
   );
 }
 
-/** How links are drawn, in the map's corner. */
+/** How links are drawn, in the map's corner. On two lines when it would cover the zoom buttons in the other one. */
 function Legend() {
   return (
-    <div className="pointer-events-none absolute right-3 bottom-3 flex items-center gap-3 rounded-md border border-line-strong bg-surface/95 px-2.5 py-1.5 text-xs text-fg-3">
+    <div className="pointer-events-none absolute right-3 bottom-3 flex max-w-[calc(100%-150px)] flex-wrap items-center gap-x-3 gap-y-0.5 rounded-md border border-line-strong bg-surface/95 px-2.5 py-1.5 text-xs text-fg-3">
       <span className="flex items-center gap-1.5">
         <svg width="22" height="6" aria-hidden>
           <path d="M1 3h20" stroke="#6b7277" strokeWidth="1.6" />
@@ -346,7 +351,7 @@ function MapToolbar({ nodes }: { nodes: MapNode[] }) {
             variant="primary"
             disabled={!f || !t || f === t}
             onClick={() => {
-              editTopology((tp) => keepEdge(tp, f, t, kindTo(nodes.find((n) => n.key === t)?.kind)));
+              editTopology((tp) => keepEdge(tp, f, t, kindTo(nodes.find((n) => n.key === t)?.kind), nodes));
               setMenu(null);
             }}
           >

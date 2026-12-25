@@ -33,3 +33,5 @@ pre-push:
       run: npm run -s lint:rust
     cargo-test:
       run: cargo test --manifest-path src-tauri/Cargo.toml --quiet
+    cli-test:
+      run: cargo test --manifest-path cli/Cargo.toml --quiet

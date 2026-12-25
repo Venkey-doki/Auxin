@@ -33,6 +33,8 @@ export interface GraphNode {
   title?: string;
   x?: number;
   y?: number;
+  /** Without a position: the node to sit next to, outside the automatic layout. For nodes that come and go, so the others stay put. */
+  beside?: string;
 }
 
 export interface GraphEdge {
@@ -65,6 +67,35 @@ export function autoLayout(nodes: { id: string }[], edges: { from: string; to: s
     pos[n.id] = { x: Math.round(p.x - NODE_W / 2), y: Math.round(p.y - NODE_H / 2) };
   }
   return pos;
+}
+
+/** Adds a position for each node with a `beside`: to the right of that node, or below there until it's clear of every other node. */
+export function placeBeside(
+  nodes: { id: string; beside?: string }[],
+  placed: Record<string, { x: number; y: number }>,
+): Record<string, { x: number; y: number }> {
+  const pos = { ...placed };
+  for (const n of nodes) {
+    const by = pos[n.beside!];
+    const p = { x: by.x + NODE_W + 96, y: by.y };
+    while (Object.values(pos).some((o) => Math.abs(o.x - p.x) < NODE_W + 20 && Math.abs(o.y - p.y) < NODE_H + 40)) p.y += 20;
+    pos[n.id] = p;
+  }
+  return pos;
+}
+
+/** How far down the buttons and labels at the top of the canvas reach. */
+const TOP = 40;
+
+/** The zoom and offset that show all these nodes in a canvas of this size, below what stands at its top. */
+export function fitTo(nodes: { x: number; y: number }[], width: number, height: number): { x: number; y: number; k: number } {
+  const minX = Math.min(...nodes.map((p) => p.x)) - 40;
+  const maxX = Math.max(...nodes.map((p) => p.x + NODE_W)) + 40;
+  const minY = Math.min(...nodes.map((p) => p.y)) - 24;
+  const maxY = Math.max(...nodes.map((p) => p.y + NODE_H)) + 70;
+  const room = height - TOP;
+  const k = Math.min(1.1, Math.max(0.3, Math.min(width / (maxX - minX), room / (maxY - minY))));
+  return { k, x: (width - (maxX - minX) * k) / 2 - minX * k, y: TOP + (room - (maxY - minY) * k) / 2 - minY * k };
 }
 
 export function GraphCanvas({
@@ -101,32 +132,32 @@ export function GraphCanvas({
   const gesture = useRef<{ kind: "pan" | "node"; id?: string; sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null);
 
   // Only nodes without a saved position follow the automatic layout.
-  const unplaced = nodes.filter((n) => n.x == null || n.y == null);
-  const layoutKey = unplaced.length ? `${nodes.map((n) => n.id).join("|")}#${edges.map(graphEdgeId).join("|")}` : "";
-  const fallback = useMemo(() => (layoutKey ? autoLayout(nodes, edges) : {}), [layoutKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const pos = useMemo(() => {
+  const isPlaced = (n: GraphNode) => n.x != null && n.y != null;
+  const own = nodes.filter((n) => !n.beside);
+  const ownIds = new Set(own.map((n) => n.id));
+  const ownEdges = edges.filter((e) => ownIds.has(e.from) && ownIds.has(e.to));
+  const layoutKey = own.every(isPlaced) ? "" : `${[...ownIds].join("|")}#${ownEdges.map(graphEdgeId).join("|")}`;
+  const fallback = useMemo(() => (layoutKey ? autoLayout(own, ownEdges) : {}), [layoutKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const placed = useMemo(() => {
     const p: Record<string, { x: number; y: number }> = {};
-    for (const n of nodes) p[n.id] = n.x != null && n.y != null ? { x: n.x, y: n.y } : (fallback[n.id] ?? { x: 0, y: 0 });
-    if (drag) p[drag.id] = { x: drag.x, y: drag.y };
-    return p;
-  }, [nodes, fallback, drag]);
+    const beside = nodes.filter((n) => n.beside && !isPlaced(n));
+    for (const n of nodes) if (!beside.includes(n)) p[n.id] = isPlaced(n) ? { x: n.x!, y: n.y! } : (fallback[n.id] ?? { x: 0, y: 0 });
+    return placeBeside(beside, p);
+  }, [nodes, fallback]);
+  const pos = useMemo(() => (drag ? { ...placed, [drag.id]: { x: drag.x, y: drag.y } } : placed), [placed, drag]);
 
   const fit = useCallback(() => {
     const el = box.current;
     const pts = Object.values(pos);
     if (!el || !pts.length) return;
-    const minX = Math.min(...pts.map((p) => p.x)) - 40;
-    const maxX = Math.max(...pts.map((p) => p.x + NODE_W)) + 40;
-    const minY = Math.min(...pts.map((p) => p.y)) - 56;
-    const maxY = Math.max(...pts.map((p) => p.y + NODE_H)) + 70;
-    const k = Math.min(1.1, Math.max(0.3, Math.min(el.clientWidth / (maxX - minX), el.clientHeight / (maxY - minY))));
-    setView({ k, x: (el.clientWidth - (maxX - minX) * k) / 2 - minX * k, y: (el.clientHeight - (maxY - minY) * k) / 2 - minY * k });
+    setView(fitTo(pts, el.clientWidth, el.clientHeight));
   }, [pos]);
 
   // Fit on open and when nodes come or go, never on routine re-renders (log
   // lines, drags), so the user's pan and zoom stick.
   const fitNow = useEffectEvent(fit);
-  useLayoutEffect(() => fitNow(), [nodes.length, layoutKey]);
+  const shown = nodes.map((n) => n.id).join("|");
+  useLayoutEffect(() => fitNow(), [shown, layoutKey]);
   useEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -230,6 +261,7 @@ export function GraphCanvas({
         }),
     [edges, pos],
   );
+  const labels = new Map(nodes.map((n) => [n.id, n.label]));
   const sel = edges.find((e) => graphEdgeId(e) === selected);
   const dimmed = (id: string) => !!focus && !focus.includes(id);
   const offPath = (e: GraphEdge) => !!focus && !(focus.includes(e.from) && focus.includes(e.to));
@@ -293,7 +325,7 @@ export function GraphCanvas({
                 )}
                 style={{ left: mid.x, top: mid.y }}
                 title={e.title}
-                aria-label={`${e.from} to ${e.to}: ${e.title}`}
+                aria-label={`${labels.get(e.from)} to ${labels.get(e.to)}: ${e.title}`}
               >
                 {edgeRuns[id] === "bad" && <span className="size-1.5 rounded-full bg-bad" />}
                 {e.label}

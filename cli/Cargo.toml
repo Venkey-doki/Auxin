@@ -1,0 +1,28 @@
+[package]
+name = "auxin-cli"
+version = "0.1.0"
+description = "Auxin's command line tool: talks to the running desktop app"
+authors = ["Auxin"]
+edition = "2024"
+
+# The desktop app's binary is already called `auxin`. The installed command is `auxin` too:
+# a link to this one.
+[[bin]]
+name = "auxin-cli"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+# For the app's side of the connection, which tests/app.rs includes.
+tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

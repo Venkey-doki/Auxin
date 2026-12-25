@@ -20,7 +20,7 @@ export default defineConfig(() => ({
       reportsDirectory: "coverage/frontend",
       // A floor at today's level, so overall coverage can't slide back. New code is held to
       // 90% per pull request by Codecov (codecov.yml). Raise these as coverage grows.
-      thresholds: { lines: 43, statements: 42, functions: 29, branches: 34 },
+      thresholds: { lines: 81, statements: 80, functions: 72, branches: 76 },
     },
   },
 

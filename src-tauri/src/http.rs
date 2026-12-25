@@ -143,12 +143,16 @@ fn body_file(root: Option<&str>, rel: &str) -> Result<PathBuf, String> {
 /// Files a cloned flow must never be able to send anywhere, even though they're in the workspace.
 fn is_secret_file(rel: &Path) -> bool {
     let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
-    let name = parts.last().map(String::as_str).unwrap_or("");
-    parts.iter().any(|c| c == ".git" || c == ".ssh")
-        || parts.windows(2).any(|w| w[0] == ".auxin" && w[1] == "env")
-        || name == ".env"
-        || name.starts_with(".env.")
-        || name.ends_with(".secret.json")
+    // On Windows, `.env::$DATA` is what's in `.env`.
+    let files = parts.iter().map(|part| part.split(':').next().unwrap_or("").to_string()).collect();
+    [parts, files].iter().any(|parts| {
+        let name = parts.last().map(String::as_str).unwrap_or("");
+        parts.iter().any(|c| c == ".git" || c == ".ssh")
+            || parts.windows(2).any(|w| w[0] == ".auxin" && w[1] == "env")
+            || name == ".env"
+            || name.starts_with(".env.")
+            || name.ends_with(".secret.json")
+    })
 }
 
 async fn execute(state: &HttpState, req: HttpRequest, temp_dir: PathBuf) -> Result<HttpResponse, String> {
@@ -460,6 +464,11 @@ mod tests {
             std::fs::write(project.join(path), text).unwrap();
             assert!(body_file(root.as_deref(), path).unwrap_err().contains("holds secrets or git data"), "{path}");
         }
+        // Other names that Windows has for the same files.
+        for path in [".env::$DATA", ".ENV", ".git::$INDEX_ALLOCATION/config", "local.secret.json::$DATA"] {
+            assert!(is_secret_file(Path::new(path)), "{path}");
+        }
+        assert!(is_secret_file(Path::new("a:b.secret.json")), "a colon can be part of a name elsewhere");
         std::fs::write(project.join("payload.env.json"), "{}").unwrap();
         assert!(body_file(root.as_deref(), "payload.env.json").is_ok());
         #[cfg(unix)]

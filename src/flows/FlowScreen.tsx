@@ -18,7 +18,7 @@ import {
   Trash2,
   TriangleAlert,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { EditableTitle } from "../components/GroupView";
 import { StatusMark, STATUS_TEXT, type Shown } from "../components/status";
 import { Popover } from "../components/Popover";
@@ -50,7 +50,7 @@ import { cancelRun, flowIssues, isRunning, runFlow, sendStep } from "./runner";
 import { ServiceMap } from "./ServiceMap";
 import { ChecksEditor, StepDetail } from "./StepDetail";
 import { activeEnvName, confirmDeleteFlow, rk, saveEnv, servicePorts, setActiveEnv, updateFlow, useFlows } from "./store";
-import { templatize } from "./vars";
+import { templatize, valuesInClear } from "./vars";
 
 const CANVAS_KEY = "auxin.flowCanvasHeight";
 const readCanvasH = () => {
@@ -632,9 +632,12 @@ function AddRequest({ doc, onAdded }: { doc: FlowDoc; onAdded: (id: string) => v
   const parsed = useMemo(() => (text.trim() ? parseCurl(text) : null), [text]);
   const plan = useMemo(() => {
     if (!parsed) return null;
-    const t = templatize({ url: parsed.url, headers: parsed.headers }, servicePorts(doc).portToService, envs[envName]?.secrets ?? {});
-    return { ...parsed, ...t };
+    const { urls, portToService } = servicePorts(doc);
+    const t = templatize(parsed, portToService, envs[envName]?.secrets ?? {}, { ...envs[envName]?.vars, ...urls });
+    return { ...parsed, ...t, inClear: valuesInClear({ ...t, body: parsed.body }) };
   }, [parsed, envs, envName, doc]);
+  // The environment's files can't be read, so its secrets can't be saved, and adding the request would lose them.
+  const unsavable = useFlows((s) => !!s.broken[`env/${envName}.json`]) && !!plan?.moved.length;
 
   const add = (step: FlowStep) => {
     updateFlow(doc.path, (f) => ({ ...f, steps: [...f.steps, step] }));
@@ -645,7 +648,7 @@ function AddRequest({ doc, onAdded }: { doc: FlowDoc; onAdded: (id: string) => v
 
   const addFromCurl = async () => {
     if (!plan) return;
-    if (Object.keys(plan.newSecrets).length) {
+    if (plan.moved.length) {
       const env = envs[envName] ?? { name: envName, vars: {}, baseUrls: {}, insecureTls: false, network: DEFAULT_NETWORK, secrets: {} };
       await saveEnv({ ...env, secrets: { ...env.secrets, ...plan.newSecrets } });
     }
@@ -732,10 +735,27 @@ function AddRequest({ doc, onAdded }: { doc: FlowDoc; onAdded: (id: string) => v
               <span className="truncate font-mono text-sm text-fg">{plan.url}</span>
             </div>
             {plan.service && <span className="text-xs text-fg-3">Recognised {plan.service} by its port, so the URL follows the environment.</span>}
-            {plan.secretName && Object.keys(plan.newSecrets).length > 0 && (
+            {plan.moved.length > 0 && (
               <span className="text-xs text-fg-3">
-                The Authorization token will be saved as the secret <span className="font-mono text-fg-2">{`{{${plan.secretName}}}`}</span> in “{envName}”
-                (git-ignored), not in the flow file.
+                Saved as secrets in “{envName}” (git-ignored), not in the flow file:{" "}
+                {plan.moved.map(({ header, name }, i) => (
+                  <Fragment key={name}>
+                    {i > 0 && ", "}
+                    {header} as <span className="font-mono text-fg-2">{`{{${name}}}`}</span>
+                  </Fragment>
+                ))}
+                .
+              </span>
+            )}
+            {unsavable && (
+              <span className="text-xs text-bad-soft">
+                These secrets can't be saved: .auxin/env/{envName}.json or its secret file can't be read. Fix that file, then add the request.
+              </span>
+            )}
+            {plan.inClear.length > 0 && (
+              <span className="text-xs text-warm">
+                Will be in the flow file as written here: <span className="font-mono">{plan.inClear.join(", ")}</span>. To keep a value out of git, add it as a
+                secret under Environment and write {"{{its name}}"} in its place.
               </span>
             )}
             <span className="text-xs text-fg-3">
@@ -750,7 +770,7 @@ function AddRequest({ doc, onAdded }: { doc: FlowDoc; onAdded: (id: string) => v
           </div>
         )}
         <div className="flex gap-2">
-          <Button variant="primary" disabled={!plan} onClick={() => void addFromCurl()}>
+          <Button variant="primary" disabled={!plan || unsavable} onClick={() => void addFromCurl()}>
             <Plus /> Add request
           </Button>
           {empty ? (
