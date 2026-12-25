@@ -1,5 +1,6 @@
 {
   "buildCommand": "npm run build:all",
   "outputDirectory": "dist",
-  "rewrites": [{ "source": "/((?!demo/|assets/).*)", "destination": "/index.html" }]
+  "redirects": [{ "source": "/docs/what-auxin-is", "destination": "/docs" }],
+  "rewrites": [{ "source": "/(guide/?|features|features/.*)", "destination": "/index.html" }]
 }
