@@ -1,14 +1,27 @@
 import { ChartPage } from "@/components/ChartPage";
+import { HEADS } from "@/content/heads";
+import { Ask } from "@/mcp/Ask";
+import { Local } from "@/mcp/Local";
+import { Follow, Today } from "@/mcp/Today";
+import { Tools } from "@/mcp/Tools";
 
+/** A feature that does not exist yet. What is planned is drawn dashed; the page's solid line is the way that works today. */
 export function Mcp() {
   return (
-    <ChartPage title="An MCP server, planned" description="Planned: an MCP server that lets a coding agent use Auxin.">
-      <section className="px-5 pt-32 pb-24 md:px-[5vw] wide:pt-44">
-        <div data-land="left" data-land-narrow="full" className="land relative max-w-[44rem]">
-          <h1 className="display text-[clamp(2.5rem,5.4vw,4.75rem)]">An MCP server, planned</h1>
-          <p className="mt-6 max-w-[34rem] text-[1.1875rem] leading-normal">A future feature.</p>
-        </div>
-      </section>
+    <ChartPage
+      {...HEADS["/mcp"]}
+      end={
+        <>
+          <span className="moves text-[17px]">Answered</span>
+          <span className="nums ml-2.5 font-mono text-[14px] text-fg-2">exit code 0</span>
+        </>
+      }
+    >
+      <Ask />
+      <Tools />
+      <Local />
+      <Today />
+      <Follow />
     </ChartPage>
   );
 }
