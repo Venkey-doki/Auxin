@@ -5,6 +5,7 @@
 import type { DocGroup, DocPage } from "./types";
 import { page as agents } from "./agents-and-models";
 import { page as command } from "./auxin-command";
+import { page as checks } from "./checks";
 import { page as environments } from "./environments";
 import { page as everything } from "./everything";
 import { page as files } from "./files";
@@ -14,21 +15,25 @@ import { page as groups } from "./groups";
 import { page as help } from "./help";
 import { page as install } from "./install";
 import { page as keyboard } from "./keyboard";
+import { page as limits } from "./limits";
 import { page as map } from "./map";
 import { page as opentelemetry } from "./opentelemetry";
+import { page as queues } from "./queues";
 import { page as ready } from "./ready-when";
 import { page as scripts } from "./scripts";
 import { page as order } from "./start-in-order";
 import { page as start } from "./start-services";
 import { page as trace } from "./trace";
+import { page as traces } from "./traces";
+import { page as what } from "./what-auxin-is";
 import { page as workspace } from "./workspace";
 
 export const DOCS: DocGroup[] = [
-  { name: "Start", pages: [install, workspace, start, fix] },
+  { name: "Start", pages: [what, install, workspace, start, fix] },
   { name: "Run together", pages: [groups, order, ready] },
-  { name: "Follow requests", pages: [flows, environments, trace, opentelemetry, agents, map] },
+  { name: "Follow requests", pages: [flows, environments, checks, trace, opentelemetry, queues, agents, traces, map] },
   { name: "Terminal", pages: [command, scripts] },
-  { name: "Look up", pages: [everything, keyboard, files, help] },
+  { name: "Reference", pages: [everything, files, keyboard, limits, help] },
 ];
 
 export const PAGES: DocPage[] = DOCS.flatMap((g) => g.pages);

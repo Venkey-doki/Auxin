@@ -2,7 +2,7 @@ import { Navigate, useLocation, useParams } from "react-router";
 
 /** Where the guide's parts went. */
 const GUIDE: Record<string, string> = {
-  install: "/docs",
+  install: "/docs/install",
   workspace: "/docs/workspace",
   run: "/docs/start-services",
   commands: "/docs/fix-a-command",
