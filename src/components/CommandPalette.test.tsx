@@ -12,7 +12,7 @@ import { useStore } from "../state/store";
 import { CommandPalette } from "./CommandPalette";
 import readme from "../../README.md?raw";
 import features from "../../website/src/lib/features.ts?raw";
-import guide from "../../website/src/pages/Guide.tsx?raw";
+import docs from "../../website/src/content/docs/auxin-command.tsx?raw";
 
 it("installs the command line tool, on every system and without a folder open", () => {
   const root = createRoot(document.createElement("div"));
@@ -32,7 +32,7 @@ it("installs the command line tool, on every system and without a folder open", 
 it.each([
   ["README", readme],
   ["features list", features],
-  ["guide", guide],
+  ["docs page", docs],
 ])("is where the %s says to install it from, also for keyboards without ⌘", (_, text) => {
   // The lines around the label: all of them say how to get there.
   const at = text.indexOf("Install command line tool");

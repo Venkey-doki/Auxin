@@ -1,3 +1,6 @@
+import { Link } from "react-router";
+import { cn } from "@/lib/utils";
+
 /** Auxin's mark: a paper ticket clipped to the steel rail, the app's signature object. */
 export function Mark({ size = 24, className }: { size?: number; className?: string }) {
   return (
@@ -11,8 +14,14 @@ export function Mark({ size = 24, className }: { size?: number; className?: stri
   );
 }
 
-export function Wordmark({ className = "" }: { className?: string }) {
-  return <span className={`text-[13px] leading-none font-semibold tracking-[0.32em] uppercase ${className}`}>Auxin</span>;
+/** The mark and the name, as a link to the start page. */
+export function Logo({ large = false }: { large?: boolean }) {
+  return (
+    <Link to="/" className={cn("flex h-11 w-fit items-center", large ? "gap-3.5" : "gap-2.5")} aria-label="Auxin, start page">
+      <Mark size={large ? 46 : 30} />
+      <span className={cn(large ? "text-[2.5rem]" : "text-[1.35rem]", "leading-none font-[680] tracking-[-0.03em] [font-stretch:120%]")}>Auxin</span>
+    </Link>
+  );
 }
 
 /** GitHub's mark, for links to the repository. */

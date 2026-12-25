@@ -3,15 +3,22 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Auxin: run your local microservices from one window</title>
+    <title>Auxin: run the whole stack, follow every request</title>
     <meta
       name="description"
-      content="Auxin finds the services in a folder of repos, starts them with one click, prints every log side by side, and traces a request across all of them. Everything it stores stays on your machine."
+      content="Point Auxin at the folder that holds your repos. It finds the services, starts them in order, and shows where a request went and how long each step took."
     />
-    <meta name="theme-color" content="#121416" />
+    <meta name="theme-color" content="#252a2e" />
+    <!-- The three files that every page is set in. -->
+    <link rel="preload" href="/node_modules/@fontsource-variable/archivo/files/archivo-latin-standard-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/node_modules/@fontsource-variable/archivo/files/archivo-latin-standard-italic.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <meta property="og:title" content="Auxin" />
-    <meta property="og:description" content="Run your local microservices from one window. Everything it stores stays on your machine." />
+    <meta property="og:title" content="Auxin: run the whole stack, follow every request" />
+    <meta
+      property="og:description"
+      content="Run your local services from one window, and see where a request went. Everything it stores stays on your machine."
+    />
   </head>
   <body>
     <div id="root"></div>

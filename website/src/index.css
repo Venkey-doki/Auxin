@@ -1,64 +1,146 @@
-@import "tailwindcss";
+@import "tailwindcss" source(none);
 @import "@fontsource/jetbrains-mono/400.css";
 @import "@fontsource/jetbrains-mono/600.css";
-/* The Pass, shared with the app: one set of tokens for both. */
+@import "@fontsource-variable/archivo/standard.css";
+@import "@fontsource-variable/archivo/standard-italic.css";
+/* One set of colours for the app and its website. */
 @import "../../src/theme.css";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@source "./";
 
+@custom-variant dark (&:is(.dark *));
+
+/* The River Chart. What stands is upright, what moves is italic. Land is paper, water is steel. */
 @theme {
-  --color-rail-bar: #3a3f44;
-  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  /* From here on a page has room for a river in either margin (WIDE in chart/banks.ts). */
+  --breakpoint-wide: 75rem;
+  --font-sans: "Archivo Variable", "Archivo", system-ui, sans-serif;
+  --font-heading: var(--font-sans);
+}
+
+/* shadcn's names for the app's colours. A part of a page is land or water, and everything in it follows. */
+:root,
+.water {
+  --background: var(--color-rail);
+  --foreground: var(--color-fg);
+  --card: var(--color-surface);
+  --card-foreground: var(--color-fg);
+  --popover: var(--color-surface);
+  --popover-foreground: var(--color-fg);
+  --primary: var(--color-paper);
+  --primary-foreground: var(--color-ink);
+  --secondary: var(--color-surface-3);
+  --secondary-foreground: var(--color-fg);
+  --muted: var(--color-surface-3);
+  --muted-foreground: var(--color-fg-2);
+  --accent: var(--color-surface-3);
+  --accent-foreground: var(--color-fg);
+  --destructive: var(--color-bad);
+  --border: var(--color-line-strong);
+  --input: var(--color-line-strong);
+  --ring: var(--color-paper);
+}
+.land {
+  --background: var(--color-paper);
+  --foreground: var(--color-ink);
+  --card: var(--color-paper-hi);
+  --card-foreground: var(--color-ink);
+  --popover: var(--color-paper-hi);
+  --popover-foreground: var(--color-ink);
+  --primary: var(--color-ink);
+  --primary-foreground: var(--color-paper);
+  --secondary: var(--color-paper-2);
+  --secondary-foreground: var(--color-ink);
+  --muted: var(--color-paper-2);
+  --muted-foreground: var(--color-ink-2);
+  --accent: var(--color-paper-2);
+  --accent-foreground: var(--color-ink);
+  --destructive: var(--color-bad-ink);
+  --border: var(--color-paper-line);
+  --input: var(--color-paper-line);
+  --ring: var(--color-ink);
+  color: var(--color-ink);
+}
+.water {
+  color: var(--color-fg);
+}
+:root {
+  --radius: 0.375rem;
+}
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
 }
 
 @layer base {
+  * {
+    @apply border-border;
+  }
   :root {
     color-scheme: dark;
   }
   html {
-    background: var(--color-bg);
-    scroll-padding-top: 72px;
+    background: var(--color-surface-3);
+    scrollbar-color: #5c6268 var(--color-surface);
+    @apply font-sans;
   }
   body {
-    @apply bg-bg font-sans text-fg antialiased;
-    font-size: 15px;
+    @apply font-sans text-foreground antialiased;
+    font-size: 16px;
     line-height: 1.55;
-  }
-  ::selection {
-    background: rgb(239 236 228 / 0.22);
-  }
-  :focus-visible {
-    outline: 2px solid var(--color-paper);
-    outline-offset: 2px;
-  }
-  /* Paper surfaces take an ink focus ring; paper-on-paper would vanish. */
-  .on-paper :focus-visible {
-    outline-color: var(--color-ink);
-  }
-  input,
-  textarea {
-    caret-color: var(--color-fg);
+    overflow-x: clip;
   }
   code,
   kbd,
   pre {
     font-family: var(--font-mono);
+    font-variant-ligatures: none;
     font-variant-numeric: tabular-nums;
   }
-  a {
-    text-underline-offset: 3px;
+  pre {
+    scrollbar-width: thin;
+    scrollbar-color: #5c6268 transparent;
   }
-  ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+  input,
+  textarea {
+    caret-color: currentColor;
   }
-  ::-webkit-scrollbar-thumb {
-    background: var(--color-surface-3);
-    border: 3px solid transparent;
-    background-clip: padding-box;
-    border-radius: 12px;
+  ::selection {
+    background: rgb(239 236 228 / 0.28);
   }
-  ::-webkit-scrollbar-track,
-  ::-webkit-scrollbar-corner {
-    background: transparent;
+  .land ::selection,
+  .land::selection {
+    background: var(--color-ink);
+    color: var(--color-paper);
+  }
+  .land .water ::selection {
+    background: rgb(239 236 228 / 0.28);
+    color: inherit;
+  }
+  /* The page itself takes the focus after a link, and needs no ring for it. */
+  main:focus {
+    outline: none;
   }
   @media (prefers-reduced-motion: reduce) {
     *,
@@ -72,23 +154,156 @@
   }
 }
 
-/* The flat steel bar every ticket hangs from. */
-@utility rail-bar {
-  height: 2px;
-  background: var(--color-rail-bar);
+/* Focus: ink on paper, paper on steel. Not in a layer, so that it holds against the components' own rings. */
+:focus-visible,
+.land .water :focus-visible {
+  outline: 2px solid var(--color-paper);
+  outline-offset: 3px;
+}
+.land :focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 3px;
+}
+main:focus-visible {
+  outline: none;
 }
 
-/* Stamped state: an inked outline around an uppercase mono label. */
-@utility stamp {
-  border: 1.5px solid currentColor;
+@utility display {
+  font-stretch: 120%;
+  font-weight: 660;
+  letter-spacing: -0.035em;
+  line-height: 0.97;
+  text-wrap: balance;
+}
+/* What moves: requests, waits, the names of the water. */
+@utility moves {
+  font-style: italic;
+  font-stretch: 106%;
+  font-weight: 480;
+}
+/* What stands: services, controls. */
+@utility stands {
+  font-stretch: 112%;
+  font-weight: 620;
+  letter-spacing: -0.005em;
+}
+@utility nums {
+  font-variant-numeric: tabular-nums;
+}
+@utility link {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 5px;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  transition: text-decoration-color 0.2s;
+  &:hover {
+    text-decoration-color: currentColor;
+  }
+}
+/* The space between the parts of a text (components/doc.tsx). */
+@utility prose-flow {
+  & > * + * {
+    margin-top: 1.5rem;
+  }
+  & > p + ul {
+    margin-top: 1rem;
+  }
+  & .link {
+    text-underline-offset: 4px;
+  }
 }
 
-/* The app's uppercase region label. */
-@utility label {
-  font-size: 11px;
+/* Until its chart is drawn, a land has at least its own paper. */
+.unsurveyed [data-land] {
+  background: var(--color-paper);
+  outline: 1.5rem solid var(--color-paper);
+}
+
+/* A gauge answers when the request passes. */
+@keyframes gauge-hit {
+  from {
+    r: 9px;
+    stroke-opacity: 0.9;
+  }
+  to {
+    r: 26px;
+    stroke-opacity: 0;
+  }
+}
+.gauge-hit {
+  animation: gauge-hit 0.9s var(--ease-out) both;
+}
+/* Waiting: the request turns in the pool and goes nowhere. */
+@keyframes eddy {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.eddy {
+  animation: eddy 2.6s linear infinite;
+}
+@keyframes reading {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+}
+.reading {
+  animation: reading 0.4s var(--ease-out);
+}
+
+/* React Bits' BranchedMenu keeps the docs' pages; the river that joins them is drawn beside it (chart/Tributaries.tsx). */
+.tributaries nav > span[aria-hidden],
+.tributaries nav svg:not([class*="size-"], [width="16"]),
+.tributaries nav a[aria-current]::before {
+  display: none;
+}
+.tributaries nav button[aria-expanded] {
+  height: 40px;
+  padding: 0 0 0 31px;
+  font-stretch: 108%;
   font-weight: 600;
-  line-height: 1.45;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--color-fg-3);
+}
+.tributaries nav a[aria-current] {
+  font-weight: 620;
+}
+.tributaries nav :is(a, button):focus-visible {
+  outline: 2px solid var(--color-paper) !important;
+  outline-offset: -2px !important;
+}
+/* One slow request runs down to the page you are on, and stops there. */
+@keyframes arrive {
+  from {
+    offset-distance: 0%;
+  }
+}
+.arrive {
+  offset-distance: 100%;
+  offset-rotate: 0deg;
+  animation: arrive 3.4s cubic-bezier(0.3, 0.1, 0.25, 1) 0.5s backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .arrive {
+    animation: none;
+  }
+}
+
+/* Nothing is glass: what lies under a sheet is only darkened. */
+[data-slot="sheet-overlay"],
+[data-slot="dialog-overlay"] {
+  background: rgb(13 15 17 / 0.62);
+  backdrop-filter: none;
+}
+
+/* The docs' site links stand on water until the river moves to the side; then they stand on land. */
+.over-shore {
+  color: var(--color-fg);
+}
+@media (width >= 75rem) {
+  .over-shore {
+    color: var(--color-ink);
+  }
+  .over-shore :focus-visible {
+    outline-color: var(--color-ink);
+  }
 }
