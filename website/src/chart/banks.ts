@@ -9,15 +9,15 @@ export interface LandBox extends Box {
   /** Keep water between this land and the one above it on the same side. */
   apart?: boolean;
 }
-/** From this width on a page has room for a river in either margin. */
-export const WIDE = 1200;
+/** A page has room for a river in either margin. Asked of the window, as the style sheet does: the page is narrower by its scrollbar. */
+export const isWide = () => innerWidth >= 1200;
 
 /** How much land there is above or below a text: `pad` px at the river's end, and `slope` px more at the edge of the page. */
 export interface Edge {
   pad: number;
   slope: number;
 }
-export interface Ground {
+interface Ground {
   W: number;
   H: number;
   /** Where the water at the top ends: no land is drawn above it. */
@@ -30,7 +30,7 @@ export interface Ground {
   /** Where the water at the bottom begins. Without it the last land runs on to the end of the page. */
   foot?: number;
 }
-export interface Banks {
+interface Banks {
   lands: Land[];
   calm?: Calm;
   /** The two shores of the river at a height: 0 and W where it is as wide as the page. */
@@ -115,7 +115,7 @@ interface Bank {
 }
 
 export function buildBanks({ W, H, top, first, lands, straits, foot }: Ground): Banks {
-  const wide = W >= WIDE;
+  const wide = isWide();
   const gap = wide ? 64 : W < 600 ? 14 : 22;
   const size = wide ? "wide" : "narrow";
   const sway = wide ? 1 : 0.28;

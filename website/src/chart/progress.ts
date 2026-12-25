@@ -19,6 +19,9 @@ export function makeProgress(): Progress {
   };
 }
 
+/** One frame's step of the request to where the reader is. However far that is, it takes about a second. */
+export const chase = (now: number, target: number, dt: number) => (Math.abs(target - now) < 0.6 ? target : now + (target - now) * (1 - Math.exp(-dt * 9)));
+
 /** [document y, length along the line], from the top of the page to its end. */
 export type Anchor = [number, number];
 

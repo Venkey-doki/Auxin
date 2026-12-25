@@ -1,5 +1,5 @@
 /** The inner pages: still water round their lands, and if they have gauges, a line through them. */
-import { buildBanks } from "./banks";
+import { buildBanks, isWide } from "./banks";
 import { drawChart, type Chart } from "./chart";
 import { buildField, nearest, noise, spline, survey, type Land, type Pt } from "./geo";
 import type { PageBoxes } from "./measure";
@@ -7,7 +7,7 @@ import type { Anchor } from "./progress";
 import { byWater, layLine } from "./way";
 
 export type Line = ReturnType<typeof layLine>;
-export interface PageWorld extends Chart {
+interface PageWorld extends Chart {
   main?: Line;
   anchors: Anchor[];
   stops: number[];
@@ -17,7 +17,7 @@ export interface PageWorld extends Chart {
 const HEADER = 78;
 
 export function pageWorld({ W, H, lands, straits, ways, keep, foot }: PageBoxes, coarse = false): PageWorld {
-  const tight = W < 1200;
+  const tight = !isWide();
   const banks = buildBanks({ W, H, top: HEADER, lands, straits, foot });
   // A tall page is drawn a little coarser: nobody sees it, and it stays quick.
   const field = buildField(W, H, banks.lands, banks.edge, (tight ? 7 : 10) * (coarse ? 2 : H > 7000 ? 1.4 : 1), banks.calm);

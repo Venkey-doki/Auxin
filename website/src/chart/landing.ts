@@ -1,12 +1,16 @@
 /** The landing page: the first screen's own river, and below it one line that joins every section. */
 import { drawChart, type Box, type Chart } from "./chart";
-import { buildBanks, WIDE, type LandBox } from "./banks";
-import { buildField, nearest, noise, pointAt, route, sample, spline, survey, type Calm, type Field, type Land, type Pt, type Route } from "./geo";
+import { buildBanks, isWide } from "./banks";
+import { buildField, nearest, noise, route, sample, spline, survey, type Calm, type Field, type Land, type Pt, type Route } from "./geo";
+import type { PageBoxes } from "./measure";
 import { byWater, layLine } from "./way";
 import type { Anchor } from "./progress";
 import { HOPS } from "../content/request";
 
-type Place = "right" | "left" | "above" | "aboveLeft" | "below" | "belowRight";
+/** From this width on the first screen's island lies beside the headland, not below it (`beside` in index.css). */
+const BESIDE = 896;
+
+type Place = "right" | "left" | "above" | "aboveLeft" | "below" | "belowRight" | "belowLeft";
 export interface Gauge {
   id: string;
   x: number;
@@ -53,22 +57,30 @@ export interface World extends Chart {
   };
   /** The point of the line beside the app. */
   mooring?: Pt;
+  /** From each spring down to the river. */
+  brooks: Route[];
+  locks: Lock[];
+}
+/** A gate across the river: where the line passes it, the two shores there, and how far along the line it stands. */
+export interface Lock {
+  x: number;
+  y: number;
+  l: number;
+  r: number;
+  s: number;
 }
 
 /** What the page measures before the land is drawn. */
-export interface LandingBoxes {
-  W: number;
-  H: number;
+interface LandingBoxes extends PageBoxes {
+  foot: number;
   /** Where the first screen ends. */
   fold: number;
   hero: Box;
-  lands: LandBox[];
-  straits: Box[];
-  ways: Pt[];
-  keep: Box[];
-  foot: number;
   /** The height at which something lies moored to the line. */
-  moor?: number;
+  moor: number;
+  springs: Pt[];
+  /** The middle of each lock gate. */
+  locks: Pt[];
 }
 
 /* ---------- the first screen ---------- */
@@ -122,22 +134,25 @@ function letter(list: Spot[], routes: Pt[][], lands: Land[], taken: Box[], pool:
       aboveLeft: { l: x - 13 - w, t: y + 2 - LINE, r: x - 13, b: y + 2 },
       below: { l: x - w / 2, t: y + ry, r: x + w / 2, b: y + ry + LINE },
       belowRight: { l: x + 12, t: y + ry - 2, r: x + 12 + w, b: y + ry - 2 + LINE },
+      belowLeft: { l: x - 12 - w, t: y + ry - 2, r: x - 12, b: y + ry - 2 + LINE },
     };
     let best = "right" as Place;
     let least = Infinity;
-    const order: Place[] = id === "gateway" ? ["above", "right"] : ["right", "below", "belowRight", "aboveLeft", "above", "left"];
+    const order: Place[] = id === "gateway" ? ["above", "right"] : ["right", "below", "belowRight", "aboveLeft", "above", "left", "belowLeft"];
     order.forEach((place, i) => {
       const b = at[place];
       const over = (pts: Pt[], by: number) => pts.reduce((c, p) => c + (p[0] > b.l - by && p[0] < b.r + by && p[1] > b.t - by && p[1] < b.b + by ? 1 : 0), 0);
       let bad = i * 0.5 + 3 * routes.reduce((c, r) => c + over(r, small ? 4 : 7), 0) + 2 * over(shore, small ? 8 : 26);
-      if (b.l < 8 || b.r > W - 5) bad += 200;
-      placed.forEach((o, k) => k !== taken.length + n && hits(o, b, 4) && (bad += 60));
+      if (b.l < 6 || b.r > W - 5) bad += 200;
+      // A name with a line or a shore through it cannot be read.
+      if ([...routes, shore].some((r) => over(r, 1))) bad += 200;
+      placed.forEach((o, k) => k !== taken.length + n && hits(o, b, 4) && (bad += 200));
       if (bad < least) [least, best] = [bad, place];
     });
     const b = at[best];
     placed.push(b);
     boxes.push(b);
-    const align = best === "left" || best === "aboveLeft" ? "end" : best === "below" ? "center" : "start";
+    const align = ["left", "aboveLeft", "belowLeft"].includes(best) ? "end" : best === "below" ? "center" : "start";
     return { id, x, y, text: { x: align === "end" ? b.r : align === "start" ? b.l : x, y: b.t, align } };
   });
   return { gauges, boxes };
@@ -167,21 +182,25 @@ interface Opening {
 
 function wideOpening({ W, fold, hero: h }: LandingBoxes): Opening {
   const snug = W < 1360;
+  const compact = !isWide();
   const tip = h.r + W * (snug ? 0.054 : 0.062);
   const u = (f: number) => tip + f * (W - tip);
   const v = (f: number) => h.t + f * (h.b - h.t);
   // A lower window draws the same river closer together.
   const q = Math.min(1.1, Math.max(0.77, fold / 900));
-  const ix = u(snug ? 0.47 : 0.5);
+  const k = compact ? 0.7 + (W - BESIDE) / 2400 : (snug ? 0.94 : 1) * Math.min(1, 0.3 + 0.7 * q);
+  // The longest name in the right channel has to fit. With less room the island stands as far right as it lets it.
+  const names = W - (compact ? 126 : 141);
+  const ix = compact ? names - 124 * k - 0.35 * (names - tip - 16 - 246 * k) : u(snug ? 0.47 : 0.5);
   const iy = fold * 0.475;
-  const k = (snug ? 0.94 : 1) * Math.min(1, 0.3 + 0.7 * q);
   const queue: Pt = [ix - 14, iy + 282 * q];
   const gate: Pt = [ix - 8, iy - 252 * q];
-  const model: Pt = [W * 0.37, h.b + (q < 0.95 ? 70 : 80) * q];
-  const worker: Pt = [tip + 28, h.b + 46 * q];
-  const east = ix + 124 * k + (W - ix - 124 * k) * (snug ? 0.24 : 0.3);
-  const west = (tip + 16 + ix - 122 * k) / 2 - (snug ? 26 : 34);
-  const hint: Hint = { x: gate[0] - 34, y: gate[1] - 56, align: "end" };
+  // Downstream of the queue, also in a high window, where the queue lies below the headland.
+  const worker: Pt = [tip + 28, Math.max(h.b + 46 * q, queue[1] + 28 * q)];
+  const model: Pt = [Math.min(W * 0.37, worker[0] - 150), Math.max(h.b + (q < 0.95 ? 70 : 80) * q, worker[1] + 24 * q)];
+  const east = compact ? names : Math.min(names, ix + 124 * k + (W - ix - 124 * k) * (snug ? 0.24 : 0.3));
+  const west = (tip + 16 + ix - 122 * k) / 2 - (compact ? 10 : snug ? 26 : 34);
+  const hint: Hint = compact ? { x: W - 24, y: queue[1] + 26, align: "end" } : { x: gate[0] - 34, y: gate[1] - 56, align: "end" };
   return {
     // It enters from the left edge, its cape beside the second sentence.
     headland: [
@@ -236,10 +255,10 @@ function wideOpening({ W, fold, hero: h }: LandingBoxes): Opening {
     west,
     east: east + 5,
     trunk: [[gate[0] - 10, 72], [gate[0] - 3, (72 + gate[1]) / 2], gate],
-    after: [queue, [queue[0] - 110, queue[1] + 34 * q], worker, [W * 0.46, h.b + 72 * q], model],
-    out: [model, [W * 0.25, h.b + 128 * q]],
+    after: [queue, [queue[0] - 110, queue[1] + 34 * q], worker, [Math.min(W * 0.46, (worker[0] + model[0]) / 2), model[1] - 6 * q], model],
+    out: [model, [W * 0.25, model[1] + 50 * q]],
     inflow: [0.3, 0.82, fold * 0.4],
-    first: { pad: 44, slope: 226 },
+    first: compact ? { pad: 60, slope: 50 } : { pad: 44, slope: 226 },
   };
 }
 
@@ -250,16 +269,16 @@ function tallOpening({ W, fold, hero: h }: LandingBoxes): Opening {
   const rim = Math.min(W - 16, h.r + 14);
   const small = W < 600;
   // On a phone the island lies to the left, so that the names in the right channel stand clear of it.
-  const ix = W * (small ? 0.385 : 0.5);
+  const ix = small ? Math.min(W * 0.385, W - 206) : W * 0.5;
   const iy = top + 262;
-  const k = small ? 0.88 : Math.min(1.16, 0.86 + (s - 1) * 0.6);
+  const k = small ? Math.min(0.88, W / 410) : Math.min(1.16, 0.86 + (s - 1) * 0.6);
   const lx = (ix - 94 * k) / 2;
-  const rx = small ? Math.min(ix + 94 * k + 32, W - 122) : (W + ix + 94 * k) / 2;
+  const rx = Math.min(small ? ix + 94 * k + 32 : (W + ix + 94 * k) / 2, W - 122);
   const gate: Pt = [ix + (small ? 24 : 14), top + 74];
   const queue: Pt = [ix, iy + 172];
   const worker: Pt = [W * 0.58, iy + 258];
   const model: Pt = [W * 0.3, iy + 316];
-  const hint: Hint = { x: W * 0.05, y: iy + 206, align: "start" };
+  const hint: Hint = { x: W * 0.05, y: iy + 248, align: "start" };
   return {
     headland: [
       [-90, h.t - 20],
@@ -316,6 +335,40 @@ function tallOpening({ W, fold, hero: h }: LandingBoxes): Opening {
   };
 }
 
+/* ---------- springs and locks ---------- */
+
+/** A spring runs down beside its name and joins the river going the river's way. */
+function brook(main: Route, [x, y]: Pt, n: number, wide: boolean): Route {
+  const near = main.pts.reduce((a, b) => (Math.abs(b[1] - y) < Math.abs(a[1] - y) ? b : a));
+  const fall = wide ? Math.min(170, 58 + Math.abs(near[0] - x) * 0.3) : 44;
+  const end = main.pts.reduce((a, b) => (Math.abs(b[1] - y - fall) < Math.abs(a[1] - y - fall) ? b : a));
+  const dx = end[0] - x;
+  const sway = (wide ? 9 : 3) * (n % 2 ? 1 : -1);
+  return route(
+    spline(
+      [
+        [x, y],
+        [x + dx * 0.05 + sway * 0.6, y + fall * 0.3],
+        [x + dx * 0.3 - sway * 0.4, y + fall * 0.56],
+        [x + dx * 0.66 + sway * 0.4, y + fall * 0.7],
+        [x + dx * 0.92, y + fall * 0.87],
+        end,
+      ],
+      false,
+    ),
+  );
+}
+
+function lock(main: Route, field: Field, W: number, [x, y]: Pt): Lock {
+  const shore = (by: number) => {
+    let at = x;
+    while (at > 0 && at < W && sample(field, field.dist, at, y) > 0) at += by;
+    return Math.min(W, Math.max(0, at));
+  };
+  // On a narrow page the left shore is the edge of the window: the post stands just inside it.
+  return { x, y, l: Math.max(isWide() ? 0 : 9, shore(-1)), r: shore(1), s: nearest(main, [x, y]) };
+}
+
 /* ---------- the page ---------- */
 
 interface Stop {
@@ -329,10 +382,12 @@ interface Stop {
 /** Where the page's line runs below the first screen: down the middle of the river, across it, and through every gauge a section has set. */
 function mainStops(m: LandingBoxes, shores: (y: number) => [number, number], field: Field, out: Pt[]): Stop[] {
   const { W, fold, foot, lands, straits } = m;
-  const wide = W >= WIDE;
+  const wide = isWide();
   const stops: Stop[] = [];
   const mid = (y: number, k = 0.5): Pt => {
     const [l, r] = shores(y);
+    // On a narrow page the line keeps to the margin, also between two lands, where the water is as wide as the page.
+    if (!wide && !l && r === W) return [W < 600 ? 23 : 38, y];
     return [l + (r - l) * k, y];
   };
   const add = (...pts: Pt[]) => stops.push(...pts.map((p) => ({ p })));
@@ -390,24 +445,26 @@ function mainStops(m: LandingBoxes, shores: (y: number) => [number, number], fie
 
 export function landingWorld(m: LandingBoxes, coarse = false): World {
   const { W, H, fold, keep, foot } = m;
-  const wide = W >= WIDE;
-  const o = wide ? wideOpening(m) : tallOpening(m);
+  const wide = isWide();
+  // Asked of the window, as isWide() is.
+  const beside = innerWidth >= BESIDE;
+  const o = beside ? wideOpening(m) : tallOpening(m);
   const h = m.hero;
   const banks = buildBanks({ W, H, top: fold, first: o.first, lands: m.lands, straits: m.straits, foot });
   const [ix, iy] = o.islandAt;
   const k = o.islandScale;
   const lands: Land[] = [
-    { coast: survey(spline(o.headland, true), wide ? 7 : 3.4, 1), psi: 0 },
+    { coast: survey(spline(o.headland, true), beside ? 7 : 3.4, 1), psi: 0 },
     {
       coast: survey(
         spline(
           o.island.map(([x, y]): Pt => [ix + x * k, iy + y * k]),
           true,
         ),
-        wide ? 5 : 3.4,
+        beside ? 5 : 3.4,
         5,
       ),
-      psi: wide ? 0.6 : 0.52,
+      psi: beside ? 0.6 : 0.52,
     },
     ...banks.lands,
   ];
@@ -417,7 +474,7 @@ export function landingWorld(m: LandingBoxes, coarse = false): World {
   const edge = (x: number, y: number) => {
     if (y <= 0) return c0 + ((c1 - c0) * Math.max(0, Math.min(W, x))) / W;
     if (y > fold * 0.96) return banks.edge(x, y);
-    if (x <= 0) return y < h.t ? Math.max(0, c0 * (1 - y / (h.t - (wide ? 30 : 0)))) : 0;
+    if (x <= 0) return y < h.t ? Math.max(0, c0 * (1 - y / (h.t - (beside ? 30 : 0)))) : 0;
     if (x >= W) return y < full ? c1 + ((1 - c1) * y) / full : 1;
     return x / W;
   };
@@ -438,18 +495,18 @@ export function landingWorld(m: LandingBoxes, coarse = false): World {
   const after = route(spline(o.after, false));
   const trunk = route(spline(o.trunk, false));
   const { pool, hint, hintBox } = o;
-  const poolBox = wide
+  const poolBox = beside
     ? { l: pool.x - pool.r - 6, t: pool.y - pool.r * 0.8 - 4, r: pool.x + pool.r + 6, b: pool.y + pool.r * 0.8 + 4 }
     : { l: pool.x - pool.r - 4, t: pool.y - pool.r, r: pool.x + pool.r + 4, b: pool.y + pool.r };
   const isle = { l: ix - 90 * k, t: iy - 90 * k, r: ix + 90 * k, b: iy + 124 * k };
   const { gauges, boxes } = letter(
     o.list,
-    [trunk.pts, left.pts, right.pts, after.pts, main.pts.slice(0, wide ? 120 : 60)],
+    [trunk.pts, left.pts, right.pts, after.pts, main.pts.slice(0, beside ? 120 : 60)],
     lands,
     [hintBox, isle],
     pool,
     W,
-    W < 600,
+    !wide,
   );
 
   /* ---------- how far the line has come for a reader who has scrolled so far ---------- */
@@ -475,10 +532,9 @@ export function landingWorld(m: LandingBoxes, coarse = false): World {
   marks.sort((a, b) => a[1] - b[1]).forEach(([y, s]) => pass(y, s));
   anchors.push([H - (wide ? fold * 0.1 : 120), main.total]);
 
-  const moored = m.moor === undefined ? undefined : main.pts.findIndex((p) => p[1] >= m.moor! && p[1] > fold);
-  const mooring = moored === undefined || moored < 0 ? undefined : pointAt(main, main.len[moored]);
+  const mooring = main.pts.find((p) => p[1] >= m.moor && p[1] > fold);
   const [r0, r1]: Pt[] = [
-    [-20, h.t - (wide ? 40 : 20)],
+    [-20, h.t - (beside ? 40 : 20)],
     [W + 20, full],
   ];
   const chart = drawChart({
@@ -514,5 +570,7 @@ export function landingWorld(m: LandingBoxes, coarse = false): World {
     stops: at,
     strait,
     mooring,
+    brooks: m.springs.map((p, i) => brook(main, p, i, wide)),
+    locks: m.locks.map((p) => lock(main, field, W, p)),
   };
 }

@@ -1,8 +1,9 @@
 import { useContext, useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { Link } from "react-router";
 import type { World } from "@/chart/landing";
 import { WaterContext } from "@/chart/water";
 import { Ring } from "@/components/Ring";
-import { HOPS, TOTAL_MS, WAIT, type Hop } from "@/content/request";
+import { ANSWER_MS, HOPS, TOTAL_MS, WAIT, type Hop } from "@/content/request";
 import { cn } from "@/lib/utils";
 
 /** Rows of the upright journey: seven steps, and the wait before the message is picked up. */
@@ -62,16 +63,24 @@ export function Journey({ strait }: { strait?: World["strait"] }) {
   return (
     <section
       ref={band}
-      className="pt-24 pr-5 pl-[2.9rem] sm:pl-20 wide:pt-32 wide:pr-0 wide:pl-[19vw]"
+      className="pt-24 pr-5 pl-[2.9rem] sm:pl-20 wide:pt-[17rem] wide:pr-0 wide:pl-[19vw]"
       style={{ "--now": -1 } as CSSProperties}
       aria-labelledby="journey-title"
     >
       <div data-land="right" className="land wide:pr-[5vw]">
-        <h2 id="journey-title" className="display text-[clamp(2rem,4.1vw,3.6rem)]">
-          One sample request, {TOTAL_MS} ms
+        <h2 id="journey-title" className="section-title">
+          One sample request and its email, {TOTAL_MS} ms
         </h2>
         <p className="mt-4 max-w-[38rem] text-[1.0625rem] leading-normal">
-          The river, pulled straight. Each service stands where the request reached it, and the bar shows how long its step took.
+          The river, pulled straight. Each step stands where the request reached it, and the bar shows how long it took. The caller has its answer after{" "}
+          {ANSWER_MS} ms, and the work behind it goes on. Agents, their tools and their model calls are steps too: here an agent in email-worker asks
+          gpt-4o-mini, with its tokens in and out.
+        </p>
+        <p className="mt-3 max-w-[38rem] text-[15px] leading-normal text-ink-2">
+          Services that send OpenTelemetry traces show all of this. For the others, Auxin matches their log lines.{" "}
+          <Link to="/docs/opentelemetry" className="link inline-block text-ink">
+            How to send traces
+          </Link>
         </p>
       </div>
       <div className="land relative mt-9 h-[594px] wide:mt-14 wide:h-[544px]">
@@ -85,7 +94,7 @@ export function Journey({ strait }: { strait?: World["strait"] }) {
           <div
             data-keep
             className="absolute inset-y-0 max-wide:hidden"
-            style={{ left: `${(88 / TOTAL_MS) * 100}%`, width: `${((WAIT.to - 88) / TOTAL_MS) * 100}%` }}
+            style={{ left: `${(WAIT.from / TOTAL_MS) * 100}%`, width: `${(WAIT.ms / TOTAL_MS) * 100}%` }}
           />
         </div>
         <div data-land="left" className="absolute top-[492px] bottom-0 left-0 max-wide:hidden wide:right-[calc(max(128px,9.5vw)+64px)]" aria-hidden />
@@ -146,6 +155,7 @@ function Straight({ j, reached, clock }: { j: Scale; reached: number; clock: Ref
               <span className="stands text-[15.5px]">{h.service}</span>
               <span className="text-[15px] text-ink-2">{h.did}</span>
               <span className="nums font-mono text-[13px]">{h.took} ms</span>
+              {h.tokens && <span className="nums font-mono text-[13px] text-ink-2">{h.tokens}</span>}
             </p>
             <Bar at={h.at} took={h.took} color={h.color} className="h-2" style={{ left: px(h.at), top: top(i) + 25, width: h.took * j.ms }} />
           </li>
@@ -170,13 +180,7 @@ function Straight({ j, reached, clock }: { j: Scale; reached: number; clock: Ref
           <span className="ml-2 text-[0.32em] tracking-[-0.02em]">ms</span>
         </p>
         <p className="moves mt-3 text-[16px] text-ink-2">
-          {!here
-            ? "The request comes in"
-            : reached > ROWS.length
-              ? "Request answered"
-              : here.wait
-                ? "The message waits in emails"
-                : `${here.service} ${here.did}`}
+          {!here ? "The request comes in" : reached > ROWS.length ? "All work done" : here.wait ? "The message waits in emails" : `${here.service} ${here.did}`}
         </p>
       </div>
     </>
@@ -230,7 +234,10 @@ function Upright({ j, reached }: { j: Scale; reached: number }) {
                   <span className="stands text-[15.5px]">{h.service}</span>
                   <span className="nums font-mono text-[13px]">{h.took} ms</span>
                 </p>
-                <p className="text-[14.5px] text-ink-2">{h.did}</p>
+                <p className="flex justify-between gap-3 text-[14.5px] text-ink-2">
+                  {h.did}
+                  {h.tokens && <span className="nums font-mono text-[13px]">{h.tokens}</span>}
+                </p>
                 <span className="absolute inset-x-0 top-[50px] h-px bg-paper-line" aria-hidden />
                 <Bar at={h.at} took={h.took} color={h.color} className="top-[47px] h-1.5" style={{ left: part(h.at), width: part(h.took) }} />
               </>
@@ -239,8 +246,8 @@ function Upright({ j, reached }: { j: Scale; reached: number }) {
         );
       })}
       <li className="absolute inset-x-0 flex items-baseline justify-between" style={{ top: 10 + ROWS.length * ROW - 11 }}>
-        <Gauge x={j.x} state={reached > ROWS.length ? "lit" : "still"} color="var(--color-ok)" />
-        <span className="stands text-[15.5px]">Request answered</span>
+        <Gauge x={j.x} state={reached > ROWS.length ? "lit" : "still"} color="var(--color-paper)" />
+        <span className="stands text-[15.5px]">All work done</span>
         <span className="nums font-mono text-[13px]">{TOTAL_MS} ms</span>
       </li>
     </ol>

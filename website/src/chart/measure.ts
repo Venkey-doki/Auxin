@@ -11,6 +11,7 @@
  *   data-land-narrow     What it is below 1200 px instead, if it must be named: "full" or "island". Without it "left" and "right" both
  *                        become one bank with the river in the left margin, as on the first screen of a phone.
  *   data-apart           Water between this land and the one above it. Without it, lands on the same side that follow each other are one bank.
+ *                        `data-apart="wide"` asks for it only from 1200 px on.
  *   data-way             A gauge on the line of the request: the line passes exactly through the middle of this element, in the order of the page,
  *                        and finds its own way between gauges by water. Use <Way> from components/Way.tsx, which also lights up as it is passed.
  *                        Set it on water: over land the line is drawn in ink.
@@ -27,7 +28,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import type { Box } from "./chart";
-import { WIDE, type LandBox, type Side } from "./banks";
+import { isWide, type LandBox, type Side } from "./banks";
 import type { Pt } from "./geo";
 
 export interface PageBoxes {
@@ -40,12 +41,16 @@ export interface PageBoxes {
   foot?: number;
 }
 
-/** Reads the marks of a page. `box` gives any element's box on it. */
+/** Reads the marks of a page. `box` gives any element's box on it, and `middle` the middle of that. */
 export function readPage(root: HTMLElement) {
   const o = root.getBoundingClientRect();
   const box = (n: Element): Box => {
     const r = n.getBoundingClientRect();
     return { l: r.left - o.left, t: r.top - o.top, r: r.right - o.left, b: r.bottom - o.top };
+  };
+  const middle = (n: Element): Pt => {
+    const b = box(n);
+    return [(b.l + b.r) / 2, (b.t + b.b) / 2];
   };
   // What a breakpoint hides has no box.
   const shown = (mark: string) => [...root.querySelectorAll(`[${mark}]`)].filter((n) => n.getClientRects().length > 0);
@@ -56,20 +61,17 @@ export function readPage(root: HTMLElement) {
     H: o.height,
     lands: shown("data-land").map((n) => ({
       ...box(n),
-      side: ((o.width < WIDE && n.getAttribute("data-land-narrow")) || n.getAttribute("data-land") || "right") as Side,
-      apart: n.hasAttribute("data-apart"),
+      side: ((!isWide() && n.getAttribute("data-land-narrow")) || n.getAttribute("data-land") || "right") as Side,
+      apart: n.hasAttribute("data-apart") && (n.getAttribute("data-apart") !== "wide" || isWide()),
     })),
     straits: shown("data-strait").map(box),
-    ways: gauges.map((n) => {
-      const b = box(n);
-      return [(b.l + b.r) / 2, (b.t + b.b) / 2];
-    }),
+    ways: gauges.map(middle),
     keep: shown("data-keep")
       .map(box)
       .filter((b) => b.r - b.l > 1),
     foot: foot && box(foot).t,
   };
-  return { page, gauges, box };
+  return { page, gauges, box, middle };
 }
 
 /** Which gauge stands where along the line, in px. */
@@ -102,7 +104,8 @@ export function useMeasured<T extends { stops: number[] }>(
     let rough = false;
     const measure = (coarse = false, refine = false) => {
       const read = readPage(el);
-      const k = JSON.stringify([read.page, innerHeight], (_, v) => (typeof v === "number" ? Math.round(v) : v));
+      // Only the straight river of a wide page is drawn for the height of the window. On a phone that changes with the browser's bar.
+      const k = JSON.stringify([read.page, isWide() && innerHeight], (_, v) => (typeof v === "number" ? Math.round(v) : v));
       if (k === key && !(refine && rough)) return;
       key = k;
       rough = coarse;

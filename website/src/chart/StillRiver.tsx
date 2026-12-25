@@ -1,24 +1,25 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useReducedMotion } from "motion/react";
-import type { Chart, Stream } from "./chart";
+import { Head } from "@/components/Head";
+import { shade, SHADES, type Chart, type Stream } from "./chart";
 import { Drawing } from "./Drawing";
-import { line, pointAt, type Pt } from "./geo";
+import { line, part, pointAt } from "./geo";
 import { Light } from "./Light";
 import type { Line } from "./page";
-import { reach, type Anchor, type Progress } from "./progress";
+import { chase, reach, type Anchor, type Progress } from "./progress";
 
 /** Still water: the current is only drawn, and nothing runs. Near the pointer the drawn lines catch some light. */
 export function StillRiver({ chart, line: way, anchors, progress }: { chart: Chart; line?: Line; anchors?: Anchor[]; progress?: Progress }) {
-  const drawing = useMemo(() => {
-    const shade = (q: number) => chart.streams.map((s) => stretches(s, q)).join("");
-    return (
+  const drawing = useMemo(
+    () => (
       <Drawing chart={chart} rim="none">
-        {[1, 2, 3, 4, 5].map((q) => (
-          <path key={q} d={shade(q)} fill="none" stroke="var(--color-fg)" strokeOpacity={0.036 * q} />
+        {Array.from({ length: SHADES }, (_, i) => i + 1).map((q) => (
+          <path key={q} d={chart.streams.map((s) => stretches(s, q)).join("")} fill="none" stroke="var(--color-fg)" strokeOpacity={shade(q)} />
         ))}
       </Drawing>
-    );
-  }, [chart]);
+    ),
+    [chart],
+  );
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
       {drawing}
@@ -62,15 +63,9 @@ function Trace({ chart, way, anchors, progress }: { chart: Chart; way: Line; anc
     const step = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
-      const left = reach(anchors, way.total, innerHeight) - come.current;
-      if (Math.abs(left) < 0.6) {
-        show(come.current + left);
-        raf = 0;
-        return;
-      }
-      const most = 4200 * dt;
-      show(come.current + Math.max(-most, Math.min(most, left * (1 - Math.exp(-dt * 7)))));
-      raf = requestAnimationFrame(step);
+      const target = reach(anchors, way.total, innerHeight);
+      show(chase(come.current, target, dt));
+      raf = come.current === target ? 0 : requestAnimationFrame(step);
     };
     const wake = () => {
       if (raf) return;
@@ -89,7 +84,6 @@ function Trace({ chart, way, anchors, progress }: { chart: Chart; way: Line; anc
   }, [way, anchors, progress, reduce]);
 
   const drawn = useMemo(() => {
-    const part = (from: number, to: number): Pt[] => [pointAt(way, from), ...way.pts.filter((_, i) => way.len[i] > from && way.len[i] < to), pointAt(way, to)];
     const traced = (d: string, from: number, to: number, ink: string) => (
       <path
         key={from}
@@ -114,8 +108,8 @@ function Trace({ chart, way, anchors, progress }: { chart: Chart; way: Line; anc
           .filter(([a, b]) => b - a > 1)
           .map(([a, b]) => (
             <g key={a}>
-              <path d={line(part(a, b))} stroke="var(--color-ink)" strokeOpacity={0.36} strokeWidth={1.25} />
-              {traced(line(part(a, b)), a, b, "var(--color-ink)")}
+              <path d={line(part(way, a, b))} stroke="var(--color-ink)" strokeOpacity={0.36} strokeWidth={1.25} />
+              {traced(line(part(way, a, b)), a, b, "var(--color-ink)")}
             </g>
           ))}
       </>
@@ -128,8 +122,7 @@ function Trace({ chart, way, anchors, progress }: { chart: Chart; way: Line; anc
       {drawn}
       {!reduce && (
         <g data-head="">
-          <circle r="8.5" fill="var(--color-rail)" />
-          <circle r="5.5" fill="var(--color-ok)" />
+          <Head />
         </g>
       )}
     </svg>

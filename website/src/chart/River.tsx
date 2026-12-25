@@ -11,37 +11,37 @@ export interface RiverHandle {
 }
 
 /** The chart under the landing page, and the moving water on a canvas above it. */
-export function River({ world, events, ref }: { world: World; events: Events; ref?: Ref<RiverHandle> }) {
+export function River({
+  world,
+  events,
+  lit,
+  gates,
+  ref,
+}: {
+  world: World;
+  events: Events;
+  /** The spring that is lit. */
+  lit: number;
+  /** How many lock gates stand open. */
+  gates: number;
+  ref?: Ref<RiverHandle>;
+}) {
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const engine = useRef<Engine>(null);
-  const arrived = useRef(false);
   const reduce = useReducedMotion() ?? false;
-  const tell = useEffectEvent(<K extends keyof Events>(name: K, ...args: Parameters<NonNullable<Events[K]>>) => {
-    if (name === "start") arrived.current = false;
-    if (name === "done") arrived.current = true;
-    (events[name] as ((...a: typeof args) => void) | undefined)?.(...args);
-  });
+  const standing = useEffectEvent(() => gates);
 
   useEffect(() => {
-    const e = new Engine(
-      canvas.current!,
-      host.current!.parentElement!,
-      world,
-      {
-        start: () => tell("start"),
-        pass: (id) => tell("pass", id),
-        wait: (w) => tell("wait", w),
-        time: (ms) => tell("time", ms),
-        done: () => tell("done"),
-        main: (s) => tell("main", s),
-      },
-      reduce,
-      arrived.current,
-    );
+    const before = engine.current;
+    const e = new Engine(canvas.current!, host.current!.parentElement!, world, events, reduce, before?.arrived, standing());
     engine.current = e;
+    // The land was drawn anew under a travelling request: it sets out again.
+    if (before?.underway) e.release();
     return () => e.destroy();
-  }, [world, reduce]);
+  }, [world, events, reduce]);
+  useEffect(() => engine.current!.gates(gates), [gates]);
+  useEffect(() => engine.current!.light(lit), [world, reduce, lit]);
   useImperativeHandle(ref, () => ({ release: (from) => engine.current?.release(from), drift: (from) => engine.current?.drift(from) }), []);
 
   const drawing = useMemo(

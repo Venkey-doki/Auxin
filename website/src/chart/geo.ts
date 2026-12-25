@@ -391,6 +391,12 @@ export function pointAt(r: Route, s: number): Pt {
   const f = r.len[j] > r.len[i] ? (c - r.len[i]) / (r.len[j] - r.len[i]) : 0;
   return [r.pts[i][0] + (r.pts[j][0] - r.pts[i][0]) * f, r.pts[i][1] + (r.pts[j][1] - r.pts[i][1]) * f];
 }
+/** The points of the route between two lengths, both ends included. */
+export const part = (r: Route, from: number, to: number): Pt[] => [
+  pointAt(r, from),
+  ...r.pts.filter((_, i) => r.len[i] > from && r.len[i] < to),
+  pointAt(r, to),
+];
 /** The length along the route at the point nearest to p. */
 export function nearest(r: Route, p: Pt) {
   let best = Infinity;

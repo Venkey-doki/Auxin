@@ -8,33 +8,49 @@ import { River, type RiverHandle } from "@/chart/River";
 import { WaterContext } from "@/chart/water";
 import { Footer } from "@/components/Footer";
 import { SiteNav } from "@/components/SiteNav";
+import { HEADS } from "@/content/heads";
 import { TOTAL_MS } from "@/content/request";
 import { AppSection, Mooring } from "@/landing/AppSection";
 import { Build } from "@/landing/Build";
+import { FlowRun } from "@/landing/FlowRun";
+import { Headwaters } from "@/landing/Headwaters";
 import { Hero } from "@/landing/Hero";
 import { HeroWater, useRequest } from "@/landing/HeroWater";
 import { Journey } from "@/landing/Journey";
+import { Gates, Locks } from "@/landing/Locks";
+import { Plain } from "@/landing/Plain";
 import { useDemo } from "@/landing/useDemo";
+import { useGroup } from "@/landing/useGroup";
 import { usePage } from "@/lib/usePage";
 
-function survey({ page, box }: ReturnType<typeof readPage>, root: HTMLElement, coarse: boolean) {
+function survey({ page, box, middle }: ReturnType<typeof readPage>, root: HTMLElement, coarse: boolean) {
   const at = (mark: string) => root.querySelector(`[${mark}]`)!;
   const moor = box(at("data-moor"));
-  return landingWorld({ ...page, foot: page.foot!, fold: box(at("data-fold")).b, hero: box(at("data-hero")), moor: moor.t + (moor.b - moor.t) * 0.47 }, coarse);
+  const points = (mark: string) => [...root.querySelectorAll(`[${mark}]`)].map(middle);
+  return landingWorld(
+    {
+      ...page,
+      foot: page.foot!,
+      fold: box(at("data-fold")).b,
+      hero: box(at("data-hero")),
+      moor: moor.t + (moor.b - moor.t) * 0.47,
+      springs: points("data-spring"),
+      locks: points("data-lock"),
+    },
+    coarse,
+  );
 }
 
 /**
  * The page measures its sections, draws the land round them and lets one request run from the first screen to the footer.
  *
- * To add a section, write it in src/landing and put it between the others in <main>. Mark its text with `data-land` and, if the request
- * should pass a point in it, set a <Way> there: the marks are explained at the top of src/chart/measure.ts. The river changes sides where
- * the land does: `right` until the Journey, `left` after it. A section that turns it back needs 300 px of water above it (its padding).
+ * Each section is a file in src/landing. Its text is marked with `data-land`, and where the request should pass a point there is a <Way>:
+ * the marks are explained at the top of src/chart/measure.ts. On a wide page the river changes sides where the land does, so a section
+ * whose land is on the other side than the one before needs about 270 px of water above it (its padding). Two marks belong to this page
+ * alone: `data-spring`, from which a brook runs down to the river (Headwaters), and `data-lock`, where a gate stands across it (Locks).
  */
 export function Landing() {
-  usePage(
-    "Auxin: run the whole stack, follow every request",
-    "Point Auxin at the folder that holds your repos. It finds the services, starts them in order, and shows where a request went and how long each step took.",
-  );
+  usePage(HEADS["/"].title, HEADS["/"].description);
   const root = useRef<HTMLDivElement>(null);
   const river = useRef<RiverHandle>(null);
   const reduce = useReducedMotion() ?? false;
@@ -43,6 +59,8 @@ export function Landing() {
   const [progress] = useState(makeProgress);
   const { events, ...request } = useRequest(progress);
   const demo = useDemo(reduce);
+  const group = useGroup(reduce);
+  const [lit, setLit] = useState(0);
   const [sent, setSent] = useState(false);
 
   // One request lets itself go, once, after the page has settled.
@@ -52,15 +70,6 @@ export function Landing() {
     const t = setTimeout(() => river.current?.release(), reduce ? 0 : 700);
     return () => clearTimeout(t);
   }, [ready, reduce]);
-
-  // When the land is drawn anew under a travelling request, it sets out again.
-  const travelling = useRef(false);
-  useEffect(() => {
-    travelling.current = request.phase === "travelling";
-  }, [request.phase]);
-  useEffect(() => {
-    if (travelling.current) river.current?.release();
-  }, [world]);
 
   const release = useCallback((from?: [number, number]) => {
     setSent(true);
@@ -75,7 +84,7 @@ export function Landing() {
     else river.current?.drift([x, y]);
   };
   const watch = () => {
-    document.getElementById("app")?.scrollIntoView({ behavior: reduce ? "auto" : "smooth" });
+    document.getElementById("app")!.scrollIntoView({ behavior: reduce ? "auto" : "smooth" });
     demo.tell("start");
   };
 
@@ -84,25 +93,31 @@ export function Landing() {
   return (
     <WaterContext value={water}>
       <div ref={root} data-water="" className="relative isolate overflow-clip" onClick={onWater}>
-        {world && <River ref={river} world={world} events={events} />}
+        {world && <River ref={river} world={world} events={events} lit={lit} gates={group.ready} />}
         <SiteNav />
         {/* Clicks go through to the water, except on land and on controls. */}
         <main id="main" tabIndex={-1} className="pointer-events-none relative z-10 [&_:is(.land,a,button,input,summary)]:pointer-events-auto">
           <Hero onWatch={watch} />
+          {/* Drawn over the whole page, but here in its reading order. */}
+          {world && <HeroWater hero={world.hero} request={request} reduce={reduce} onSend={() => release()} sent={sent} />}
           <AppSection demo={demo} />
+          {world?.mooring && <Mooring at={world.mooring} running={demo.running} />}
+          <Headwaters lit={lit} onLight={setLit} />
+          <Locks group={group} />
           <Journey strait={world?.strait} />
+          <FlowRun />
+          <Plain />
           <Build />
         </main>
         <Footer
           end={
             <>
-              <span className="moves text-[17px]">Request answered</span>
-              <span className="nums ml-2.5 font-mono text-[14px] text-fg-2">{TOTAL_MS} ms</span>
+              <span className="moves text-[17px]">All work done</span>
+              <span className="nums ml-2.5 font-mono text-[14px] text-fg-2">{TOTAL_MS} ms (sample)</span>
             </>
           }
         />
-        {world && <HeroWater hero={world.hero} request={request} reduce={reduce} onSend={() => release()} sent={sent} />}
-        {world?.mooring && <Mooring at={world.mooring} running={demo.running} />}
+        {world && <Gates locks={world.locks} group={group} />}
       </div>
     </WaterContext>
   );

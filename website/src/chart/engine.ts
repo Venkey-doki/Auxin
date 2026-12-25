@@ -1,19 +1,20 @@
 /** Draws what moves: the current, and the one request with the line it leaves. One canvas, always a little taller than the window. */
-import { HOPS, TOTAL_MS } from "../content/request";
-import { SHADES, type Stream } from "./chart";
+import { HOPS, TOTAL_MS, WAIT as QUEUED } from "../content/request";
+import { isWide } from "./banks";
+import { shade, SHADES, type Stream } from "./chart";
 import { indexAt, nearest, pointAt, route, sample, trace, waterWay, type Pt, type Route } from "./geo";
 import type { World } from "./landing";
-import { reach } from "./progress";
+import { chase, reach } from "./progress";
 
 export interface Events {
-  start?: () => void;
-  pass?: (id: string) => void;
-  wait?: (waiting: boolean) => void;
-  /** The time the request has reached, in its own ms. It only ever grows. */
-  time?: (ms: number) => void;
-  done?: () => void;
+  start: () => void;
+  pass: (id: string) => void;
+  wait: (waiting: boolean) => void;
+  /** The time the request has reached, in its own ms. It only ever grows within one request. */
+  time: (ms: number) => void;
+  done: () => void;
   /** How far the request has come on the page line, in px along the main route. */
-  main?: (s: number) => void;
+  main: (s: number) => void;
 }
 
 const MARGIN = 170;
@@ -28,10 +29,10 @@ const WAIT = 2;
 const OUT = 0.65;
 const CALL = 0.75;
 const WORK = 1.5;
-/** Where an answered request rests on the page line until the reader scrolls on. */
+/** Where a finished request rests on the page line until the reader scrolls on. */
 const REST = 64;
-/** A reader who scrolls on does not wait for the run. */
-const HURRY = 4;
+/** How much faster the run is for a reader who scrolls on. Once its queue is out of sight, it is over. */
+const HURRY = 6;
 
 interface Run {
   /** Where the water was touched. */
@@ -59,6 +60,8 @@ export class Engine {
   private vh = 0;
   private dpr = 1;
   private pointer = { x: -999, y: -999, tx: -999, ty: -999, force: 0, on: false };
+  /** A request was let go and is still in the first screen. */
+  underway = false;
   /** There is one request. The one it replaced only fades. */
   private run?: Run;
   private gone: Gone[] = [];
@@ -66,9 +69,12 @@ export class Engine {
   private sMain = 0;
   /** How far an earlier request had drawn the page line. */
   private drawn = 0;
-  private ran = false;
   private marks: Record<string, number> = {};
   private timers: number[] = [];
+  /** The spring that is lit, and since when. */
+  private lit = { i: -1, since: 0 };
+  /** How many lock gates stand open, and how much of the water below each one runs. */
+  private runs: number[];
   private seen?: { lo: number; list: { s: Stream; from: number; to: number }[] };
 
   constructor(
@@ -78,9 +84,11 @@ export class Engine {
     private on: Events,
     private reduce: boolean,
     /** The request has been through the first screen and is on the page line. */
-    private arrived = false,
+    public arrived = false,
+    private open = Infinity,
   ) {
     this.ctx = canvas.getContext("2d")!;
+    this.runs = world.locks.map((_, i) => (i < open ? 1 : 0));
     const { gauges, left, right, after } = world.hero;
     for (const [r, ids] of [
       [left, ["auth"]],
@@ -100,7 +108,7 @@ export class Engine {
       host.addEventListener("pointermove", this.move);
       host.addEventListener("pointerleave", this.leave);
     }
-    this.on.main?.(this.sMain);
+    this.on.main(this.sMain);
     this.wake();
   }
 
@@ -117,17 +125,15 @@ export class Engine {
 
   /** Let a request go: at a point on the water, or at the head of the river. */
   release(from?: Pt) {
-    const first = !this.ran && !from;
-    this.ran = true;
-    this.on.start?.();
-    if (this.reduce) return this.tell(first);
-    // The page was opened further down: the request has already been through here.
-    if (first && this.targetMain() > 1) return this.settle();
+    this.on.start();
+    this.underway = true;
+    // Without movement the first one is there at once.
+    if (this.reduce) return this.arrived ? this.tell() : this.settle();
     if (this.run) this.gone.push({ run: this.run, since: this.clock });
     this.drawn = Math.max(this.drawn, this.sMain);
     this.sMain = 0;
     this.arrived = false;
-    this.on.main?.(0);
+    this.on.main(0);
     const approach = (from && this.approach(from)) ?? this.world.hero.trunk;
     this.run = this.plan(approach, from ?? approach.pts[0]);
     this.wake();
@@ -139,6 +145,20 @@ export class Engine {
     const { field, W, H } = this.world;
     const pts = trace(field, W, H, from, sample(field, field.psi, ...from), 90);
     if (pts.length > 2) this.drifts.push({ way: route(pts), t: 0 });
+  }
+
+  /** Light one spring's way down to the river. */
+  light(i: number) {
+    if (i === this.lit.i) return;
+    this.lit = { i, since: this.clock };
+    if (this.reduce) this.draw();
+  }
+  /** The first `n` gates stand open. The request waits at the next one, and below it nothing runs. */
+  gates(n: number) {
+    this.open = n;
+    if (!this.reduce) return;
+    if (this.arrived) this.on.main((this.sMain = this.targetMain()));
+    this.draw();
   }
 
   /** From where the water was touched to the gateway: over water only, round the island by the nearer channel. */
@@ -162,7 +182,7 @@ export class Engine {
     const worker = out + OUT;
     const model = worker + CALL;
     const end = model + WORK;
-    const pass = (id: string) => () => this.on.pass?.(id);
+    const pass = (id: string) => () => this.on.pass(id);
     const round = ["auth", "orders", "redis"].map((id) => [A + ROUND * this.marks[id], id] as const).sort((a, b) => a[0] - b[0]);
     return {
       touch,
@@ -173,16 +193,17 @@ export class Engine {
         [A, pass("gateway")],
         ...round.map(([t, id]): [number, () => void] => [t, pass(id)]),
         [pool, pass("queue")],
-        [pool, () => this.on.wait?.(true)],
-        [out, () => this.on.wait?.(false)],
+        [pool, () => this.on.wait(true)],
+        [out, () => this.on.wait(false)],
         [worker, pass("worker")],
         [model, pass("model")],
         [
           end,
           () => {
             this.arrived = true;
+            this.underway = false;
             this.run = undefined;
-            this.on.done?.();
+            this.on.done();
           },
         ],
       ],
@@ -190,7 +211,7 @@ export class Engine {
         [A, 0],
         ...round.map(([t, id]): [number, number] => [t, at(id)]),
         [pool, at("queue")],
-        [pool + 0.04, at("queue") + 3],
+        [pool + 0.04, QUEUED.from],
         [out, at("worker")],
         [worker, at("worker")],
         [model, at("model")],
@@ -201,27 +222,25 @@ export class Engine {
 
   /** Everything lit, the time told, the request on its way down the page. */
   private settle() {
-    HOPS.forEach((h) => this.on.pass?.(h.id));
-    this.on.time?.(TOTAL_MS);
+    HOPS.forEach((h) => this.on.pass(h.id));
     this.arrived = true;
+    this.underway = false;
     this.sMain = Math.max(REST, this.targetMain());
-    this.on.main?.(this.sMain);
-    this.on.done?.();
+    this.on.main(this.sMain);
+    this.on.done();
     this.draw();
   }
 
   /** Without movement: the readings go out, and come back one after another. */
-  private tell(first: boolean) {
-    if (first) return this.settle();
+  private tell() {
     this.timers.forEach(clearTimeout);
     this.arrived = false;
-    this.on.time?.(0);
     this.draw();
     this.timers = HOPS.map((h, i) =>
       window.setTimeout(
         () => {
-          this.on.pass?.(h.id);
-          this.on.time?.(h.at);
+          this.on.pass(h.id);
+          this.on.time(h.at);
         },
         120 * (i + 1),
       ),
@@ -276,8 +295,10 @@ export class Engine {
 
   private targetMain() {
     const { anchors, main } = this.world;
-    if (this.reduce) return main.total;
-    return scrollY < 40 ? 0 : reach(anchors, main.total, this.vh);
+    const shut = this.world.locks[this.open];
+    const most = shut ? shut.s - (isWide() ? 54 : 27) : main.total;
+    if (this.reduce) return most;
+    return scrollY < 40 ? 0 : Math.min(most, reach(anchors, main.total, this.vh));
   }
 
   private step(dt: number) {
@@ -290,24 +311,24 @@ export class Engine {
     const before = this.sMain;
     const run = this.run;
     if (run) {
-      run.t += dt * (this.targetMain() > 1 ? HURRY : 1);
+      if (scrollY > this.world.hero.pool.y) run.t = Infinity;
+      else run.t += dt * (this.targetMain() > 1 ? HURRY : 1);
       const k = run.clock.findIndex(([t]) => t > run.t);
       if (k > 0) {
         const [[t0, m0], [t1, m1]] = [run.clock[k - 1], run.clock[k]];
-        this.on.time?.(m0 + ((m1 - m0) * (run.t - t0)) / (t1 - t0));
-      } else if (k < 0) this.on.time?.(TOTAL_MS);
+        this.on.time(m0 + ((m1 - m0) * (run.t - t0)) / (t1 - t0));
+      }
       while (run.cues.length && run.cues[0][0] <= run.t) run.cues.shift()![1]();
       // While the model answers, the request moves on to the page line.
       const w = Math.min(1, (run.t - this.lineAt(run)) / WORK);
       if (w > 0) this.sMain = REST * (1 - (1 - w) ** 2);
     } else if (this.arrived) {
-      const go = (Math.max(REST, this.targetMain()) - this.sMain) * (1 - Math.exp(-dt * 7));
-      const most = 4200 * dt;
-      this.sMain += Math.max(-most, Math.min(most, go));
+      this.sMain = chase(this.sMain, Math.max(REST, this.targetMain()), dt);
       if (this.sMain >= this.drawn) this.drawn = 0;
     }
-    if (Math.abs(before - this.sMain) > 0.2) this.on.main?.(this.sMain);
+    if (before !== this.sMain) this.on.main(this.sMain);
 
+    this.runs = this.runs.map((r, i) => (i < this.open ? Math.min(1, r + dt / 1.1) : Math.max(0, r - dt / 0.5)));
     this.gone = this.gone.filter((g) => this.clock - g.since < 0.25);
     this.drifts.forEach((d) => (d.t += dt));
     this.drifts = this.drifts.filter((d) => d.t * 235 < d.way.total);
@@ -326,6 +347,7 @@ export class Engine {
     ctx.lineJoin = "round";
     this.currents(h);
     if (this.top < world.hero.bottom) this.request();
+    this.brooks(h);
     this.pageLine();
     for (const { way, t } of this.drifts) {
       const s = t * 235;
@@ -393,13 +415,21 @@ export class Engine {
           } else pen = false;
         }
       }
-      ctx.strokeStyle = `rgba(${CHALK},${0.036 * q})`;
+      ctx.strokeStyle = `rgba(${CHALK},${shade(q)})`;
       ctx.stroke();
     }
     if (this.reduce) return;
     // Streaks: the same lines, a stretch at a time, carried downstream.
     const GAP = 74;
     const t = this.clock * 9.5;
+    // Below a closed gate the water stands still, and when it opens the lines begin to run one after another.
+    const { locks } = this.world;
+    const [first, last] = [locks[0]?.y ?? Infinity, (locks.at(-1)?.y ?? 0) + 200];
+    const still = (y: number, phase: number) => {
+      if (y < first || y > last || this.runs.every((r) => r === 1)) return false;
+      const k = locks.findLastIndex((l) => l.y <= y);
+      return this.runs[k] <= phase - Math.max(0, (y - last + 140) / 140);
+    };
     for (let part = 0; part < 3; part++) {
       ctx.beginPath();
       for (const { s, from, to } of list) {
@@ -410,7 +440,7 @@ export class Engine {
           for (let k = 0; k <= 8; k++) {
             const f = tail + k;
             const i = Math.floor(f);
-            if (i < 0 || i + 1 >= s.n || s.a[i] < 3 || s.y[i] < lo || s.y[i] > hi) {
+            if (i < 0 || i + 1 >= s.n || s.a[i] < 3 || s.y[i] < lo || s.y[i] > hi || still(s.y[i], s.phase)) {
               pen = false;
               continue;
             }
@@ -478,10 +508,27 @@ export class Engine {
     ctx.globalAlpha = 1;
   }
 
+  /** The springs' water: thin, always running, and one of them lit as far as the river. */
+  private brooks(h: number) {
+    const { clock, lit, top } = this;
+    this.world.brooks.forEach((r, i) => {
+      const [y0, y1] = [r.pts[0][1], r.pts[r.pts.length - 1][1]];
+      if (y1 < top - 60 || y0 > top + h + 60) return;
+      this.ink(r, 0, r.total, 0.42, 1.25);
+      if (!this.reduce) for (let s = (clock * 46 + i * 37) % 88; s < r.total + 16; s += 88) this.ink(r, s - 16, s, 0.55, 1.5);
+      if (i !== lit.i) return;
+      const k = this.reduce ? 1 : Math.min(1, (clock - lit.since) / 0.65);
+      const s = r.total * (1 - (1 - k) ** 3);
+      this.ink(r, 0, s, 1, 2.5);
+      const after = (clock - lit.since - 0.4) / 0.8;
+      if (!this.reduce && after > 0 && after < 1) this.ripple(r.pts[r.pts.length - 1], after);
+    });
+  }
+
   private pageLine() {
     const { sMain: s, drawn } = this;
     const m = this.world.main;
-    if (this.reduce) return this.ink(m, 0, m.total, 0.9, 1.75);
+    if (this.reduce) return this.ink(m, 0, this.targetMain(), 0.9, 1.75);
     if (drawn > s) this.ink(m, s, drawn, 0.5, 1.5);
     if (s < 1) return;
     this.ink(m, 0, s, 0.9, 1.75);

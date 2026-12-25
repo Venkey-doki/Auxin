@@ -31,9 +31,11 @@ export interface Chart {
 export type Inflow = [x: number, y: number, level: number][];
 
 export const SHADES = 5;
+/** How visible the hairlines of a step are. */
+export const shade = (step: number) => 0.036 * step;
 const LEVELS = 88;
 
-export interface Surveyed {
+interface Surveyed {
   W: number;
   H: number;
   lands: Land[];
