@@ -35,31 +35,64 @@ const SERVICES: DetectedService[] = [
   svc("web-console", "node", "Vite", "npm run dev"),
 ];
 
+const green = (text: string) => `\u001b[32m${text}\u001b[39m`;
+const yellow = (text: string) => `\u001b[33m${text}\u001b[39m`;
+const express = (text: string) => `${green("info")}: ${text}`;
+const nest = (part: string, text: string) => `${green("[Nest] 48211  -")} ${yellow(`[${part}]`)} ${text}`;
+const uvicorn = (text: string, level = "INFO:    ") => `${level === "WARNING: " ? yellow(level) : green(level)} ${text}`;
+
 const SCRIPTS: Record<string, { port: number; lines: string[]; crash?: boolean }> = {
   "api-gateway": {
     port: 4000,
     lines: [
+      "> api-gateway@2.3.0 dev",
+      "> nodemon src/index.js",
       "[nodemon] 3.1.4",
       "[nodemon] watching path(s): src/**/*",
-      "\u001b[32minfo\u001b[39m: Connected to Redis at 127.0.0.1:6379",
-      "\u001b[32minfo\u001b[39m: Gateway listening on http://localhost:4000",
+      "[nodemon] starting `node src/index.js`",
+      express("Loaded 14 variables from .env"),
+      express("Connected to Postgres, database shop"),
+      express("Connected to Redis at 127.0.0.1:6379"),
+      express("Queue invoices is ready"),
+      express("Route POST /orders"),
+      express("Route GET /orders/:id"),
+      express("Route POST /login"),
+      express("Gateway listening on http://localhost:4000"),
     ],
   },
   "auth-service": {
     port: 3001,
     lines: [
-      "\u001b[32m[Nest] 48211  - \u001b[39mStarting Nest application...",
-      "\u001b[32m[Nest] 48211  - \u001b[39m\u001b[33m[InstanceLoader]\u001b[39m AuthModule dependencies initialized",
-      "\u001b[32m[Nest] 48211  - \u001b[39mNest application successfully started on port 3001",
+      "> auth-service@1.8.2 start:dev",
+      "> nest start --watch",
+      "Found 0 errors. Watching for file changes.",
+      nest("NestFactory", "Starting Nest app"),
+      nest("Loader", "ConfigModule ready"),
+      nest("Loader", "RedisModule ready"),
+      nest("Loader", "SessionModule ready"),
+      nest("Loader", "AuthModule ready"),
+      nest("Router", "POST /login"),
+      nest("Router", "GET /session"),
+      nest("Redis", "Connected on 6379"),
+      nest("Nest", "successfully started"),
+      nest("Nest", "listening on port 3001"),
     ],
   },
   "billing-worker": {
     port: 8081,
     lines: [
-      "INFO:     Started server process [48302]",
-      "INFO:     Waiting for application startup.",
-      "INFO:     Application startup complete.",
-      "INFO:     Uvicorn running on http://0.0.0.0:8081 (Press CTRL+C to quit)",
+      uvicorn("Will watch for changes in ./billing"),
+      uvicorn("Started reloader process [48300]"),
+      uvicorn("Started server process [48302]"),
+      uvicorn("Waiting for application startup."),
+      uvicorn("Settings read from .env"),
+      uvicorn("Connected to Postgres"),
+      uvicorn("Connected to Redis"),
+      uvicorn("Stripe client in test mode"),
+      uvicorn("Migrations are up to date"),
+      uvicorn("Reading the queue invoices"),
+      uvicorn("Application startup complete."),
+      uvicorn("Uvicorn running on port 8081"),
     ],
   },
   "queue-router": {
@@ -76,12 +109,57 @@ const SCRIPTS: Record<string, { port: number; lines: string[]; crash?: boolean }
 };
 
 const live = new Map<string, number>();
+/** When each was started. */
+const since = new Map<string, number>();
 /** Those started with "Show steps while they run" on. */
 const helped = new Set<string>();
 let pid = 48000;
+/** Between two lines of a start, in ms. */
+const STEP = 200;
 
 function log(id: string, text: string, stream = "stdout") {
   void emit("auxin://logs", [{ id, stream, text, ts: Date.now() }]);
+}
+
+type Line = [ms: number, service: string, text: string];
+
+/** What the sample services log by themselves, so that a log has something to read: one visit to the shop after the other. */
+function visit(n: number): Line[] {
+  const req = `req=${hex(4)}`;
+  const order = 1041 + Math.ceil(n / 4);
+  const signIn: Line[] = [
+    [0, "api-gateway", express(`POST /login ${req}`)],
+    [40, "auth-service", nest("Auth", `password ok ${req}`)],
+    [60, "auth-service", nest("Session", `saved for 30 min`)],
+    [90, "api-gateway", express(`POST /login 200 88ms ${req}`)],
+  ];
+  const buy: Line[] = [
+    [0, "api-gateway", express(`POST /orders ${req}`)],
+    [40, "auth-service", nest("Auth", `token ok ${req}`)],
+    [90, "api-gateway", express(`order ${order} saved, 2 items`)],
+    [120, "api-gateway", express(`invoice for ${order} queued`)],
+    [138, "api-gateway", express(`POST /orders 202 138ms ${req}`)],
+    [420, "billing-worker", uvicorn(`invoice for order ${order} picked up`)],
+    ...(n % 8 === 2 ? [[1500, "billing-worker", uvicorn("Stripe is slow, still waiting (1s)", "WARNING: ")] satisfies Line] : []),
+    [1900, "billing-worker", uvicorn(`card charged for order ${order}`)],
+    [1990, "billing-worker", uvicorn(`order ${order} marked as paid`)],
+  ];
+  const look: Line[] = [
+    [0, "api-gateway", express(`GET /orders/${order} ${req}`)],
+    [30, "auth-service", nest("Auth", `token ok ${req}`)],
+    [52, "api-gateway", express(`GET /orders/${order} 200 52ms`)],
+  ];
+  return [signIn, buy, look, look][(n - 1) % 4];
+}
+let visits = 0;
+let shop: ReturnType<typeof setInterval> | undefined;
+function openShop() {
+  shop ??= setInterval(() => {
+    // Nobody gets in without the gateway.
+    const gateway = `${ROOT}/api-gateway`;
+    if (!live.has(gateway) || Date.now() - since.get(gateway)! < 4000) return;
+    for (const [ms, name, text] of visit(++visits)) setTimeout(() => live.has(`${ROOT}/${name}`) && log(`${ROOT}/${name}`, text), ms);
+  }, 2400);
 }
 
 function startFake(id: string, command: string) {
@@ -92,9 +170,11 @@ function startFake(id: string, command: string) {
   };
   const p = ++pid;
   live.set(id, p);
+  since.set(id, Date.now());
+  openShop();
   void emit("auxin://status", { id, status: "running", pid: p, code: null, ts: Date.now() });
   log(id, `$ ${command}`, "system");
-  script.lines.forEach((l, i) => setTimeout(() => live.get(id) === p && log(id, l, /error|at /i.test(l) ? "stderr" : "stdout"), 300 + i * 450));
+  script.lines.forEach((l, i) => setTimeout(() => live.get(id) === p && log(id, l, /^Error|^ +at /.test(l) ? "stderr" : "stdout"), 300 + i * STEP));
   if (script.crash) {
     setTimeout(
       () => {
@@ -103,10 +183,9 @@ function startFake(id: string, command: string) {
         log(id, "Process exited with code 1", "system");
         void emit("auxin://status", { id, status: "crashed", pid: null, code: 1, ts: Date.now() });
       },
-      300 + script.lines.length * 450,
+      300 + script.lines.length * STEP,
     );
   } else {
-    // Chatter, so the follow-tail and merged views have something to show.
     const tick = setInterval(
       () => {
         if (live.get(id) !== p) return clearInterval(tick);
@@ -124,7 +203,7 @@ function startFake(id: string, command: string) {
         };
         if (SERVICES.some((s) => s.name === name && s.otel)) record(health, hex(32), null, Date.now());
       },
-      1800 + Math.random() * 1500,
+      9000 + Math.random() * 4000,
     );
   }
 }
@@ -440,18 +519,6 @@ const placeOrder = (rid: string): Work => ({
           stripe("billing-worker", 450, 1860),
           ...Array.from({ length: 40 }, (_, i) => redis("billing-worker", 1900 + i * 2, `LPUSH ledger:${i} [1 other arguments]`)),
           postgres("billing-worker", 2050, 2093, "UPDATE orders SET paid = true WHERE id = $1"),
-          send("billing-worker", 2110, "emails", [
-            {
-              service: "auth-service",
-              kind: "consumer",
-              name: "emails process",
-              from: 3300,
-              to: 4700,
-              reads: true,
-              says: "sending the receipt for order 8f2c1e",
-              attributes: { "messaging.system": "aws_sqs", "messaging.destination.name": "emails", "messaging.operation.type": "process" },
-            },
-          ]),
         ],
       },
     ]),
@@ -649,7 +716,12 @@ export function installMockBackend() {
         id: "w1",
         root: ROOT,
         name: "code",
-        overrides: {},
+        // Colours: the website shows the same services in the same ones (website/src/content/request.ts).
+        overrides: {
+          [`${ROOT}/api-gateway`]: { color: 0, live: true },
+          [`${ROOT}/auth-service`]: { color: 2, live: true },
+          [`${ROOT}/billing-worker`]: { color: 3, live: true },
+        },
         manual: [],
         hidden: [],
         groups: [{ id: "g1", name: "Backend core", serviceIds: [`${ROOT}/api-gateway`, `${ROOT}/auth-service`, `${ROOT}/billing-worker`], layout: "columns" }],

@@ -1,14 +1,14 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { Play, Square } from "lucide-react";
+import { Play, Rows3, Square, Waypoints } from "lucide-react";
 import type { Pt } from "@/chart/geo";
 import { Ring } from "@/components/Ring";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
-import type { Demo } from "./useDemo";
+import type { Demo, DemoState } from "./useDemo";
 
-/** The real app, live, on its sample services. */
+/** The app's own window, live. What runs in it is made up (src/dev/mockBackend.ts in the app's folder). */
 export function AppSection({ demo }: { demo: Demo }) {
-  const { running, tell, view, frame, settled } = demo;
+  const { state, following, tell, view, frame, open } = demo;
+  const stopped = state === "stopped";
   return (
     <section
       id="app"
@@ -18,21 +18,38 @@ export function AppSection({ demo }: { demo: Demo }) {
       <div data-land="right" data-moor="" className="land">
         <div className="flex flex-wrap items-end justify-between gap-x-10 gap-y-5">
           <div>
-            <h2 id="app-title" className="display max-w-[17ch] text-[clamp(2rem,4.1vw,3.6rem)]">
-              This is the real app, on sample services
+            <h2 id="app-title" tabIndex={-1} className="section-title max-w-[17ch]">
+              The app's real window, on simulated services
             </h2>
-            <p className="mt-4 max-w-[34rem] text-[1.0625rem] leading-normal">Start the stack and read every log side by side. Nothing here is a video.</p>
+            <p className="mt-4 max-w-[34rem] text-[1.0625rem] leading-normal">
+              Start the stack and read every log side by side, or follow one order through every service it passes. The window is the real one; the services,
+              their logs and the order are made up.
+            </p>
           </div>
-          <Button
-            onClick={() => tell(running ? "stop" : "start")}
-            className="stands h-12 gap-2.5 rounded-[4px] bg-ink px-5 text-[1rem] text-paper hover:bg-surface-3"
-          >
-            {running ? <Square className="fill-current" /> : <Play className="fill-current" />}
-            {running ? "Stop the stack" : "Start the stack"}
-          </Button>
+          <div className="flex flex-wrap gap-3">
+            <Button variant="ink" size="page" onClick={() => tell(stopped ? "start" : "stop")}>
+              {stopped ? <Play className="fill-current" /> : <Square className="fill-current" />}
+              {stopped ? "Start the stack" : "Stop the stack"}
+            </Button>
+            <Button variant="inkOutline" size="page" onClick={() => tell(following ? "logs" : "follow")}>
+              {following ? <Rows3 /> : <Waypoints />}
+              {following ? "Back to the logs" : "Follow a request"}
+            </Button>
+          </div>
         </div>
-        <div ref={view} className="mt-8">
-          <AppFrame frame={frame} settled={settled} />
+        <div ref={view} className="relative mt-8 scroll-mb-6">
+          <a
+            href="#find-title"
+            onClick={(e) => {
+              // The address stays as it is: only the keyboard moves on.
+              e.preventDefault();
+              document.getElementById("find-title")!.focus();
+            }}
+            className="stands sr-only rounded-[3px] bg-paper text-ink outline-offset-[-5px]! focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-10 focus:px-5 focus:py-2"
+          >
+            Skip the app
+          </a>
+          <AppFrame frame={frame} open={open} />
         </div>
       </div>
     </section>
@@ -40,13 +57,18 @@ export function AppSection({ demo }: { demo: Demo }) {
 }
 
 /** Auxin itself, moored to the page's line beside its window. */
-export function Mooring({ at, running }: { at: Pt; running: boolean }) {
+export function Mooring({ at, state }: { at: Pt; state: DemoState }) {
   return (
     <div className="water pointer-events-none absolute z-10 hidden wide:block" style={{ left: at[0], top: at[1] }}>
-      <Ring state={running ? "lit" : "still"} color="var(--color-ok)" hit={running ? 1 : 0} className="absolute -top-[30px] -left-[30px]" />
+      <Ring
+        state={({ stopped: "still", starting: "waiting", running: "lit" } as const)[state]}
+        color="var(--color-ok)"
+        hit={state === "running" ? 1 : 0}
+        className="absolute -top-[30px] -left-[30px]"
+      />
       <p className="stands absolute -top-[18px] left-[16px] text-[14px] leading-[1.25]">
         Auxin, <br />
-        {running ? "running" : "stopped"}
+        {state}
       </p>
     </div>
   );
@@ -54,7 +76,7 @@ export function Mooring({ at, running }: { at: Pt; running: boolean }) {
 
 /** The app needs 420 px. On a phone it is drawn at that width and made smaller, instead of being cut. */
 const APP_WIDTH = 420;
-function AppFrame({ frame, settled }: Pick<Demo, "frame" | "settled">) {
+function AppFrame({ frame, open }: Pick<Demo, "frame" | "open">) {
   const box = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
   useLayoutEffect(() => {
@@ -65,13 +87,12 @@ function AppFrame({ frame, settled }: Pick<Demo, "frame" | "settled">) {
     return () => ro.disconnect();
   }, []);
   return (
-    <div ref={box} className="h-[440px] overflow-hidden rounded-[8px] bg-bg sm:h-[560px] wide:h-[620px]">
+    <div ref={box} className="h-[440px] overflow-hidden rounded-[8px] bg-bg sm:h-[500px] wide:h-[580px]">
       <iframe
         ref={frame}
-        src="/demo/index.html?embed"
-        title="Auxin, running on sample services"
-        inert={!settled}
-        className={cn("block origin-top-left", !settled && "pointer-events-none invisible fixed top-0 left-0")}
+        src={open ? "/demo/index.html?embed" : undefined}
+        title="Auxin's window, on simulated services"
+        className="block origin-top-left"
         style={{ width: scale < 1 ? APP_WIDTH : "100%", height: `${100 / scale}%`, transform: scale < 1 ? `scale(${scale})` : undefined }}
       />
     </div>

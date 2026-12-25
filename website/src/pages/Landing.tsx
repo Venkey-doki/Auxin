@@ -85,6 +85,8 @@ export function Landing() {
   };
   const watch = () => {
     document.getElementById("app")!.scrollIntoView({ behavior: reduce ? "auto" : "smooth" });
+    // The keyboard goes along, or the next Tab would lead back up here.
+    document.getElementById("app-title")!.focus({ preventScroll: true });
     demo.tell("start");
   };
 
@@ -101,7 +103,7 @@ export function Landing() {
           {/* Drawn over the whole page, but here in its reading order. */}
           {world && <HeroWater hero={world.hero} request={request} reduce={reduce} onSend={() => release()} sent={sent} />}
           <AppSection demo={demo} />
-          {world?.mooring && <Mooring at={world.mooring} running={demo.running} />}
+          {world?.mooring && <Mooring at={world.mooring} state={demo.state} />}
           <Headwaters lit={lit} onLight={setLit} />
           <Locks group={group} />
           <Journey strait={world?.strait} />
