@@ -4,6 +4,8 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // "@/" stands for src/, as tsconfig.json says.
+  resolve: { tsconfigPaths: true },
   server: {
     port: 1430,
     strictPort: true,
