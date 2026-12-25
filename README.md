@@ -77,7 +77,7 @@ AUXIN_SCAN_ROOT=~/code cargo test --manifest-path src-tauri/Cargo.toml scan_prin
 - `src/map/`, `src/traces/`: the Map and Traces screens
 - `src/state/logs.ts`: per-service ring buffers (10k lines each), kept outside React state
 - `src/components/`: UI (Tailwind v4; design tokens live in `src/theme.css`)
-- `website/`: the public website, a Vite app of its own; `src/lib/features.ts` there lists what Auxin does
+- `website/`: the public website, a Vite app of its own (`npm run dev` there; the live demo in it needs `npm run build:demo` here first). `src/content/` has its texts: the docs, the examples and the developer's details. `src/lib/features.ts` lists what Auxin does, and `src/chart/` draws the river behind the pages
 
 Tests: `npm test` (Vitest: curl import, variables, checks, tracing, the runner against a fake HTTP layer), `cargo test --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=1` and `cargo test --manifest-path cli/Cargo.toml`.
 
