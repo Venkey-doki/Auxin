@@ -1,4 +1,5 @@
 import { A, Code, CodeFile, Commands, DocTable, Note, P, Terminal } from "@/components/doc";
+import { SHOW_MCP } from "@/content/site";
 import type { Example } from "./types";
 import agents from "./files/jobs/AGENTS.md?raw";
 import check from "./files/jobs/check.sh?raw";
@@ -182,7 +183,13 @@ waited 825 ms in "emails"
             see every run in the app while it happens.
           </P>
           <Note title="Not for a CI server">
-            The app has to be open on the same machine. It is a check for your desk, before you push. An MCP server for agents is <A to="/mcp">planned</A>.
+            The app has to be open on the same machine. It is a check for your desk, before you push.
+            {SHOW_MCP && (
+              <>
+                {" "}
+                An MCP server for agents is <A to="/mcp">planned</A>.
+              </>
+            )}
           </Note>
         </>
       ),

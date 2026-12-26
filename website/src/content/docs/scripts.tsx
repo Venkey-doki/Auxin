@@ -1,4 +1,5 @@
 import { A, Code, CodeFile, Commands, DocTable, List, Note, P, Terminal } from "@/components/doc";
+import { SHOW_MCP } from "@/content/site";
 import type { DocPage } from "./types";
 
 export const page: DocPage = {
@@ -225,9 +226,11 @@ Never read or change .auxin/env/*.secret.json.
               </>,
             ]}
           />
-          <P>
-            An <A to="/mcp">MCP server</A> is planned, so that agents can ask Auxin directly. It isn't there yet.
-          </P>
+          {SHOW_MCP && (
+            <P>
+              An <A to="/mcp">MCP server</A> is planned, so that agents can ask Auxin directly. It isn't there yet.
+            </P>
+          )}
         </>
       ),
       find: "ai agent claude code cursor copilot codex mcp llm",
