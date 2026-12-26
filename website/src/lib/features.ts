@@ -1,5 +1,5 @@
 /**
- * Everything Auxin does, by area. Each area is a page; each group on it is a ticket.
+ * Everything Auxin does, by area: the list on the docs page "Everything Auxin does". Each area is a section of it.
  * `token` is what you'd see or type in the app (a label, a shortcut, a file), set in mono.
  * Keep this in step with the app: a feature removed there is removed here.
  */
@@ -16,30 +16,25 @@ export interface FeatureGroup {
 }
 
 export interface FeatureArea {
+  /** The id of its section. */
   slug: string;
-  /** The page's short name, as in the tabs. */
-  name: string;
   title: string;
   lede: string;
-  /** Identity colour, shown only as a bar. */
-  color: string;
   groups: FeatureGroup[];
 }
 
 export const AREAS: FeatureArea[] = [
   {
     slug: "run",
-    name: "Run",
     title: "Run your whole stack",
     lede: "Open the folder that holds your repos. Auxin finds the services in it, starts them with one click, and prints every log where you can see it.",
-    color: "#7aa2f7",
     groups: [
       {
         title: "Finding your services",
         items: [
           {
             name: "Reads the folder itself",
-            body: "package.json scripts (npm, pnpm, yarn, bun), Python entry points such as main_local.py, uvicorn apps and Django, Makefile targets called dev, run, start, serve, up or local, Procfiles, go.mod, Cargo.toml, Maven, Gradle and compose files.",
+            body: "package.json scripts (npm, pnpm, yarn, bun), Python entry points such as main_local.py, uvicorn apps and Django, Makefile targets called dev, run, start, serve, up or local, Procfiles, go.mod, Cargo.toml, Maven, Gradle, Rails and compose files.",
             token: "Open folder…",
           },
           { name: "Suggests a start command", body: "Each service it finds gets a command to start with. You change it only where the guess is wrong." },
@@ -155,10 +150,8 @@ export const AREAS: FeatureArea[] = [
   },
   {
     slug: "flows",
-    name: "Flows",
     title: "Test requests across services",
     lede: "A flow is a chain of HTTP requests against your running services. Write it once, check every response, and run it again after each change.",
-    color: "#c49bf2",
     groups: [
       {
         title: "Requests",
@@ -229,7 +222,7 @@ export const AREAS: FeatureArea[] = [
       {
         title: "Files you can share",
         items: [
-          { name: "Flows live in your repo", body: "One file per flow, ready to review and commit.", token: ".auxin/flows/*.flow.json" },
+          { name: "Flows are files", body: "One file per flow, ready to review and commit.", token: ".auxin/flows/*.flow.json" },
           { name: "Checked in your editor", body: "Auxin writes a schema into the project, so editors catch mistakes in a flow file offline." },
         ],
       },
@@ -252,10 +245,8 @@ export const AREAS: FeatureArea[] = [
   },
   {
     slug: "trace",
-    name: "Trace",
     title: "Follow one request through every service",
     lede: "Every request a flow sends is tagged, so Auxin can find it again in each service: in its log lines, or in its OpenTelemetry spans, which also tell what happened on the way.",
-    color: "#e0b46c",
     groups: [
       {
         title: "From your logs",
@@ -366,7 +357,7 @@ export const AREAS: FeatureArea[] = [
           {
             name: "What it used, too",
             body: "With spans, the databases, caches, queues and model providers the request used join that map, and the label says where it is now.",
-            token: "now at emails",
+            token: "now at rabbitmq",
           },
         ],
       },
@@ -374,10 +365,8 @@ export const AREAS: FeatureArea[] = [
   },
   {
     slug: "map",
-    name: "Map",
     title: "See who calls whom",
     lede: "The map draws your services and the databases, caches, queues and outside APIs they use, and says where it learned each link.",
-    color: "#4fc8d8",
     groups: [
       {
         title: "Built from your project",
@@ -422,15 +411,13 @@ export const AREAS: FeatureArea[] = [
   },
 ];
 
-export const featureCount = (a: FeatureArea) => a.groups.reduce((n, g) => n + g.items.length, 0);
-
 /** True everywhere in the app. */
 export const PROMISES: Feature[] = [
   {
     name: "No account, no cloud",
     body: "Auxin makes no network calls of its own, and everything it stores stays on your machine. If you switch it on for a service, that service's requests to its own Langfuse pass through Auxin.",
   },
-  { name: "Your work is files", body: "Flows, environments and the map live in your repo, ready to commit and share.", token: ".auxin/" },
+  { name: "Your work is files", body: "Flows, environments and the map are files in the folder you open, ready to commit and share.", token: ".auxin/" },
   { name: "Secrets stay out of git", body: "Auxin adds the files that hold them to .gitignore and hides them in saved runs." },
   {
     name: "Any language",
@@ -446,6 +433,6 @@ export const NOT_YET: Feature[] = [
     name: "The app has to be open",
     body: "The auxin command asks the running app to do the work, so it can't start services or run flows on a server or in CI.",
   },
-  { name: "No automatic updates", body: "Download each new version from the releases page." },
+  { name: "No automatic updates", body: "Auxin doesn't look for updates. Until there is a release, get the latest source and build it again." },
   { name: "Not signed yet", body: "macOS and Windows ask once whether to open Auxin. The download page shows how." },
 ];

@@ -1,7 +1,4 @@
-/**
- * What there is to download, read live from GitHub Releases, so the site never
- * needs a rebuild for a release and never links to a file that doesn't exist.
- */
+/** What there is to download, read live from GitHub Releases: the download page needs no rebuild for a release. */
 import { useEffect, useState } from "react";
 
 export const REPO = "Venkey-doki/Auxin";
@@ -20,8 +17,10 @@ export interface Release {
   url: string;
   assets: Asset[];
 }
-/** `undefined` while loading, `null` when nothing has been released (or GitHub can't be reached). */
-export type ReleaseState = Release | null | undefined;
+/** `null` when nothing has been released. */
+export type Latest = Release | null | "unreachable";
+/** `undefined` while loading. */
+export type ReleaseState = Latest | undefined;
 
 export function detectOS(): OS | null {
   const ua = navigator.userAgent;
@@ -32,9 +31,9 @@ export function detectOS(): OS | null {
 }
 
 const CACHE = "auxin.release";
-let inflight: Promise<Release | null> | undefined;
+let inflight: Promise<Latest> | undefined;
 
-export function latestRelease(): Promise<Release | null> {
+export function latestRelease(): Promise<Latest> {
   try {
     const cached = sessionStorage.getItem(CACHE);
     if (cached) return Promise.resolve(JSON.parse(cached) as Release | null);
@@ -43,8 +42,8 @@ export function latestRelease(): Promise<Release | null> {
   }
   // The list (not /releases/latest) answers 200 with [] before the first release, so no 404 in the console.
   inflight ??= fetch(`https://api.github.com/repos/${REPO}/releases?per_page=10`, { headers: { Accept: "application/vnd.github+json" } })
-    .then(async (r) => {
-      if (!r.ok) return null;
+    .then(async (r): Promise<Latest> => {
+      if (!r.ok) return "unreachable";
       type GhRelease = {
         draft: boolean;
         prerelease: boolean;
@@ -60,8 +59,13 @@ export function latestRelease(): Promise<Release | null> {
         assets: (d.assets ?? []).map((a) => ({ name: a.name, url: a.browser_download_url, size: a.size })),
       } satisfies Release;
     })
-    .catch(() => null)
+    .catch((): Latest => "unreachable")
     .then((rel) => {
+      if (rel === "unreachable") {
+        // Not kept: the next visit asks again.
+        inflight = undefined;
+        return rel;
+      }
       try {
         sessionStorage.setItem(CACHE, JSON.stringify(rel));
       } catch {
@@ -117,4 +121,5 @@ export function formatSize(bytes: number): string {
   return bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.round(bytes / 1e3)} KB`;
 }
 
-export const SOURCE_COMMANDS = ["git clone https://github.com/Venkey-doki/Auxin.git", "cd Auxin && npm install", "npm run build:app"];
+/** One command to a line: Windows PowerShell 5 doesn't know &&. */
+export const SOURCE_COMMANDS = [`git clone ${REPO_URL}.git`, "cd Auxin", "npm install", "npm run build:app"];

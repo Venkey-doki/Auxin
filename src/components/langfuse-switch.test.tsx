@@ -13,7 +13,7 @@ import { activeWorkspace, useStore } from "../state/store";
 import { ServiceView } from "./ServiceView";
 import readme from "../../README.md?raw";
 import { AREAS } from "../../website/src/lib/features";
-import guide from "../../website/src/pages/Guide.tsx?raw";
+import docs from "../../website/src/content/docs/agents-and-models.tsx?raw";
 
 let root: Root;
 let host: HTMLElement;
@@ -112,10 +112,10 @@ describe("Langfuse setting", () => {
     mount({ langfuse: true, ...keys });
     const label = toggle()!.getAttribute("aria-label")!;
     const needs = /Needs (the Python SDK .+)\./.exec(section()!.textContent)![1];
-    const plain = (text: string) => text.replace(/<\/?[BCK]>|`|\{" "\}/g, "").replace(/\s+/g, " ");
+    const plain = (text: string) => text.replace(/<\/?(?:B|Code|P)>|`|\{" "\}/g, "").replace(/\s+/g, " ");
 
-    expect(plain(guide)).toContain(label);
-    expect(plain(guide)).toContain(needs);
+    expect(plain(docs)).toContain(label);
+    expect(plain(docs)).toContain(needs);
     expect(plain(readme)).toContain(needs);
     const feature = AREAS.flatMap((a) => a.groups.flatMap((g) => g.items)).find((f) => f.token === label);
     expect(feature?.body).toContain(needs);

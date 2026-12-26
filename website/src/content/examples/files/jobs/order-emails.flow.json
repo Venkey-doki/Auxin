@@ -1,0 +1,53 @@
+{
+  "version": 2,
+  "name": "Order emails",
+  "services": [
+    { "ref": "api", "alias": "api" },
+    { "ref": "worker", "alias": "worker" }
+  ],
+  "steps": [
+    {
+      "id": "one",
+      "type": "http",
+      "name": "One order",
+      "http": {
+        "method": "POST",
+        "url": "{{api}}/orders",
+        "headers": { "Content-Type": "application/json" },
+        "body": { "json": { "email": "ann@example.com" } }
+      },
+      "checks": [{ "left": "status", "op": "==", "right": 202 }]
+    },
+    {
+      "id": "rush",
+      "type": "parallel",
+      "name": "Two at the same time",
+      "steps": [
+        {
+          "id": "ben",
+          "type": "http",
+          "name": "Ben's order",
+          "http": {
+            "method": "POST",
+            "url": "{{api}}/orders",
+            "headers": { "Content-Type": "application/json" },
+            "body": { "json": { "email": "ben@example.com" } }
+          },
+          "checks": [{ "left": "status", "op": "==", "right": 202 }]
+        },
+        {
+          "id": "cleo",
+          "type": "http",
+          "name": "Cleo's order",
+          "http": {
+            "method": "POST",
+            "url": "{{api}}/orders",
+            "headers": { "Content-Type": "application/json" },
+            "body": { "json": { "email": "cleo@example.com" } }
+          },
+          "checks": [{ "left": "status", "op": "==", "right": 202 }]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "version": 2,
+  "name": "Checkout",
+  "services": [
+    { "ref": "api", "alias": "api" },
+    { "ref": "mailer", "alias": "mailer" }
+  ],
+  "steps": [
+    {
+      "id": "login",
+      "type": "http",
+      "name": "Log in",
+      "http": {
+        "method": "POST",
+        "url": "{{api}}/login",
+        "headers": { "Content-Type": "application/json" },
+        "body": { "json": { "email": "{{email}}", "password": "{{password}}" } }
+      },
+      "extract": { "accessToken": "body.accessToken" },
+      "checks": [{ "left": "status", "op": "==", "right": 200 }]
+    },
+    {
+      "id": "order",
+      "type": "http",
+      "name": "Place an order",
+      "http": {
+        "method": "POST",
+        "url": "{{api}}/orders",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer {{accessToken}}"
+        },
+        "body": { "json": { "items": ["tea", "jam"] } }
+      },
+      "extract": { "orderId": "body.orderId" },
+      "checks": [
+        { "left": "status", "op": "==", "right": 202 },
+        { "left": "body.items", "op": "length ==", "right": 2 }
+      ]
+    },
+    {
+      "id": "email",
+      "type": "http",
+      "name": "Wait for the email",
+      "http": {
+        "method": "GET",
+        "url": "{{api}}/orders/{{orderId}}",
+        "headers": { "Authorization": "Bearer {{accessToken}}" }
+      },
+      "wait": {
+        "until": [{ "left": "body.status", "op": "==", "right": "emailed" }],
+        "everyMs": 500,
+        "maxTries": 20
+      },
+      "checks": [
+        { "left": "body.email.to", "op": "==", "right": "ann@example.com" },
+        { "left": "body.email.subject", "op": "contains", "right": "Your order" }
+      ]
+    }
+  ]
+}

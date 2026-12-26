@@ -7,7 +7,18 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default defineConfig([
-  globalIgnores(["dist", "coverage", "src-tauri/target", "src-tauri/gen", "fixtures", "website/dist", "website/public"]),
+  globalIgnores([
+    "dist",
+    "coverage",
+    "src-tauri/target",
+    "src-tauri/gen",
+    "fixtures",
+    "website/dist",
+    "website/public",
+    // Copied in by the shadcn command from shadcn/ui and React Bits: kept as they come, so that they can be compared with the originals.
+    "website/src/components/ui",
+    "website/src/components/bits",
+  ]),
   {
     files: ["**/*.{ts,tsx}"],
     extends: [js.configs.recommended, tseslint.configs.recommended, reactHooks.configs.flat.recommended],

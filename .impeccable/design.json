@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-10-27T02:59:15+00:00",
+  "generatedAt": "2026-12-25T19:43:47+00:00",
   "title": "Design System: Auxin",
   "extensions": {
     "colorMeta": {
@@ -440,24 +440,44 @@
         "purpose": "Outlined uppercase state marks on tickets."
       },
       "web-display": {
-        "displayName": "Web Display",
-        "purpose": "Website only: a ticket's name at display scale (the hero 'Auxin')."
+        "displayName": "Website Title",
+        "purpose": "Website only: a page's title (the `display` utility)."
       },
-      "web-page-title": {
-        "displayName": "Web Page Title",
-        "purpose": "Website only: the single title of an inner page (Download, Guide)."
+      "web-section-title": {
+        "displayName": "Website Section Title",
+        "purpose": "Website only: the heading of a part of a page."
       },
-      "web-headline": {
-        "displayName": "Web Headline",
-        "purpose": "Website only: home-page section headings."
+      "web-heading": {
+        "displayName": "Website Heading",
+        "purpose": "Website only: a section heading inside a text (docs, examples)."
+      },
+      "web-lede": {
+        "displayName": "Website Lede",
+        "purpose": "Website only: the first sentences under a title in the docs and examples."
       },
       "web-body": {
-        "displayName": "Web Body",
-        "purpose": "Website only: reading text, 52 to 70ch."
+        "displayName": "Website Body",
+        "purpose": "Website only: text on land beside the chart."
       },
-      "web-wordmark": {
-        "displayName": "Wordmark",
-        "purpose": "The uppercase AUXIN beside the mark in nav and footer."
+      "web-prose": {
+        "displayName": "Website Prose",
+        "purpose": "Website only: running text of the docs and examples."
+      },
+      "web-small": {
+        "displayName": "Website Small",
+        "purpose": "Website only: second-rank text."
+      },
+      "web-stands": {
+        "displayName": "Stands",
+        "purpose": "Website only: what stays in place, such as services and controls."
+      },
+      "web-moves": {
+        "displayName": "Moves",
+        "purpose": "Website only: what moves or waits, such as requests, waits, and the word planned."
+      },
+      "web-mono": {
+        "displayName": "Website Mono",
+        "purpose": "Website only: commands, files, paths, times."
       }
     },
     "shadows": [
@@ -514,39 +534,64 @@
         "purpose": "Global guard under prefers-reduced-motion: reduce."
       },
       {
-        "name": "web-ticket-print",
-        "value": "750ms ease-out, clip-path inset(0 0 100% 0) to inset(0) with a 10px drop, 250ms delay",
-        "purpose": "Website only: the hero ticket prints down from the rail."
+        "name": "web-gauge-hit",
+        "value": "900ms cubic-bezier(0.16, 1, 0.3, 1), ring from r 9 to r 26 while it fades",
+        "purpose": "Website only: a gauge answers when the request passes (index.css)."
       },
       {
-        "name": "web-rail-draw",
-        "value": "500ms ease-out, scaleX 0 to 1 from the left",
-        "purpose": "Website only: the hero rail draws before the ticket prints."
+        "name": "web-reading",
+        "value": "400ms cubic-bezier(0.16, 1, 0.3, 1), from translateX(-6px) opacity 0",
+        "purpose": "Website only: a reading or a new line of text comes in (index.css)."
       },
       {
-        "name": "web-log-print",
-        "value": "350ms ease-out per line, from x -6px opacity 0, 70ms stagger",
-        "purpose": "Website only: install lines print beneath the hero ticket."
+        "name": "web-eddy",
+        "value": "2.6s linear infinite, one turn",
+        "purpose": "Website only: the dot in a pool, or the mark of a service that starts, while it waits (index.css)."
       },
       {
-        "name": "web-lane-hang",
-        "value": "550ms ease-out, from y -14px opacity 0, 90ms stagger, once in view",
-        "purpose": "Website only: Uses lanes drop onto the rail."
+        "name": "web-lock-gate",
+        "value": "1.1s cubic-bezier(0.3, 0, 0.2, 1), rotate",
+        "purpose": "Website only: a lock gate opens or shuts (landing/Locks.tsx)."
       },
       {
-        "name": "web-order-line",
-        "value": "scaleY bound to scroll progress, green",
-        "purpose": "Website only: the how-to order line draws as the steps scroll."
+        "name": "web-line-chase",
+        "value": "eased towards the reader, about 1s",
+        "purpose": "Website only: the line of the request follows the reader (chart/progress.ts)."
       },
       {
-        "name": "web-hop-light",
-        "value": "260ms per step, idle to live (amber ring) to done",
-        "purpose": "Website only: trace hops light in order; colour transitions 300ms."
+        "name": "web-docs-way",
+        "value": "600ms cubic-bezier(0.23, 1, 0.32, 1), pathLength 0 to 1",
+        "purpose": "Website only: the bright line to the docs page you are on (chart/Tributaries.tsx)."
+      },
+      {
+        "name": "web-docs-arrive",
+        "value": "3.4s cubic-bezier(0.3, 0.1, 0.25, 1), 500ms delay",
+        "purpose": "Website only: the head runs down the docs menu once and stays (index.css)."
+      },
+      {
+        "name": "web-current",
+        "value": "continuous, start page only",
+        "purpose": "Website only: the current runs, and bends away from the pointer within 140px (chart/engine.ts)."
+      },
+      {
+        "name": "web-first-request",
+        "value": "700ms after the page has settled, once",
+        "purpose": "Website only: the first request of the start page sets out by itself (pages/Landing.tsx)."
+      },
+      {
+        "name": "web-pointer-light",
+        "value": "within 150px of a mouse, 300ms opacity",
+        "purpose": "Website only: the drawn lines of an inner page brighten (chart/Light.tsx)."
       },
       {
         "name": "web-copied",
-        "value": "1.8s",
-        "purpose": "Website only: how long a Copy button reads Copied."
+        "value": "2.2s",
+        "purpose": "Website only: how long a Copy button says Copied (components/Commands.tsx)."
+      },
+      {
+        "name": "web-reduced-motion",
+        "value": "lines whole, gauges lit, gates open, last values shown",
+        "purpose": "Website only: the end state at once: no head, no running current, no light at the pointer."
       }
     ],
     "breakpoints": [
@@ -555,9 +600,29 @@
         "value": "1280px"
       },
       {
-        "name": "web-lg",
-        "value": "1024px",
-        "purpose": "Website only: the hero splits into its two lanes and Uses shows four lanes."
+        "name": "web-sm",
+        "value": "640px",
+        "purpose": "Website only: the left margin of a narrow page grows from 46px to 80px."
+      },
+      {
+        "name": "web-md",
+        "value": "768px",
+        "purpose": "Website only: the site's links stand in the header instead of behind Menu; page margins become 5vw."
+      },
+      {
+        "name": "web-beside",
+        "value": "896px",
+        "purpose": "Website only: the start page's island stands beside the headland (also asked for in chart/landing.ts)."
+      },
+      {
+        "name": "web-wide",
+        "value": "1200px",
+        "purpose": "Website only: room for a river in either margin; docs menu and example route beside the text (also isWide in chart/banks.ts)."
+      },
+      {
+        "name": "web-docs-sections",
+        "value": "1320px",
+        "purpose": "Website only: the docs' On this page stands beside the text."
       }
     ],
     "identityColors": [
@@ -576,7 +641,7 @@
       "name": "The clip",
       "scope": "website and favicon",
       "source": "website/src/components/Logo.tsx, website/public/favicon.svg",
-      "description": "A square paper ticket hanging from a steel rail bar, with Auxin's blue identity bar and two ink rules for name and metadata; flat rectangles on a 64 grid, the favicon on a steel-ground tile (14 radius)."
+      "description": "A square paper ticket hanging from a steel rail bar, with Auxin's blue identity bar and two ink rules for name and metadata; flat rectangles on a 64 grid. The favicon stands on a steel-ground tile (14 radius) with a rail-bar rail; in the website's header and footer it has no tile and its rail is muted chalk, beside the name Auxin in wide Archivo."
     }
   },
   "components": [
@@ -661,49 +726,89 @@
       "css": ".ds-pop { width: 240px; padding: 4px; border: 1px solid var(--color-line-strong); border-radius: 8px; background: var(--color-pop); box-shadow: 0 12px 32px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3); } .ds-pop-label { padding: 6px 8px 4px; font: 600 11px/1.45 -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, sans-serif; letter-spacing: 0.05em; text-transform: uppercase; color: var(--color-fg-3); } .ds-pop-item { display: flex; width: 100%; min-height: 30px; align-items: center; padding: 4px 8px; border: 0; border-radius: 4px; background: transparent; color: var(--color-fg); font: 400 13px/1.45 -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Segoe UI\", Roboto, sans-serif; text-align: left; } .ds-pop-item:hover { background: var(--color-surface-3); } .ds-pop-item:focus-visible { outline: 2px solid var(--color-paper); outline-offset: 1px; } .ds-pop-danger { color: var(--color-bad-soft); } .ds-pop-sep { height: 1px; margin: 4px 0; background: var(--color-line); }"
     },
     {
-      "name": "Logo Mark",
-      "kind": "custom",
-      "refersTo": "web-wordmark",
-      "description": "Website only: The clip, the mark beside the uppercase wordmark.",
-      "html": "<a class=\"ds-brand\" href=\"#\"><svg width=\"26\" height=\"26\" viewBox=\"0 0 64 64\" aria-hidden=\"true\"><rect x=\"6\" y=\"12\" width=\"52\" height=\"5\" rx=\"1.5\" fill=\"#3a3f44\"/><rect x=\"15\" y=\"17\" width=\"34\" height=\"34\" fill=\"#efece4\"/><rect x=\"21\" y=\"24\" width=\"5\" height=\"20\" rx=\"2.5\" fill=\"#7aa2f7\"/><rect x=\"30\" y=\"26\" width=\"13\" height=\"5\" rx=\"1\" fill=\"#1c1d1f\"/><rect x=\"30\" y=\"35\" width=\"8\" height=\"4\" rx=\"1\" fill=\"#5c5b56\"/></svg><span class=\"ds-wordmark\">Auxin</span></a>",
-      "css": ".ds-brand { display: inline-flex; align-items: center; gap: 10px; color: var(--color-fg-2, #a7abaf); text-decoration: none; padding: 12px; background: var(--color-rail, #0d0f11); } .ds-brand:hover { color: var(--color-fg, #e9e7e1); } .ds-brand:focus-visible { outline: 2px solid var(--color-paper, #efece4); outline-offset: 2px; } .ds-wordmark { font: 600 13px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif; letter-spacing: 0.32em; text-transform: uppercase; }"
-    },
-    {
-      "name": "Ticket Buttons (web)",
-      "kind": "button",
-      "refersTo": "web-ticket-button-go",
-      "description": "Website only: go, line and plain buttons printed on paper.",
-      "html": "<div class=\"ds-paper\"><button class=\"ds-wtb ds-wtb-go\">Download for macOS</button><button class=\"ds-wtb ds-wtb-line\">Star on GitHub</button><button class=\"ds-wtb ds-wtb-plain\">Read the guide</button></div>",
-      "css": ".ds-paper { display: flex; flex-wrap: wrap; gap: 6px; padding: 20px; background: var(--color-paper, #efece4); } .ds-wtb { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border: 1px solid transparent; border-radius: 4px; background: transparent; font: 600 14px -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif; cursor: pointer; transition: background-color 150ms, border-color 150ms, color 150ms; } .ds-wtb:active { transform: translateY(1px); } .ds-wtb:focus-visible { outline: 2px solid var(--color-ink, #1c1d1f); outline-offset: 2px; } .ds-wtb-go { background: var(--color-ink, #1c1d1f); color: var(--color-paper, #efece4); } .ds-wtb-go:hover { background: #000; } .ds-wtb-line { border-color: rgb(92 91 86 / 0.55); color: var(--color-ink, #1c1d1f); } .ds-wtb-line:hover { border-color: var(--color-ink, #1c1d1f); background: var(--color-paper-2, #e4e0d6); } .ds-wtb-plain { color: var(--color-ink-2, #5c5b56); } .ds-wtb-plain:hover { background: var(--color-paper-2, #e4e0d6); color: var(--color-ink, #1c1d1f); }"
-    },
-    {
-      "name": "Command Block",
-      "kind": "custom",
-      "refersTo": "web-command",
-      "description": "Website only: terminal commands on rail black with a Copy steel button.",
-      "html": "<div class=\"ds-cmd\"><pre><span><b>$</b>git clone https://github.com/auxin/auxin</span><span><b>$</b>npm install</span></pre><button class=\"ds-cmd-copy\" aria-label=\"Copy commands\">Copy</button></div>",
-      "css": ".ds-cmd { position: relative; border: 1px solid var(--color-line, #24282c); border-radius: 6px; background: var(--color-rail, #0d0f11); } .ds-cmd pre { margin: 0; padding: 14px 112px 14px 16px; font: 13px/22px 'JetBrains Mono', ui-monospace, Menlo, monospace; color: var(--color-fg, #e9e7e1); overflow-x: auto; } .ds-cmd pre span { display: block; } .ds-cmd pre b { font-weight: 400; color: var(--color-ok, #3fb950); margin-right: 8px; user-select: none; } .ds-cmd-copy { position: absolute; top: 10px; right: 10px; height: 28px; padding: 0 10px; border: 1px solid var(--color-line-strong, #32373c); border-radius: 6px; background: var(--color-surface-2, #1d2124); color: var(--color-fg, #e9e7e1); font: 500 12px -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer; transition: background-color 150ms; } .ds-cmd-copy:hover { background: var(--color-surface-3, #252a2e); } .ds-cmd-copy:focus-visible { outline: 2px solid var(--color-paper, #efece4); outline-offset: 2px; }"
-    },
-    {
-      "name": "OS Tabs",
-      "kind": "nav",
-      "refersTo": "web-os-tab",
-      "description": "Website only: segmented control choosing the download OS.",
-      "html": "<div class=\"ds-ostabs\" role=\"tablist\"><button role=\"tab\" aria-selected=\"true\" class=\"ds-ostab is-on\">macOS <span>yours</span></button><button role=\"tab\" aria-selected=\"false\" class=\"ds-ostab\">Windows</button><button role=\"tab\" aria-selected=\"false\" class=\"ds-ostab\">Linux</button></div>",
-      "css": ".ds-ostabs { display: inline-flex; padding: 2px; border: 1px solid var(--color-line, #24282c); border-radius: 6px; background: var(--color-rail, #0d0f11); } .ds-ostab { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px; border: 0; border-radius: 4px; background: transparent; color: var(--color-fg-3, #868c92); font: 500 13.5px -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer; transition: color 150ms, background-color 150ms; } .ds-ostab:hover { color: var(--color-fg-2, #a7abaf); } .ds-ostab.is-on { background: var(--color-surface-3, #252a2e); color: var(--color-fg, #e9e7e1); box-shadow: inset 0 0 0 1px var(--color-line-strong, #32373c); } .ds-ostab span { font: 11px 'JetBrains Mono', ui-monospace, monospace; color: var(--color-fg-3, #868c92); } .ds-ostab:focus-visible { outline: 2px solid var(--color-paper, #efece4); outline-offset: 2px; }"
-    },
-    {
-      "name": "Rail with Clips",
+      "name": "Land and Water",
       "kind": "custom",
       "refersTo": "web-display",
-      "description": "Website only: the 4px rail on its rail-black strip, a 28x6 clip where each ticket hangs, the hero ticket and its demo strip.",
-      "html": "<div class=\"ds-wrail\"><div class=\"ds-wrail-bar\"></div><span class=\"ds-wclip\"></span></div><article class=\"ds-hero\"><div class=\"ds-hero-top\"><span class=\"ds-hero-id\"></span><span class=\"ds-hero-ix\">00</span><span class=\"ds-hero-path\">~/code/auxin</span><span class=\"ds-hero-stamp\">Ready</span></div><h1 class=\"ds-hero-name\">Auxin</h1><p class=\"ds-hero-offer\">Run your local microservices from one window.</p><div class=\"ds-hero-strip\"><button class=\"ds-hero-start\">Start the stack</button><span>0 of 6 sample services running</span></div></article>",
-      "css": ".ds-wrail { position: relative; padding-top: 16px; background: var(--color-rail, #0d0f11); } .ds-wrail-bar { height: 4px; border-radius: 1px; background: #3a3f44; } .ds-wclip { position: absolute; left: 36px; bottom: -6px; width: 28px; height: 6px; transform: translateX(-50%); border-radius: 0 0 2px 2px; background: #3a3f44; z-index: 1; } .ds-hero { padding: 24px 28px 0; background: var(--color-paper, #efece4); color: var(--color-ink, #1c1d1f); } .ds-hero-top { display: flex; align-items: center; gap: 10px; height: 24px; font: 12px 'JetBrains Mono', ui-monospace, monospace; color: var(--color-ink-2, #5c5b56); } .ds-hero-id { width: 3px; height: 18px; border-radius: 9999px; background: #7aa2f7; } .ds-hero-ix { font-weight: 600; font-size: 13px; } .ds-hero-path { flex: 1; } .ds-hero-stamp { border: 1.5px solid currentColor; border-radius: 3px; padding: 0 6px; font: 600 11px/18px 'JetBrains Mono', ui-monospace, monospace; letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-ok-ink, #1d7a33); } .ds-hero-name { margin: 18px 0 0; font: 800 clamp(3.6rem, 6.8vw, 6rem)/0.9 -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif; letter-spacing: -0.04em; } .ds-hero-offer { margin: 14px 0 0; max-width: 22ch; font: 700 1.5rem/1.18 -apple-system, BlinkMacSystemFont, sans-serif; letter-spacing: -0.025em; } .ds-hero-strip { display: flex; align-items: center; gap: 14px; margin: 22px -28px 0; padding: 12px 28px; border-top: 1px solid var(--color-paper-line, #c9c4b8); background: var(--color-paper-2, #e4e0d6); font: 12px 'JetBrains Mono', ui-monospace, monospace; color: var(--color-ink-2, #5c5b56); } .ds-hero-start { height: 36px; padding: 0 12px; border: 1px solid rgb(92 91 86 / 0.55); border-radius: 4px; background: transparent; color: var(--color-ink, #1c1d1f); font: 600 14px -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer; transition: background-color 150ms, border-color 150ms; } .ds-hero-start:hover { border-color: var(--color-ink, #1c1d1f); background: var(--color-paper-hi, #fffdf6); } .ds-hero-start:focus-visible { outline: 2px solid var(--color-ink, #1c1d1f); outline-offset: 2px; }"
+      "description": "Website only: a land in the river, with its shore lines, the request's line and its head. The site draws the coast round the measured text (chart/banks.ts); this one is drawn by hand.",
+      "html": "<div class=\"ds-chart\"><svg viewBox=\"0 0 360 220\" aria-hidden=\"true\"><rect width=\"360\" height=\"220\" fill=\"var(--color-surface-3, #252a2e)\"/><path d=\"M214 0C246 60 226 120 238 220H360V0Z\" fill=\"var(--color-surface-2, #1d2124)\"/><path d=\"M240 0C266 70 250 130 260 220H360V0Z\" fill=\"var(--color-bg, #121416)\"/><path d=\"M262 0C284 70 270 140 278 220H360V0Z\" fill=\"var(--color-rail, #0d0f11)\"/><path d=\"M0 44C40 38 70 52 112 46S176 56 190 82 178 118 186 140 160 176 118 172 44 182 0 176Z\" fill=\"none\" stroke=\"var(--color-fg, #e9e7e1)\" stroke-opacity=\"0.7\" transform=\"translate(6 0)\"/><path d=\"M0 44C40 38 70 52 112 46S176 56 190 82 178 118 186 140 160 176 118 172 44 182 0 176Z\" fill=\"none\" stroke=\"var(--color-fg, #e9e7e1)\" stroke-opacity=\"0.5\" transform=\"translate(13 0)\"/><path d=\"M0 44C40 38 70 52 112 46S176 56 190 82 178 118 186 140 160 176 118 172 44 182 0 176Z\" fill=\"none\" stroke=\"var(--color-fg, #e9e7e1)\" stroke-opacity=\"0.35\" transform=\"translate(22 0)\"/><path d=\"M0 44C40 38 70 52 112 46S176 56 190 82 178 118 186 140 160 176 118 172 44 182 0 176Z\" fill=\"none\" stroke=\"var(--color-fg, #e9e7e1)\" stroke-opacity=\"0.23\" transform=\"translate(33 0)\"/><path d=\"M0 44C40 38 70 52 112 46S176 56 190 82 178 118 186 140 160 176 118 172 44 182 0 176Z\" fill=\"var(--color-paper, #efece4)\"/><path d=\"M300 0C270 60 330 110 300 160S310 200 306 220\" fill=\"none\" stroke=\"var(--color-paper, #efece4)\" stroke-opacity=\".36\" stroke-width=\"1.25\"/><path d=\"M300 0C270 60 330 110 306 146\" fill=\"none\" stroke=\"var(--color-paper, #efece4)\" stroke-opacity=\".9\" stroke-width=\"1.75\"/><g transform=\"translate(306 146)\"><circle r=\"8.5\" fill=\"var(--color-rail, #0d0f11)\"/><circle r=\"5.5\" fill=\"var(--color-ok, #3fb950)\"/></g></svg><p class=\"ds-chart-land\">Land is what you read</p><p class=\"ds-chart-water\">requests travel here</p></div>",
+      "css": ".ds-chart { position: relative; width: 360px; height: 220px; overflow: hidden; } .ds-chart svg { position: absolute; inset: 0; width: 360px; height: 220px; } .ds-chart p { position: absolute; margin: 0; } .ds-chart-land { left: 16px; top: 78px; width: 150px; color: var(--color-ink, #1c1d1f); font: 660 24px/0.97 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 120%; letter-spacing: -0.035em; } .ds-chart-water { right: 14px; top: 176px; color: var(--color-fg, #e9e7e1); font: italic 480 14px/1.35 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 106%; }"
+    },
+    {
+      "name": "Gauge",
+      "kind": "custom",
+      "refersTo": "web-stands",
+      "description": "Website only: a service or stop on the river, in each of its states (components/Ring.tsx).",
+      "html": "<ul class=\"ds-gauges\"><li><svg width=\"22\" height=\"22\" viewBox=\"-11 -11 22 22\" aria-hidden=\"true\"><circle r=\"8.5\" fill=\"var(--color-rail, #0d0f11)\" stroke=\"var(--color-fg-2, #a7abaf)\" stroke-width=\"1.5\"/><circle r=\"3\" fill=\"var(--color-fg-3, #868c92)\"/></svg><span><b>auth-service</b><small>still</small></span></li><li><svg width=\"22\" height=\"22\" viewBox=\"-11 -11 22 22\" aria-hidden=\"true\"><circle r=\"8.5\" fill=\"var(--color-rail, #0d0f11)\" stroke=\"#9fd36c\" stroke-width=\"2.5\"/><circle r=\"3\" fill=\"var(--color-paper, #efece4)\"/></svg><span><b>orders-service</b><small>74 ms</small></span></li><li><svg width=\"22\" height=\"22\" viewBox=\"-11 -11 22 22\" aria-hidden=\"true\"><circle r=\"8.5\" fill=\"var(--color-rail, #0d0f11)\" stroke=\"var(--color-warm, #f0a43a)\" stroke-width=\"2.5\"/><circle r=\"3\" fill=\"var(--color-paper, #efece4)\"/></svg><span><b>worker</b><small class=\"ds-g-wait\"><i>working 210 ms</i></small></span></li><li><svg width=\"22\" height=\"22\" viewBox=\"-11 -11 22 22\" aria-hidden=\"true\"><circle r=\"8.5\" fill=\"var(--color-rail, #0d0f11)\" stroke=\"var(--color-bad, #ef5350)\" stroke-width=\"2.5\"/><path d=\"M-3 -3L3 3M-3 3L3 -3\" stroke=\"var(--color-paper, #efece4)\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg><span><b>email-worker</b><small class=\"ds-g-bad\">failed</small></span></li><li><svg width=\"22\" height=\"22\" viewBox=\"-11 -11 22 22\" aria-hidden=\"true\"><circle r=\"8.5\" fill=\"var(--color-rail, #0d0f11)\" stroke=\"var(--color-fg-2, #a7abaf)\" stroke-width=\"1.5\" stroke-dasharray=\"4 2.676\"/><circle r=\"3\" fill=\"var(--color-fg-3, #868c92)\"/></svg><span><b>MCP server</b><small><i>planned</i></small></span></li></ul>",
+      "css": ".ds-gauges { display: grid; grid-template-columns: repeat(2, max-content); gap: 18px 36px; margin: 0; padding: 20px; list-style: none; background: var(--color-rail, #0d0f11); color: var(--color-fg, #e9e7e1); } .ds-gauges li { display: flex; gap: 9px; } .ds-gauges svg { flex: none; } .ds-gauges b { display: block; font: 620 15px/1.25 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 112%; letter-spacing: -0.005em; } .ds-gauges small { display: block; margin-top: 2px; font: 400 12.5px/1.4 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace; color: var(--color-fg-2, #a7abaf); } .ds-gauges i { font: italic 480 14.5px/1.3 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 106%; } .ds-gauges .ds-g-wait { color: var(--color-warm, #f0a43a); } .ds-gauges .ds-g-bad { color: var(--color-bad, #ef5350); }"
+    },
+    {
+      "name": "Pool",
+      "kind": "custom",
+      "refersTo": "web-moves",
+      "description": "Website only: a queue, still and while a message waits in it (components/Pool.tsx). The real rings are a little irregular.",
+      "html": "<div class=\"ds-pools\"><figure><svg width=\"76\" height=\"60\" viewBox=\"-38 -30 76 60\" aria-hidden=\"true\"><ellipse rx=\"31.8\" ry=\"24.0\" fill=\"var(--color-rail, #0d0f11)\" stroke=\"var(--color-fg-2, #a7abaf)\" stroke-opacity=\"1\" stroke-width=\"1.25\"/><ellipse rx=\"22.3\" ry=\"16.8\" fill=\"none\" stroke=\"var(--color-fg-2, #a7abaf)\" stroke-opacity=\"0.65\" stroke-width=\"1.25\"/><ellipse rx=\"12.7\" ry=\"9.6\" fill=\"none\" stroke=\"var(--color-fg-2, #a7abaf)\" stroke-opacity=\"0.4\" stroke-width=\"1.25\"/></svg><figcaption>emails</figcaption></figure><figure><svg width=\"76\" height=\"60\" viewBox=\"-38 -30 76 60\" aria-hidden=\"true\"><ellipse rx=\"31.8\" ry=\"24.0\" fill=\"var(--color-rail, #0d0f11)\" stroke=\"var(--color-warm, #f0a43a)\" stroke-opacity=\"1\" stroke-width=\"1.75\"/><ellipse rx=\"22.3\" ry=\"16.8\" fill=\"none\" stroke=\"var(--color-warm, #f0a43a)\" stroke-opacity=\"0.65\" stroke-width=\"1.5\"/><ellipse rx=\"12.7\" ry=\"9.6\" fill=\"none\" stroke=\"var(--color-warm, #f0a43a)\" stroke-opacity=\"0.4\" stroke-width=\"1.25\"/><circle class=\"ds-eddy\" r=\"3.9\" cx=\"10.2\" fill=\"var(--color-warm, #f0a43a)\"/></svg><figcaption>emails <i>waiting 210 ms</i></figcaption></figure></div>",
+      "css": ".ds-pools { display: flex; gap: 32px; padding: 20px; background: var(--color-rail, #0d0f11); color: var(--color-fg, #e9e7e1); } .ds-pools figure { margin: 0; text-align: center; } .ds-pools figcaption { margin-top: 6px; font: 620 15px/1.25 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 112%; letter-spacing: -0.005em; } .ds-pools i { display: block; color: var(--color-warm, #f0a43a); font: italic 480 14.5px/1.3 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 106%; } .ds-eddy { animation: ds-eddy 2.6s linear infinite; } @keyframes ds-eddy { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .ds-eddy { animation: none; } }"
+    },
+    {
+      "name": "Ink Button (website)",
+      "kind": "button",
+      "refersTo": "web-button-ink",
+      "description": "Website only: the one main action of a part, on land.",
+      "html": "<button class=\"ds-web-ink\">Build from source</button>",
+      "css": ".ds-web-ink { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 48px; padding: 0 20px; border: 1px solid transparent; border-radius: 4px; font: 620 16px/1 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 112%; letter-spacing: -0.005em; white-space: nowrap; cursor: pointer; transition: all .15s; background: var(--color-ink, #1c1d1f); color: var(--color-paper, #efece4); } .ds-web-ink:hover { background: var(--color-surface-3, #252a2e); } .ds-web-ink:active { transform: translateY(1px); } .ds-web-ink:focus-visible { outline: 2px solid var(--color-ink, #1c1d1f); outline-offset: 3px; }"
+    },
+    {
+      "name": "Outline Button (website)",
+      "kind": "button",
+      "refersTo": "web-button-outline",
+      "description": "Website only: the action beside the main one, on land.",
+      "html": "<div class=\"ds-web-land\"><button class=\"ds-web-outline\">Watch it run <svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 5v14\"/><path d=\"m19 12-7 7-7-7\"/></svg></button></div>",
+      "css": ".ds-web-land { padding: 16px; background: var(--color-paper, #efece4); } .ds-web-outline { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 48px; padding: 0 20px; border: 1px solid transparent; border-radius: 4px; font: 620 16px/1 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 112%; letter-spacing: -0.005em; white-space: nowrap; cursor: pointer; transition: all .15s; background: transparent; border: 1.5px solid var(--color-ink, #1c1d1f); color: var(--color-ink, #1c1d1f); } .ds-web-outline:hover { background: var(--color-ink, #1c1d1f); color: var(--color-paper, #efece4); } .ds-web-outline:active { transform: translateY(1px); } .ds-web-outline:focus-visible { outline: 2px solid var(--color-ink, #1c1d1f); outline-offset: 3px; }"
+    },
+    {
+      "name": "Paper Button (website)",
+      "kind": "button",
+      "refersTo": "web-button-on-water",
+      "description": "Website only: sends a request, on water (chart/ExampleRoute.tsx).",
+      "html": "<div class=\"ds-web-water\"><button class=\"ds-web-paper\">Watch an order go through</button></div>",
+      "css": ".ds-web-water { padding: 16px; background: var(--color-rail, #0d0f11); } .ds-web-paper { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 48px; padding: 0 20px; border: 1px solid transparent; border-radius: 4px; font: 620 16px/1 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 112%; letter-spacing: -0.005em; white-space: nowrap; cursor: pointer; transition: all .15s; height: 44px; padding: 0 16px; font-size: 15px; background: var(--color-paper, #efece4); color: var(--color-ink, #1c1d1f); } .ds-web-paper:hover { background: var(--color-paper-hi, #fffdf6); } .ds-web-paper:active { transform: translateY(1px); } .ds-web-paper:focus-visible { outline: 2px solid var(--color-paper, #efece4); outline-offset: 3px; }"
+    },
+    {
+      "name": "Frame",
+      "kind": "card",
+      "refersTo": "web-frame",
+      "description": "Website only: steel set into the land for commands and files, with Copy (components/Commands.tsx).",
+      "html": "<figure class=\"ds-frame\"><figcaption><span>Terminal</span><button><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect width=\"14\" height=\"14\" x=\"8\" y=\"8\" rx=\"2\" ry=\"2\"/><path d=\"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2\"/></svg>Copy commands</button></figcaption><pre>auxin flow run checkout --wait <span># waits for the workers too</span></pre></figure>",
+      "css": ".ds-frame { margin: 0; overflow: hidden; border-radius: 6px; background: var(--color-bg, #121416); color: var(--color-fg, #e9e7e1); } .ds-frame figcaption { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 4px 6px 4px 20px; border-bottom: 1px solid var(--color-line, #24282c); background: var(--color-surface, #171a1d); color: var(--color-fg-2, #a7abaf); font: 400 14px/1.5 'Archivo Variable', Archivo, system-ui, sans-serif; } .ds-frame button { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; border: 0; border-radius: 3px; background: transparent; color: var(--color-fg, #e9e7e1); font: 620 14px/1 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 112%; cursor: pointer; transition: background-color .15s; } .ds-frame button:hover { background: var(--color-surface-3, #252a2e); } .ds-frame button:focus-visible { outline: 2px solid var(--color-paper, #efece4); outline-offset: -2px; } .ds-frame pre { margin: 0; padding: 16px 20px; font: 400 13px/1.75 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; } .ds-frame pre span { color: var(--color-fg-3, #868c92); }"
+    },
+    {
+      "name": "Site Navigation",
+      "kind": "nav",
+      "refersTo": "web-stands",
+      "description": "Website only: the logo and the site's links on water (components/SiteNav.tsx, Logo.tsx).",
+      "html": "<header class=\"ds-site\"><a class=\"ds-brand\" href=\"#\"><svg height=\"27\" viewBox=\"6 12 52 39\" aria-hidden=\"true\"><rect x=\"6\" y=\"12\" width=\"52\" height=\"5\" rx=\"1.5\" fill=\"var(--color-fg-3, #868c92)\"/><rect x=\"15\" y=\"17\" width=\"34\" height=\"34\" fill=\"#efece4\"/><rect x=\"21\" y=\"24\" width=\"5\" height=\"20\" rx=\"2.5\" fill=\"#7aa2f7\"/><rect x=\"30\" y=\"26\" width=\"13\" height=\"5\" rx=\"1\" fill=\"#1c1d1f\"/><rect x=\"30\" y=\"35\" width=\"8\" height=\"4\" rx=\"1\" fill=\"#5c5b56\"/></svg>Auxin</a><nav><a href=\"#\" aria-current=\"page\"><span>Docs</span></a><a href=\"#\"><span>Examples</span></a><a href=\"#\"><span>MCP</span> <i>planned</i></a></nav></header>",
+      "css": ".ds-site { display: flex; align-items: center; justify-content: space-between; gap: 32px; height: 76px; padding: 0 20px; background: var(--color-rail, #0d0f11); } .ds-site a { color: var(--color-fg, #e9e7e1); text-decoration: none; } .ds-brand { display: flex; align-items: center; gap: 10px; height: 44px; font: 680 21.6px/1 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 120%; letter-spacing: -0.03em; } .ds-brand svg { transform: translateY(-10%); } .ds-site nav { display: flex; } .ds-site nav a { display: inline-flex; align-items: center; gap: 6px; height: 44px; padding: 0 14px; border-radius: 3px; font: 560 15px/1 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 106%; } .ds-site nav a:hover span { text-decoration: underline; text-underline-offset: 7px; } .ds-site nav a[aria-current=page] span { text-decoration: underline 2px; text-underline-offset: 7px; } .ds-site i { color: var(--color-fg-2, #a7abaf); font: italic 480 13px/1 'Archivo Variable', Archivo, system-ui, sans-serif; } .ds-site a:focus-visible { outline: 2px solid var(--color-paper, #efece4); outline-offset: 3px; }"
+    },
+    {
+      "name": "System Tabs",
+      "kind": "nav",
+      "refersTo": "web-tab",
+      "description": "Website only: chooses the system on Download (pages/Download.tsx).",
+      "html": "<div class=\"ds-tabs\" role=\"tablist\" aria-label=\"Your system\"><button role=\"tab\" aria-selected=\"true\">macOS <i>yours</i></button><button role=\"tab\" aria-selected=\"false\">Windows</button><button role=\"tab\" aria-selected=\"false\">Linux</button></div>",
+      "css": ".ds-tabs { display: flex; padding: 12px 12px 0; border-bottom: 1.5px solid var(--color-ink, #1c1d1f); background: var(--color-paper, #efece4); } .ds-tabs button { display: inline-flex; align-items: center; gap: 6px; height: 48px; padding: 0 20px; border: 0; border-radius: 4px 4px 0 0; background: transparent; color: var(--color-ink, #1c1d1f); font: 620 16px/1 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 112%; cursor: pointer; transition: all .15s; } .ds-tabs button:hover { background: var(--color-paper-2, #e4e0d6); } .ds-tabs button[aria-selected=true] { background: var(--color-ink, #1c1d1f); color: var(--color-paper, #efece4); } .ds-tabs i { font: italic 480 14px/1 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 106%; } .ds-tabs button:focus-visible { outline: 2px solid var(--color-ink, #1c1d1f); outline-offset: 3px; }"
+    },
+    {
+      "name": "Planned Mark",
+      "kind": "chip",
+      "refersTo": "web-placeholder",
+      "description": "Website only: the dashed outline of what is not there yet: a planned tool, or a fact still to be filled in (mcp/Tools.tsx, developer/Hint.tsx).",
+      "html": "<p class=\"ds-planned\"><code>read_trace</code><span>Your role goes here</span></p>",
+      "css": ".ds-planned { display: flex; align-items: center; gap: 12px; margin: 0; padding: 16px; background: var(--color-paper, #efece4); } .ds-planned > * { border: 1.5px dashed var(--color-ink-2, #5c5b56); border-radius: 4px; } .ds-planned code { padding: 2px 8px; color: var(--color-ink, #1c1d1f); font: 400 14px/1.6 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace; } .ds-planned span { padding: 4px 10px; color: var(--color-ink-2, #5c5b56); font: italic 480 15px/1.375 'Archivo Variable', Archivo, system-ui, sans-serif; font-stretch: 106%; }"
     }
   ],
   "narrative": {
     "northStar": "The Pass",
-    "overview": "Auxin is a kitchen expo pass for local services. Every service is a thermal-paper ticket clipped to a steel rail; its log prints downward beneath it like a receipt. The shell is brushed steel, dark and quiet, so the paper tickets and their stamped state marks are the brightest things on screen. A developer glances across the rail and reads the state of the whole stack the way an expediter reads the pass.\n\nThe system is dense and desktop-native. Body text is 13px system sans, rows are 30px, controls are 24 to 28px tall, and one mono face (JetBrains Mono) is reserved for machine output: logs, ports, PIDs, indexes, paths, commands, and the stamps. Structure comes from single hairlines and tonal steps of steel, never from stacked cards. Depth exists only where something floats.\n\nTwo materials carry meaning. Steel is the room; paper is the thing being worked on. Anything printed on paper switches to the ink palette and the darker state twins, and takes an ink focus ring.\n\nThe project website is the same world: it imports the app's token file and adds, scoped to the website only, the logo (\"The clip\"), a display type scale, a visible rail with clips where tickets hang, and a short set of print-and-stamp motions. Auxin's own offer is a ticket on the pass.",
+    "overview": "Auxin is a kitchen expo pass for local services. Every service is a thermal-paper ticket clipped to a steel rail; its log prints downward beneath it like a receipt. The shell is brushed steel, dark and quiet, so the paper tickets and their stamped state marks are the brightest things on screen. A developer glances across the rail and reads the state of the whole stack the way an expediter reads the pass.\n\nThe system is dense and desktop-native. Body text is 13px system sans, rows are 30px, controls are 24 to 28px tall, and one mono face (JetBrains Mono) is reserved for machine output: logs, ports, PIDs, indexes, paths, commands, and the stamps. Structure comes from single hairlines and tonal steps of steel, never from stacked cards. Depth exists only where something floats.\n\nTwo materials carry meaning. Steel is the room; paper is the thing being worked on. Anything printed on paper switches to the ink palette and the darker state twins, and takes an ink focus ring.\n\nThe website (`website/`) is a world of its own that shares the app's colours and its logo, and nothing else of the look. It is a survey chart of a river. The visitor's stack is the river, a request is the current, and every service is a gauge it passes.\n\n**Land is what you read. Water is where requests travel.** Land is flat paper with a surveyed coast. Water is steel in five flat depths, with fine lines that follow each shore and hairlines for the current. Text, buttons and lists stand on land. Gauges, their names, the site's navigation and the last links stand on water.\n\nA page is ordinary HTML with a few marks on it. The chart measures the marked boxes and draws the coast round them, so nobody places a shore by hand. The rules for the marks are at the top of `website/src/chart/measure.ts`.",
     "keyCharacteristics": [
       "Brushed-steel dark shell in five tonal steps, divided by single 1px hairlines.",
       "Thermal-paper ticket headers in warm off-white with near-black ink.",
@@ -712,7 +817,7 @@
       "A stable identity colour per service, always shown as a 3px rounded bar.",
       "A stable two-digit index per service, set in mono.",
       "Shadows only on floating layers.",
-      "Website only: the logo 'The clip', a display scale for ticket names and page titles, a 4px rail with clips where tickets hang, and print-and-stamp motions."
+      "Website only: \"The River Chart\", with paper land to read on, steel water where requests travel, gauges, one line for the request, and Archivo, wide for what stands and italic for what moves."
     ],
     "rules": [
       {
@@ -737,7 +842,7 @@
       },
       {
         "name": "The Small Scale Rule",
-        "body": "The ramp runs from 11px to 22px. Nothing in the app is display-sized; hierarchy comes from weight and material, not size. This rule governs the app; the website's display scale below is its only exception.",
+        "body": "The ramp runs from 11px to 22px. Nothing in the app is display-sized; hierarchy comes from weight and material, not size. This rule governs the app; the website has a scale of its own, below.",
         "section": "typography"
       },
       {
@@ -751,8 +856,23 @@
         "section": "elevation"
       },
       {
-        "name": "The One Display Rule",
-        "body": "Display size belongs to a ticket's name or a page's single title. Section headings top out at headline size, and display size is never used for marketing copy or numbers.",
+        "name": "The State Colour Rule (website)",
+        "body": "A state colour means that state, and nothing else. Amber is a wait or a start, red is a failure, green is the request under way, something running, or a finished copy. The twins hold: amber and green for text on land are the ink twins. A state always has a second sign as well: a word, a cross, a turning dot.",
+        "section": "colors"
+      },
+      {
+        "name": "The Service Colour Rule (website)",
+        "body": "Each service has a colour from the app's ten identity colours. It is only ever a small mark: a gauge's ring, or the first 3px of a time bar. It is never text, a button, a link or a ground. The sample request's colours are in `website/src/content/request.ts`, an example's in its own file in `content/examples/`.",
+        "section": "colors"
+      },
+      {
+        "name": "The Machine Prints Mono Rule (website)",
+        "body": "Mono is for what a machine printed or reads: commands, files, paths, times, tokens. Service names are in Archivo, and so are shortcut keys. A reading shown as a figure, such as the request's clock, is set in Archivo like a title, with tabular numerals.",
+        "section": "typography"
+      },
+      {
+        "name": "The Written Size Rule (website)",
+        "body": "Tailwind's named sizes (`text-sm`, `text-base` and so on) come from the app's `theme.css` and are small: `text-base` is 13px. On the website write the size out, as every part does, also when you use a shadcn component.",
         "section": "typography"
       }
     ],
@@ -760,12 +880,16 @@
       "**Do** put a service's state on paper as an outlined uppercase mono stamp in the state's ink twin (ok-ink, warm-ink, bad-ink, idle-ink).",
       "**Do** pair every status hue with its StatusMark shape so state reads without colour.",
       "**Do** show service identity as the 3px fully rounded identity bar, and the index as a two-digit mono number.",
-      "**Do** hang every ticket from a flat 2px rail-bar (#3a3f44) and divide lanes with a 1px hairline gap. On the website, where the pass itself is shown, use the 4px rail with a 28x6px clip at each ticket.",
+      "**Do** hang every ticket from a flat 2px rail-bar (#3a3f44) and divide lanes with a 1px hairline gap.",
       "**Do** wrap paper surfaces in `.on-paper` so focus rings turn ink; on steel the focus ring is a 2px paper outline.",
       "**Do** keep amber for in-progress states and things that need attention.",
       "**Do** animate a stamp only when its state changes, and keep the reduced-motion guard.",
-      "**Do** keep display size on the website to a ticket's name or a page's single title; the app stays inside the Small Scale Rule.",
-      "**Do** make every website motion a pass event (print, hang, stamp, draw, light) and give each a reduced-motion fallback that shows the final state at once."
+      "**Do**, on the website, put everything that is read on land and everything that travels on water, and mark the boxes instead of drawing a coast.",
+      "**Do**, on the website, begin a new page with `<ChartPage>`, and a new page of text with the parts in `components/doc.tsx`.",
+      "**Do**, on the website, let one line join a page's gauges, in the order in which they are read.",
+      "**Do**, on the website, set what stays in place in `stands` and what moves or waits in `moves`.",
+      "**Do**, on the website, call sample data a sample, and say \"planned\" in words beside anything dashed.",
+      "**Do**, on the website, show the end state at once under reduced motion."
     ],
     "donts": [
       "**Don't** use amber for focus, selection, toggled controls or decoration.",
@@ -773,9 +897,15 @@
       "**Don't** stack bordered cards inside bordered panes; one hairline divides one region.",
       "**Don't** set UI prose, names or headings in mono; mono is for machine output and identifiers.",
       "**Don't** print bright state hues on paper or ink twins on steel.",
-      "**Don't** tilt the stamp or add gradient clips or perforation edges to tickets; the finish review removed all three, and the ticket is now a flat paper header on a flat rail. The website's clip is allowed because it is a flat solid rectangle in rail-bar, not a gradient.",
+      "**Don't** tilt the stamp or add gradient clips or perforation edges to tickets; the finish review removed all three, and the ticket is now a flat paper header on a flat rail.",
       "**Don't** use the logo blue (#7aa2f7) for links, buttons or focus; it is an identity colour.",
-      "**Don't** introduce text darker than fg-3 (#868c92) on steel."
+      "**Don't** introduce text darker than fg-3 (#868c92) on steel.",
+      "**Don't**, on the website, give a land a border, a radius or a shadow, or lay out cards.",
+      "**Don't**, on the website, use shadows, glows, blur or visible gradients, also not those that come with a component.",
+      "**Don't**, on the website, use a state colour or a service's colour as decoration, for text that is not a state, or for a control.",
+      "**Don't**, on the website, draw anything dashed that already exists.",
+      "**Don't**, on the website, bring in the app's tickets, rail, stamps or uppercase labels. Only the logo and the app in its frame have them.",
+      "**Don't**, on the website, make the water of an inner page run, or let anything move without a request, a reader or a press behind it."
     ]
   }
 }

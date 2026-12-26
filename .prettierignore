@@ -9,5 +9,8 @@ src-tauri/gen
 .impeccable
 fixtures/**/node_modules
 fixtures/**/.venv
+# Copied in by the shadcn command, in their authors' own style.
+website/src/components/ui
+website/src/components/bits
 # Prose is wrapped by hand.
 *.md

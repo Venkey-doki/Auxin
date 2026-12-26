@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "name": "Ask the agent",
+  "services": [{ "ref": "shop-agent", "alias": "agent" }],
+  "steps": [
+    {
+      "id": "ask",
+      "type": "http",
+      "name": "Where is my order?",
+      "http": {
+        "method": "POST",
+        "url": "{{agent}}/ask",
+        "headers": { "Content-Type": "application/json" },
+        "body": { "json": { "question": "Where is order 1042?" } }
+      },
+      "checks": [
+        { "left": "status", "op": "==", "right": 200 },
+        { "left": "body.answer", "op": "contains", "right": "packed" }
+      ]
+    }
+  ]
+}
