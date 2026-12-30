@@ -193,6 +193,8 @@ Each run is saved as a version 2 record: status and timing per request; the requ
 4. service base URLs
 5. built-ins: `{{$uuid}}`, `{{$timestamp}}`, `{{$isoDate}}`, `{{$randomInt}}`
 
+A name can have spaces and other signs, as a service's name can (`{{Order service}}`, `{{orders (old)}}`), but no braces. Outside the URL, text in braces that no value goes by and that isn't made of words is sent as it is, because it may belong to a template that the service gets (`{{#if paid}}`).
+
 An unresolved variable blocks the send with an error that names it. The URL bar shows unknown variables in amber, as in the prototype.
 
 **Path syntax** (used by `extract`, checks and poll):

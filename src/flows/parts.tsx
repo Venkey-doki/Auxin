@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import { cx } from "../components/ui";
 import { SERVICE_COLORS } from "../lib/util";
 import type { KV } from "./model";
-import { lookup, type VarSources } from "./vars";
+import { VAR_RE, variable, type VarSources } from "./vars";
 
 /** Method colours, Insomnia-style, drawn from Auxin's identity palette. */
 export const METHOD_COLOR: Record<string, string> = {
@@ -66,7 +66,7 @@ export function Tabs<T extends string>({
 }
 
 /**
- * Single-line input that highlights {{variables}} by mirroring the text
+ * Single-line input for a URL that highlights {{variables}} by mirroring the text
  * underneath: known ones in paper, a service tinted with its identity colour,
  * unknown ones in amber.
  */
@@ -87,22 +87,22 @@ export function VarInput({
   label: string;
   onEnter?: () => void;
 }) {
-  const parts = value.split(/(\{\{\s*[\w.$-]+\s*\}\})/g);
+  // Every other part is what stood in braces.
+  const parts = value.split(VAR_RE);
   return (
     <div className="relative min-w-0 flex-1">
       <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden px-2.5 font-mono text-sm leading-8 whitespace-pre text-fg">
         {parts.map((p, i) => {
-          const m = /^\{\{\s*([\w.$-]+)\s*\}\}$/.exec(p);
-          if (!m) return <span key={i}>{p}</span>;
-          const known = lookup(m[1], src);
-          const color = serviceColors[m[1]];
+          if (i % 2 === 0) return <span key={i}>{p}</span>;
+          const found = variable(p, src, true);
+          const color = found && serviceColors[found.name];
           return (
             <span
               key={i}
-              className={cx("rounded-sm", known ? "text-paper" : "text-warm")}
+              className={cx("rounded-sm", found?.hit ? "text-paper" : "text-warm")}
               style={{ background: color != null ? `color-mix(in oklab, ${SERVICE_COLORS[color]} 22%, transparent)` : "var(--color-surface-3)" }}
             >
-              {p}
+              {`{{${p}}}`}
             </span>
           );
         })}

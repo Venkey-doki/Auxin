@@ -239,11 +239,12 @@ export function toCurl(r: ParsedRequest & { file?: string }): string {
   // A backslash at a line's end goes outside the quotes, as parseCurl takes it for a continued command.
   const q = (s: string) => `'${s.replace(/'|\\(?=\r?\n)/g, (c) => `'\\${c}'`)}'`;
   // curl doesn't encode a URL, or refuses it. Auxin encodes these characters, and leaves out line breaks and tabs.
-  // Half of a character that takes two (an emoji cut in the middle) can't be encoded, so it stays.
+  // Half of a character that takes two (an emoji cut in the middle) can't be encoded, so it stays. A {{placeholder}}
+  // stays as well, for a command that is pasted back.
   const url = r.url
     .trim()
     .replace(/[\t\r\n]/g, "")
-    .replace(/[^\x21-\x7e\ud800-\udfff]|["<>]/gu, encodeURIComponent);
+    .replace(/\{\{[^{}]+\}\}|[^\x21-\x7e\ud800-\udfff]|["<>]/gu, (c) => (c.startsWith("{{") ? c : encodeURIComponent(c)));
   const body = r.file ? `--data-binary ${q(`@${r.file}`)}` : r.body && `--data-raw ${q(r.body)}`;
   // With -X HEAD, curl waits for a body that never comes, but it refuses -I for a request that has a body itself.
   const method = r.method === "HEAD" && !body ? "-I" : `-X ${/^[A-Z-]+$/.test(r.method) ? r.method : q(r.method)}`;

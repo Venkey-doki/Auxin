@@ -60,7 +60,7 @@ export function StepDetail({ doc, step, locked, onRemove }: { doc: FlowDoc; step
   const busy = out?.state === "sending" || out?.state === "polling";
   const patch = (p: Partial<FlowStep>) => updateStep(path, step.id, p);
   const preview = resolveHidingSecrets(step.url, src);
-  const missing = resolve(step.url, src).missing;
+  const missing = resolve(step.url, src, true).missing;
   // A request in an if lane the last run didn't take was never meant to run.
   const branches = useFlows((s) => s.runs[path]?.branches);
   const block = doc.steps.find((i) => i.type === "if" && [...i.then, ...i.else].some((x) => x.id === step.id));

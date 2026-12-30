@@ -18,6 +18,7 @@ vi.mock("../lib/util", async (original) => ({
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 import type { Span } from "../lib/api";
+import { parseCurl } from "../lib/curl";
 import { useStore } from "../state/store";
 import { blankStep, newFlow, parseEnv, type FlowDoc, type FlowStep } from "./model";
 import type { StepOutcome } from "./runner";
@@ -460,6 +461,12 @@ describe("the curl command", () => {
     expect(full).toContain("'{{base}}/users?t=rotated'");
     expect(full).toContain("'Authorization: Bearer eyJ-live'");
     expect(full).toContain(`'{"session":"s-live","user":"42"}'`);
+  });
+
+  it("writes placeholders in the URL as they are, and encodes the rest, so that it can be pasted back", () => {
+    const shown = command({}, [], { url: "{{DEMAND PROFILE}}/a b/{{my key}}?k={{straße}}&e=é" });
+    expect(shown).toContain("'{{DEMAND PROFILE}}/a%20b/{{my key}}?k={{straße}}&e=%C3%A9'");
+    expect(parseCurl(shown)!.url).toBe("{{DEMAND PROFILE}}/a%20b/{{my key}}?k={{straße}}&e=%C3%A9");
   });
 
   it("writes placeholders in a form as they are, and encodes the rest", async () => {

@@ -28,7 +28,7 @@ export interface PreparedRequest {
 
 /** Resolves variables and adds a default Content-Type and the trace headers (§5.1). */
 export function prepareRequest(step: FlowStep, src: VarSources, injectHeaders: boolean): PreparedRequest {
-  const url = resolve(step.url, src);
+  const url = resolve(step.url, src, true);
   const headers = step.headers.filter((h) => h.key.trim()).map((h) => ({ key: h.key.trim(), ...resolve(h.value, src) }));
   const missing = new Set([...url.missing, ...headers.flatMap((h) => h.missing)]);
   const usedSecrets = new Set([...url.usedSecrets, ...headers.flatMap((h) => h.usedSecrets)]);

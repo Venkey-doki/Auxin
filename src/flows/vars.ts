@@ -4,7 +4,11 @@
  * (phase 2) slot in ahead of secrets via `extra`.
  */
 
-export const VAR_RE = /\{\{\s*([\w.$-]+)\s*\}\}/g;
+/** `{{variable}}`, with what stands in the braces. `variable` says whether that is one. */
+export const VAR_RE = /\{\{([^{}]+)\}\}/g;
+
+/** What is taken for a name even if nothing has a value for it: words of letters, digits and _ . $ - */
+const NAME = /^[\p{L}\p{M}\p{N}_.$-]+(?: +[\p{L}\p{M}\p{N}_.$-]+)*$/u;
 
 export interface VarSources {
   extra?: Record<string, string>;
@@ -32,11 +36,24 @@ export function lookup(name: string, src: VarSources): { value: string; origin: 
   return undefined;
 }
 
-export function resolve(text: string, src: VarSources): { text: string; missing: string[]; usedSecrets: string[] } {
+/**
+ * The variable that `{{braces}}` stand for, with its value if it has one. A service can be called anything, so any text
+ * can be a name. Null for text that no value goes by and that looks like none: it may belong to a template that the
+ * service gets, as in `{{#if paid}}`. A URL has no such text, so there everything counts.
+ */
+export function variable(braces: string, src: VarSources, inUrl = false): { name: string; hit: ReturnType<typeof lookup> } | null {
+  const name = braces.trim();
+  const hit = lookup(name, src);
+  return hit || NAME.test(name) || (inUrl && name) ? { name, hit } : null;
+}
+
+export function resolve(text: string, src: VarSources, inUrl = false): { text: string; missing: string[]; usedSecrets: string[] } {
   const missing = new Set<string>();
   const usedSecrets = new Set<string>();
-  const out = text.replace(VAR_RE, (m, name: string) => {
-    const hit = lookup(name, src);
+  const out = text.replace(VAR_RE, (m, braces: string) => {
+    const found = variable(braces, src, inUrl);
+    if (!found) return m;
+    const { name, hit } = found;
     if (!hit) {
       missing.add(name);
       return m;
@@ -48,7 +65,7 @@ export function resolve(text: string, src: VarSources): { text: string; missing:
 }
 
 /** Names whose values are never shown. */
-export const SENSITIVE_KEY = /token|secret|passw|api[-_]?key|authorization|cookie|session|jwt|credential|private[-_]?key/i;
+export const SENSITIVE_KEY = /token|secret|passw|api[-_ ]?key|authorization|cookie|session|jwt|credential|private[-_ ]?key/i;
 
 /** Headers that hold a credential. */
 export const SENSITIVE_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)$/i;
@@ -59,7 +76,8 @@ export const isSecret = (name: string, src: Pick<VarSources, "secrets" | "extra"
 
 /** Like `resolve`, but keeps secrets as `{{name}}`. */
 export function resolveHidingSecrets(text: string, src: VarSources): string {
-  return text.replace(VAR_RE, (m, name: string) => {
+  return text.replace(VAR_RE, (m, braces: string) => {
+    const name = braces.trim();
     const hit = lookup(name, src);
     return !hit || isSecret(name, src) ? m : hit.value;
   });
@@ -92,8 +110,10 @@ export function templatize(
   let url = req.url;
   let service: string | undefined;
   const m = /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d{2,5})(?=\/|\?|#|$)/i.exec(url);
-  if (m && portToService[Number(m[1])]) {
-    service = portToService[Number(m[1])];
+  const owner = m && portToService[Number(m[1])];
+  // A name with braces couldn't be read again.
+  if (owner && !/[{}]/.test(owner)) {
+    service = owner;
     url = `{{${service}}}${url.slice(m[0].length)}`;
   }
 
@@ -129,7 +149,8 @@ export function templatize(
  */
 export function valuesInClear({ url, headers, body }: { url: string; headers: [string, string][]; body: string }): string[] {
   const names = new Set<string>();
-  const literal = (text: string) => !!text.replace(VAR_RE, "").trim();
+  // Only what is surely a variable: any other text in braces may be the value itself.
+  const literal = (text: string) => !!text.replace(VAR_RE, (m, braces: string) => (NAME.test(braces.trim()) ? "" : m)).trim();
   const look = (name: string, value: string) => {
     const isCount = /tokens/i.test(name) && /^\d+$/.test(value);
     if (SENSITIVE_KEY.test(name) && literal(value) && !isCount) names.add(name);

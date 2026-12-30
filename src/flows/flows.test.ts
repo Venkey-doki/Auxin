@@ -267,6 +267,20 @@ describe("templatize", () => {
     expect(t.newSecrets).toEqual({ token: "abc.def" });
   });
 
+  it("writes only names that can be read again, whatever a service is called", () => {
+    for (const name of ["DEMAND PROFILE", "orders (old)", "Café & Bar", "web/api", "C++ | worker", "#1"]) {
+      const { url, service } = templatize({ url: "http://localhost:8003/status?x=1", headers: [] }, { 8003: name }, {});
+      expect({ url, service }).toEqual({ url: `{{${name}}}/status?x=1`, service: name });
+      const sent = resolve(url, { secrets: {}, vars: {}, serviceUrls: { [name]: "http://localhost:8003" } });
+      expect(sent).toEqual({ text: "http://localhost:8003/status?x=1", missing: [], usedSecrets: [] });
+    }
+    // Braces would end the name too early.
+    expect(templatize({ url: "http://localhost:8003/status", headers: [] }, { 8003: "a}}b" }, {})).toMatchObject({
+      url: "http://localhost:8003/status",
+      service: undefined,
+    });
+  });
+
   it("reuses a secret with the same value and avoids clobbering a different one", () => {
     expect(templatize({ url: "http://x", headers: [["authorization", "Bearer same"]] }, {}, { auth: "same" }).headers[0][1]).toBe("Bearer {{auth}}");
     const t = templatize({ url: "http://x", headers: [["Authorization", "Bearer new"]] }, {}, { token: "old" });
@@ -373,6 +387,16 @@ describe("values in clear", () => {
     expect(names({ body: body.join("").replace(/\r/g, "") })).toEqual(["password", "api_key"]);
   });
 
+  it("names a value that only stands in braces, such as a password", () => {
+    expect(names({ headers: [["X-Csrf-Token", "{{S3cr3t!}}"]], body: '{"api key":"{{c2Vj+/x==}}"}' })).toEqual(["X-Csrf-Token", "api key"]);
+  });
+
+  it("takes a variable for one, also with a space in its name", () => {
+    expect(
+      valuesInClear({ url: "http://a/?api_key={{my key}}", headers: [["X-Csrf-Token", "{{csrf token}}"]], body: '{"password":"{{ my password }}"}' }),
+    ).toEqual([]);
+  });
+
   it("names a header that isn't moved to the secrets", () => {
     expect(
       names({
@@ -413,6 +437,31 @@ describe("variables", () => {
   it("keeps values hidden that a response gave for a token or a secret", () => {
     const extra = { accessToken: "eyJ-live", pin: "rotated", jobId: "42" };
     expect(resolveHidingSecrets("{{accessToken}} {{pin}} {{jobId}}", { ...src, extra, secrets: { pin: "s3cret" } })).toBe("{{accessToken}} {{pin}} 42");
+  });
+
+  describe("with spaces and signs in their names", () => {
+    const named: VarSources = {
+      extra: { "order id": "42" },
+      secrets: { "my key": "s3cret" },
+      vars: { "Straße 1": "Hauptstraße" },
+      serviceUrls: { "DEMAND PROFILE": "http://localhost:8003", "orders (old)": "http://localhost:8004" },
+    };
+
+    it("resolve like any other", () => {
+      const r = resolve("{{DEMAND PROFILE}}/{{ order id }}?k={{my key}}&s={{Straße 1}}&u={{orders (old)}}", named);
+      expect(r).toEqual({ text: "http://localhost:8003/42?k=s3cret&s=Hauptstraße&u=http://localhost:8004", missing: [], usedSecrets: ["my key"] });
+      expect(resolveHidingSecrets("{{DEMAND PROFILE}}?k={{my key}}", named)).toBe("http://localhost:8003?k={{my key}}");
+    });
+
+    it("are missing when nothing has a value for them", () => {
+      expect(resolve("{{DEMAND  PROFILE}} {{ job id }}\n{{\n  other\n}}", named).missing).toEqual(["DEMAND  PROFILE", "job id", "other"]);
+      expect(resolve("{{हिन्दी}} {{పేరు}} {{Cafe\u0301}}", named).missing).toEqual(["हिन्दी", "పేరు", "Cafe\u0301"]);
+    });
+
+    it("leave the text of a template alone that the service gets", () => {
+      const template = "{{#if paid}}{{price | usd}}{{/if}} {{> footer}} {{t('hi')}} {{}} {{ }} {{{raw}}} {{a\n";
+      expect(resolve(template, { ...named, vars: { raw: "no" } })).toEqual({ text: template.replace("{{raw}}", "no"), missing: [], usedSecrets: [] });
+    });
   });
 });
 

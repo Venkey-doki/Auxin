@@ -63,6 +63,12 @@ describe("prepareRequest", () => {
     expect(req.usedSecrets).toEqual(["token"]);
     expect(req.headers.map(([k]) => k)).toEqual(["Authorization", "X-Request-ID", "traceparent"]);
   });
+
+  it("takes everything in braces in a URL for a name, as no URL can have braces", () => {
+    const body = { kind: "json" as const, text: '{"template":"{{#if paid}}{{order id}}{{/if}}"}', form: [], file: "" };
+    const req = prepareRequest(step({ url: "{{orders (old)}}/x", headers: [{ key: "X-T", value: "{{price | usd}}" }], body }), src, false);
+    expect(req.missing).toEqual(["orders (old)", "order id"]);
+  });
 });
 
 describe("runHttpStep", () => {
@@ -202,6 +208,16 @@ describe("runItems", () => {
   });
 });
 
+describe("mask", () => {
+  it("hides a value that a response gave for a secret, however its name is written", () => {
+    const extra = { "api key": "live-1111", "Private Key": "live-2222", api_key: "live-3333", "order id": "live-4444" };
+    const text = "/x?a=live-1111&b=live-2222&c=live-3333&d=live-4444";
+    expect(mask(text, [], { ...src, extra })).toBe("/x?a=••••••&b=••••••&c=••••••&d=live-4444");
+    const rows = Object.entries(extra).map(([key, value]) => ({ key, value }));
+    expect([...new Set(hiddenValues({}, rows))]).toEqual(["live-1111", "live-2222", "live-3333"]);
+  });
+});
+
 describe("validateFlow", () => {
   const ctx: ValidateContext = { src, envName: "local" };
   const msgs = (items: FlowItem[]) => validateFlow(items, ctx).map((i) => `${i.level}: ${i.message}`);
@@ -225,6 +241,8 @@ describe("validateFlow", () => {
     expect(validateFlow([step({ id: "a", url: "{{orders}}/x" })], { ...ctx, explain: (n) => (n === "orders" ? "port unknown" : undefined) })[0].message).toBe(
       "port unknown",
     );
+    const explain = (n: string) => (n === "ORDERS (old)" ? "port unknown" : undefined);
+    expect(validateFlow([step({ id: "a", url: "{{ORDERS (old)}}/x" })], { ...ctx, explain })[0].message).toBe("port unknown");
   });
 
   it("checks if blocks: a request before them, a condition, and variables set in only one lane", () => {

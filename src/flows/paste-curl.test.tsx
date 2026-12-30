@@ -22,6 +22,7 @@ vi.mock("../lib/api", () => ({
 import { useStore } from "../state/store";
 import { FlowScreen } from "./FlowScreen";
 import { newFlow, parseEnv, type EnvDoc } from "./model";
+import { flowIssues } from "./runner";
 import { useFlows } from "./store";
 
 const flow = newFlow("flows/f.flow.json", "F");
@@ -67,6 +68,50 @@ afterEach(() => {
   host.remove();
   disk.files = {};
   disk.full = "";
+});
+
+describe("pasting a curl command for a service with a space or a sign in its name", () => {
+  /** Its port is known from its files, or not at all. */
+  const service = (name: string, portHint: number | null) => {
+    const found = {
+      id: "/w/demand",
+      name: "demand",
+      path: "/w/demand",
+      kind: "python",
+      framework: null,
+      suggestions: [],
+      defaultCommand: "make dev",
+      venv: null,
+      portHint,
+    };
+    const { config } = useStore.getState();
+    const workspaces = config.workspaces.map((w) => ({ ...w, overrides: { "/w/demand": { name } } }));
+    act(() => useStore.setState({ detected: [found], config: { ...config, workspaces } }));
+  };
+  const saved = () => useFlows.getState().flows[flow.path];
+  /** The name as the URL field shows it. */
+  const marked = (name: string) => [...host.querySelectorAll("span")].filter((s) => s.textContent === `{{${name}}}` && s.classList.contains("rounded-sm"));
+
+  it.each(["DEMAND PROFILE", "orders (old)"])("writes its name, and the request goes to its address: %s", async (name) => {
+    mount();
+    service(name, 8003);
+    paste("curl http://localhost:8003/status");
+    expect(text()).toContain(`{{${name}}}/status`);
+    await add();
+    expect(saved().steps).toMatchObject([{ url: `{{${name}}}/status` }]);
+    expect(flowIssues(saved())).toEqual([]);
+    expect(text()).toContain("http://localhost:8003/status");
+    expect(text()).not.toContain("no value for");
+    expect(marked(name)[0].className).toContain("text-paper");
+
+    // Without a port there is nowhere to send it.
+    service(name, null);
+    expect(flowIssues(saved()).map((i) => i.message)).toEqual([
+      `Auxin doesn't know ${name}'s port yet. Start it once and its port is remembered, or set its URL under Environment.`,
+    ]);
+    expect(text()).toContain(`no value for {{${name}}}`);
+    expect(marked(name)[0].className).toContain("text-warm");
+  });
 });
 
 describe("pasting a curl command", () => {
